@@ -795,7 +795,104 @@ fn offer(commands: &[&str], options: Vec<CatOption>) -> PluginOffer {
         commands: commands.iter().map(|n| cmd(n)).collect(),
         options,
         actions: Vec::new(),
+        provides: Vec::new(),
     }
+}
+
+fn provides(of: &str) -> PluginOffer {
+    PluginOffer {
+        provides: vec![of.to_string()],
+        ..PluginOffer::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_providers_of_an_interface_get_a_setting_that_picks_the_winner() {
+    let f = fixture(Builtins::default());
+    let seen = Arc::new(Seen::default());
+    f.svc.attach_notices(seen.clone());
+    let mut winners = f.svc.interfaces();
+    f.svc
+        .offer_plugins(offers(vec![
+            ("zed", provides("picker")),
+            ("alpha", provides("picker")),
+            ("solo", provides("status")),
+        ]))
+        .await
+        .unwrap();
+    // Without the setting, the first by name wins and the other is listed.
+    assert_eq!(
+        winners.borrow_and_update().clone(),
+        BTreeMap::from([
+            ("picker".to_string(), "alpha".to_string()),
+            ("status".to_string(), "solo".to_string()),
+        ])
+    );
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    let pick = s
+        .settings
+        .iter()
+        .find(|o| o.id == "interfaces/picker")
+        .expect("a setting for picker");
+    assert_eq!(pick.source, "builtin");
+    assert_eq!(pick.default.as_deref(), Some("alpha"));
+    let choices: Vec<&str> = pick.choices.iter().map(|c| c.value.as_str()).collect();
+    assert_eq!(choices, ["alpha", "zed"]);
+    // One provider needs no setting.
+    assert!(s.settings.iter().all(|o| o.id != "interfaces/status"));
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert_eq!(
+        listed.conflicts,
+        [c::Conflict {
+            name: "interfaces/picker".into(),
+            kind: c::ConflictKind::Setting as i32,
+            winner: "plugin:alpha".into(),
+            losers: vec!["plugin:zed".into()],
+        }]
+    );
+    // The notice says both provide it and the setting picks; neither
+    // plugin offers that setting.
+    assert_eq!(seen.codes(), ["h7/catalog_name_collision"]);
+    assert_eq!(
+        seen.raised.lock().unwrap()[0].detail,
+        "plugin:alpha and plugin:zed both provide picker: the setting interfaces/picker picks plugin:alpha"
+    );
+
+    // The setting picks the other.
+    let t = f.thread();
+    let set = c::SetRequest {
+        id: "interfaces/picker".into(),
+        value: "zed".into(),
+    };
+    f.call(&t, "set", set).await.unwrap();
+    assert_eq!(
+        winners
+            .borrow_and_update()
+            .get("picker")
+            .map(String::as_str),
+        Some("zed")
+    );
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert_eq!(listed.conflicts[0].winner, "plugin:zed");
+    assert_eq!(listed.conflicts[0].losers, ["plugin:alpha"]);
+    let s: c::SettingsSetEvent = f.last("catalog.settings_set").await;
+    assert_eq!(value_of(&s.settings, "interfaces/picker"), Some("zed"));
+
+    // A value naming a plugin that no longer provides it falls back.
+    f.svc
+        .offer_plugins(offers(vec![
+            ("alpha", provides("picker")),
+            ("other", provides("picker")),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(
+        winners
+            .borrow_and_update()
+            .get("picker")
+            .map(String::as_str),
+        Some("alpha")
+    );
 }
 
 fn offers(list: Vec<(&str, PluginOffer)>) -> BTreeMap<String, PluginOffer> {
@@ -1503,6 +1600,135 @@ async fn two_plugins_with_one_command_name_give_one_conflict_and_one_notice() {
     assert!(listed.conflicts.is_empty());
     assert_eq!(seen.recovered.lock().unwrap().len(), 1);
     assert!(watched.borrow_and_update().is_empty());
+}
+
+/// Aliases (plugin API v3 10.1): a name always beats an alias, and the
+/// first plugin by name keeps an alias two offer. A lost alias is dropped
+/// from its command and listed in conflicts; one that is kept runs its
+/// command, by the name its plugin knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alias_collision_is_listed_and_the_alias_dropped() {
+    let f = fixture(Builtins {
+        commands: vec![cmd("help")],
+        settings: Vec::new(),
+    });
+    let aliased = |name: &str, aliases: &[&str]| c::Command {
+        aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
+        ..cmd(name)
+    };
+    f.svc
+        .offer_plugins(offers(vec![
+            (
+                "alpha",
+                PluginOffer {
+                    commands: vec![aliased("deploy", &["dp", "help", "rv"])],
+                    ..PluginOffer::default()
+                },
+            ),
+            (
+                "zed",
+                PluginOffer {
+                    commands: vec![aliased("review", &["RV", "deploy", "zr"])],
+                    ..PluginOffer::default()
+                },
+            ),
+        ]))
+        .await
+        .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    let find = |name: &str| merged.commands.iter().find(|c| c.name == name).unwrap();
+    assert_eq!(find("deploy").aliases, ["dp", "rv"]);
+    assert_eq!(find("review").aliases, ["zr"]);
+    let listed: c::ConflictsSetEvent = f.last("catalog.conflicts_set").await;
+    assert_eq!(
+        listed.conflicts,
+        [
+            conflict(
+                c::ConflictKind::Command,
+                "help",
+                "builtin",
+                &["plugin:alpha"]
+            ),
+            conflict(
+                c::ConflictKind::Command,
+                "rv",
+                "plugin:alpha",
+                &["plugin:zed"]
+            ),
+            conflict(
+                c::ConflictKind::Command,
+                "deploy",
+                "plugin:alpha",
+                &["plugin:zed"]
+            ),
+        ]
+    );
+    for (typed, source, own) in [
+        ("/dp", Some("plugin:alpha"), "deploy"),
+        ("zr", Some("plugin:zed"), "review"),
+        ("help", Some("builtin"), "help"),
+    ] {
+        assert_eq!(
+            f.svc.command_source(typed).await.unwrap().as_deref(),
+            source,
+            "{typed}"
+        );
+        assert_eq!(f.svc.own_name(typed).await.unwrap(), own, "{typed}");
+    }
+}
+
+/// A skill never holds an alias (contract spec 6.5, plugin API v3 10.1): a
+/// skill named like a plugin's alias loses its name to it, is listed as
+/// `<provider>:<name>` and is not a conflict. The alias runs the plugin's
+/// command in every thread.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skill_named_like_a_plugin_alias_is_shadowed() {
+    let f = fixture(Builtins::default());
+    f.svc
+        .offer_plugins(offers(vec![(
+            "alpha",
+            PluginOffer {
+                commands: vec![c::Command {
+                    aliases: vec!["rv".to_owned()],
+                    ..cmd("review")
+                }],
+                ..PluginOffer::default()
+            },
+        )]))
+        .await
+        .unwrap();
+    f.svc
+        .offer_provider(provider(
+            "claude",
+            vec![model("opus", true)],
+            vec![cmd("rv")],
+        ))
+        .await
+        .unwrap();
+    let merged: c::CommandsSetEvent = f.last("catalog.commands_set").await;
+    let rows: Vec<(&str, &str, Option<&str>)> = merged
+        .commands
+        .iter()
+        .filter(|c| c.source != "client")
+        .map(|c| (c.name.as_str(), c.source.as_str(), c.shadowed_by.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("review", "plugin:alpha", None),
+            ("claude:rv", "skill:claude", Some("plugin:alpha")),
+        ]
+    );
+    let review = merged.commands.iter().find(|c| c.name == "review").unwrap();
+    assert_eq!(review.aliases, ["rv"]);
+    // A shadowed skill is no conflict: no list is ever written.
+    assert_eq!(f.count("catalog.conflicts_set").await, 0);
+    assert_eq!(
+        f.svc.command_source("/rv").await.unwrap().as_deref(),
+        Some("plugin:alpha")
+    );
+    assert_eq!(f.svc.own_name("/rv").await.unwrap(), "review");
+    assert_eq!(f.svc.own_name("/claude:rv").await.unwrap(), "rv");
 }
 
 /// A name is raised once while any conflict is left: one that goes and

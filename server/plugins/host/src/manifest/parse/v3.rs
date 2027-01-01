@@ -48,6 +48,8 @@ const TOP: &[&str] = &[
     "keys",
     "tools",
     "hooks",
+    "provides",
+    "uses",
     "settings",
     "errors",
     "exports",
@@ -112,6 +114,10 @@ const MEMORY_DEFAULT: u64 = 64 << 20;
 const MEMORY_MAX: u64 = 256 << 20;
 const TOOL_TIMEOUT_DEFAULT: u64 = 30_000;
 const TOOL_TIMEOUT_MAX: u64 = 600_000;
+/// The longest `model_doc`, as the tools service takes it.
+const TOOL_DOC_MAX: usize = 4 * 1024;
+/// The longest `confirm` text, as the tools service takes it.
+const TOOL_CONFIRM_MAX: usize = 200;
 const MAX_TOOLS: usize = 32;
 /// The longest tool name Claude takes; H7 names a plugin's tools
 /// `mcp__h7__<plugin>_<tool>`.
@@ -252,6 +258,7 @@ pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
     keys(ck, t, &mut m);
     tools(ck, t, &mut m);
     hooks(ck, t, &mut m, api3);
+    interfaces(ck, t, &mut m, api3);
     services_table(ck, t, &mut m, api3);
     load(ck, t, &mut m);
     let network = (m.services.get("net"))
@@ -420,8 +427,27 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             ck.bad(p, "a tool is a table: [tools.<name>] description = \"...\"");
             continue;
         };
-        ck.only(d, &p, &["description", "read_only", "timeout_ms", "input"]);
+        ck.only(
+            d,
+            &p,
+            &[
+                "description",
+                "model_doc",
+                "confirm",
+                "read_only",
+                "timeout_ms",
+                "input",
+            ],
+        );
         let description = ck.required_string(d, &p, "description").unwrap_or_default();
+        let model_doc = ck.string(d, &p, "model_doc");
+        if model_doc.as_ref().is_some_and(|t| t.len() > TOOL_DOC_MAX) {
+            ck.bad(
+                path_of(&p, "model_doc"),
+                format!("model_doc has at most {TOOL_DOC_MAX} bytes"),
+            );
+        }
+        let confirm = ck.string(d, &p, "confirm");
         let read_only = ck.boolean(d, &p, "read_only").unwrap_or(false);
         let timeout_ms = match ck.integer(d, &p, "timeout_ms") {
             None => TOOL_TIMEOUT_DEFAULT,
@@ -444,16 +470,48 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                 serde_json::json!({"type": "object"})
             }
         };
+        if let Some(e) = (confirm.as_deref()).and_then(|text| confirm_problem(text, &input)) {
+            ck.bad(path_of(&p, "confirm"), e);
+        }
         m.tools.insert(
             tool.clone(),
             ToolDecl {
                 description,
+                model_doc,
+                confirm,
                 read_only,
                 timeout_ms,
                 input,
             },
         );
     }
+}
+
+/// What is wrong with a tool's `confirm` text, if anything: it has at
+/// most [`TOOL_CONFIRM_MAX`] bytes, and each `{field}` hole names a
+/// property of the tool's `input`.
+fn confirm_problem(text: &str, input: &serde_json::Value) -> Option<String> {
+    if text.len() > TOOL_CONFIRM_MAX {
+        return Some(format!("confirm has at most {TOOL_CONFIRM_MAX} bytes"));
+    }
+    let props = input
+        .get("properties")
+        .and_then(serde_json::Value::as_object);
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            return Some("confirm has a { with no }".into());
+        };
+        let hole = &after[..close];
+        if !props.is_some_and(|p| p.contains_key(hole)) {
+            return Some(format!(
+                "confirm's {{{hole}}} names no field of the tool's input: add it under input properties"
+            ));
+        }
+        rest = &after[close + 1..];
+    }
+    None
 }
 
 /// The `[services]` key of the hook scopes; a plugin never lists it.
@@ -544,6 +602,97 @@ fn hooks(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
                 fail,
             },
         );
+    }
+}
+
+/// `[provides]` and `[uses]`: the named interfaces H7 defines that the
+/// plugin provides, at a version such as `"1.0"`, or uses, in a range
+/// such as `"^1.0"` (plugin API v3 13.2). Plugin API 3 only. What a
+/// provider must have for each one is the check's (`check/interfaces.rs`).
+fn interfaces(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
+    let defs = crate::interfaces::INTERFACES;
+    let known = crate::interfaces::names(defs);
+    let unknown = |name: &str| {
+        let hint = crate::manifest::did_you_mean(name, &known)
+            .map(|k| format!("; did you mean {k}?"))
+            .unwrap_or_default();
+        format!(
+            "{name:?} is not an interface H7 defines{hint}; the interfaces are {}",
+            known.join(", ")
+        )
+    };
+    for table in ["provides", "uses"] {
+        let Some(entries) = ck.table(t, &[], table) else {
+            continue;
+        };
+        if !api3 {
+            ck.bad(
+                path![table],
+                format!(
+                    "[{table}] is plugin API 3: write schema = 4 (h7-server plugin migrate rewrites it)"
+                ),
+            );
+            continue;
+        }
+        for (name, v) in entries {
+            // `x-` keys are free and declare nothing.
+            if name.starts_with("x-") {
+                continue;
+            }
+            let p = path![table, name];
+            if crate::interfaces::named(defs, name).next().is_none() {
+                ck.bad(p, unknown(name));
+                continue;
+            }
+            let Some(text) = v.as_str() else {
+                let want = if table == "provides" {
+                    "a version such as \"1.0\""
+                } else {
+                    "a version range such as \"^1.0\""
+                };
+                ck.bad(p, format!("{name}: {table} {want}"));
+                continue;
+            };
+            if table == "provides" {
+                match crate::interfaces::parse_version(text) {
+                    Some(version) => {
+                        if crate::interfaces::provided(defs, name, &version).is_none() {
+                            let have: Vec<String> = crate::interfaces::named(defs, name)
+                                .map(|i| format!("{}.{}", i.major, i.minor))
+                                .collect();
+                            ck.bad(
+                                p,
+                                format!(
+                                    "H7 defines {name} {}, so it cannot be provided at {text}",
+                                    have.join(" and ")
+                                ),
+                            );
+                            continue;
+                        }
+                        m.provides.insert(name.clone(), version);
+                    }
+                    None => ck.bad(
+                        p,
+                        format!("{name}: provides a version such as \"1.0\", not {text:?}"),
+                    ),
+                }
+                continue;
+            }
+            let Some(range) = ck.req(text, p.clone()) else {
+                continue;
+            };
+            if crate::interfaces::accepted(defs, name, &range)
+                .next()
+                .is_none()
+            {
+                ck.bad(
+                    p,
+                    format!("no version of {name} that H7 defines is in {text:?}"),
+                );
+                continue;
+            }
+            m.uses.insert(name.clone(), range);
+        }
     }
 }
 

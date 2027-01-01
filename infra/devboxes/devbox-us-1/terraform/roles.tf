@@ -2,15 +2,18 @@
 # scope or above, so each is defined on the resource group and assigned on
 # the VM alone.
 
-# The box's own identity may only deallocate itself (idle auto-stop).
+# The box's own identity may only deallocate itself (idle auto-stop) and
+# read its own tags (the hold, devbox-hold-until, that the idle check
+# honours; infra/devboxes/shared/nixos/modules/idle-stop.nix).
 resource "azurerm_role_definition" "self_deallocate" {
   name        = "${var.name_prefix}-self-deallocate"
   scope       = azurerm_resource_group.devbox.id
-  description = "Deallocate the devbox VM. Assigned to the box's own identity."
+  description = "Deallocate the devbox VM and read its tags. Assigned to the box's own identity."
 
   permissions {
     actions = [
       "Microsoft.Compute/virtualMachines/deallocate/action",
+      "Microsoft.Resources/tags/read",
     ]
   }
 
@@ -26,10 +29,13 @@ resource "azurerm_role_assignment" "box_self_deallocate" {
 
 # The start/stop service principal may start, deallocate and read this VM.
 # Power state is only in the instance view, which needs instanceView/read.
+# It also reads and writes the VM's tags through the Tags API, for the hold
+# (`devbox hold`, tag devbox-hold-until): tags/write changes tags only, not
+# the VM, and the assignment below scopes it to this VM.
 resource "azurerm_role_definition" "startstop" {
   name        = "${var.name_prefix}-startstop"
   scope       = azurerm_resource_group.devbox.id
-  description = "Start, deallocate and read the devbox VM. Assigned to the devbox client."
+  description = "Start, deallocate and read the devbox VM, and set its tags. Assigned to the devbox client."
 
   permissions {
     actions = [
@@ -37,6 +43,8 @@ resource "azurerm_role_definition" "startstop" {
       "Microsoft.Compute/virtualMachines/deallocate/action",
       "Microsoft.Compute/virtualMachines/read",
       "Microsoft.Compute/virtualMachines/instanceView/read",
+      "Microsoft.Resources/tags/read",
+      "Microsoft.Resources/tags/write",
     ]
   }
 

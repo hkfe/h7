@@ -219,47 +219,139 @@ class RollingAssetsTest(unittest.TestCase):
             release.rolling_assets(self.dir, "not-a-version", "pr:7", "abc")
 
 
-def pr(number, title, labels=(), body=None, oid=None):
+def pr(number, title, labels=(), body=None, oid=None, merged="2027-01-02T10:00:00Z", author="hkfe"):
     return {"number": number, "title": title, "labels": [{"name": l} for l in labels], "body": body,
-            "mergeCommit": {"oid": oid or f"c{number}"}}
+            "mergeCommit": {"oid": oid or f"c{number}"}, "mergedAt": merged,
+            "author": {"login": author, "is_bot": author.endswith("[bot]") or author.startswith("app/")}}
+
+
+def block(*lines):
+    return "## Summary\n\nStuff.\n\n## Changelog\n<!-- help -->\n" + "\n".join(lines) + "\n\n## Tests\n\n- not this\n"
+
+
+def only(days):
+    """The one day's entries of a group_entries result."""
+    [entries] = days.values()
+    return entries
 
 
 class ChangelogFromLabelsTest(unittest.TestCase):
-    def test_sections_by_label(self):
-        grouped = release.group_entries([
+    def test_skip_rules(self):
+        days = release.group_entries([
             pr(5, "Fix the crash", ["type:fix", "area:tui"]),
-            pr(3, "Add search", ["type:feature"]),
-            pr(4, "CI: faster", ["type:ci"]),
+            pr(4, "CI: faster", ["type:ci"], block("**CI is faster.**")),
             pr(6, "Docs: guide", ["type:docs"]),
-            pr(7, "No label at all"),
-            pr(8, "Drop the old flag", ["type:removal", "breaking"]),
+            pr(13, "Docs: new page", ["type:docs"], block("**A guide for plugin authors.**")),
+            pr(14, "Tidy", ["type:chore"]),
             pr(9, "Noise", ["type:feature", "changelog:skip"]),
             pr(10, "Release v1.2.3", ["type:release"]),
             pr(11, "Back-merge v1.2.3 into staging"),
-            pr(12, "A fix done in CI", ["type:ci", "type:fix"]),
+            pr(12, "Internal", ["type:feature"], block("None.")),
+            pr(15, "Also internal", [], block("- none")),
         ])
-        self.assertEqual(grouped["Added"], ["- Add search (#3)"])
-        self.assertEqual(grouped["Fixed"], ["- Fix the crash (#5)", "- A fix done in CI (#12)"])
-        self.assertEqual(grouped["Changed"], ["- No label at all (#7)"])
-        self.assertEqual(grouped["Removed"], ["- **Breaking:** Drop the old flag (#8)"])
-        self.assertEqual(set(grouped), {"Added", "Fixed", "Changed", "Removed"})
+        self.assertEqual([e["summary"] for e in only(days)], ["**A guide for plugin authors.**", "**Fix the crash.**"])
 
-    def test_the_body_changelog_section_wins_over_the_title(self):
+    def test_the_title_is_the_summary_without_a_block(self):
+        for title, want in [
+            ("(tui): Show the model in the footer", "**Show the model in the footer.**"),
+            ("TUI: show the model", "**Show the model.**"),
+            ("Add search!", "**Add search!**"),
+            ("Errors render by class (7/8)", "**Errors render by class.**"),
+        ]:
+            self.assertEqual(only(release.group_entries([pr(1, title, ["type:feature"])]))[0]["summary"], want)
+
+    def test_an_entry_from_the_block(self):
+        body = block(
+            "**Plugins show their health.** The manager lists each plugin's problems",
+            "and what to do about them.",
+            "Technical: new `plugin.health()` call.",
+            "Upgrading: run `h7 plugin sync` once.",
+            "Done by: someone else (ignored)",
+        )
+        days = release.group_entries([pr(1, "Title", ["type:feature"], body)])
+        self.assertEqual(release.render_days(days), (
+            "### 2 January 2027\n\n"
+            "- **Plugins show their health.** The manager lists each plugin's problems and what to do about them.\n"
+            "  Technical: new `plugin.health()` call.\n"
+            "  Upgrading: run `h7 plugin sync` once.\n"
+            "  Done by: Adam Bell (@hkfe)"
+        ))
+        # `breaking` with no Upgrading line adds one.
+        [entry] = only(release.group_entries([pr(8, "Drop the old flag", ["type:removal", "breaking"])]))
+        self.assertEqual(entry["upgrading"], "this is a breaking change (#8).")
+
+    def test_the_author_map(self):
+        for login, want in [
+            ("hkfe", ["Adam Bell (@hkfe)"]),
+            ("Bressie10", ["Ultan Breslin (@Bressie10)"]),
+            ("someone", ["@someone"]),
+            ("h7-agent[bot]", []),
+            ("app/dependabot", []),
+        ]:
+            self.assertEqual(only(release.group_entries([pr(1, "T", ["type:fix"], author=login)]))[0]["people"], want, login)
+        # A bot's entry has no Done by line at all.
+        text = release.render_days(release.group_entries([pr(1, "T", ["type:fix"], author="app/renovate")]))
+        self.assertNotIn("Done by", text)
+
+    def test_days_by_merge_date_in_utc_newest_first(self):
+        days = release.group_entries([
+            pr(1, "Old", ["type:fix"], merged="2026-12-31T23:30:00Z"),
+            # 00:30 in UTC+2 is still 31 December in UTC.
+            pr(2, "Late", ["type:fix"], merged="2027-01-01T00:30:00+02:00"),
+            pr(3, "New", ["type:fix"], merged="2027-01-01T09:00:00Z"),
+            pr(4, "Newer", ["type:fix"], merged="2027-01-01T18:00:00Z", author="Bressie10"),
+        ])
+        self.assertEqual(release.render_days(days), (
+            "### 1 January 2027\n\n"
+            "- **Newer.**\n  Done by: Ultan Breslin (@Bressie10)\n"
+            "- **New.**\n  Done by: Adam Bell (@hkfe)\n\n"
+            "### 31 December 2026\n\n"
+            "- **Late.**\n  Done by: Adam Bell (@hkfe)\n"
+            "- **Old.**\n  Done by: Adam Bell (@hkfe)"
+        ))
+
+    def test_a_group_folds_the_prs_of_one_day(self):
+        days = release.group_entries([
+            pr(1, "Task 1", ["type:feature"], block("**Plugins show their health.** One line.", "Group: health"),
+               merged="2027-01-02T09:00:00Z"),
+            pr(2, "Task 2", ["type:feature"], block("**Other text.**", "Technical: `plugin.health()`.", "Group: Health"),
+               merged="2027-01-02T10:00:00Z", author="Bressie10"),
+            pr(3, "Task 3", ["type:feature"], block("**Third.**", "Group: health"),
+               merged="2027-01-02T11:00:00Z", author="hkfe"),
+            pr(4, "Task 4", ["type:feature"], block("**Bot work.**", "Group: health"),
+               merged="2027-01-02T12:00:00Z", author="h7-agent[bot]"),
+            # The same group on another day is an entry of that day.
+            pr(5, "Task 5", ["type:feature"], block("**Next day.**", "Group: health"), merged="2027-01-03T09:00:00Z"),
+            pr(6, "Alone", ["type:fix"], merged="2027-01-02T13:00:00Z"),
+        ])
+        self.assertEqual(release.render_days(days), (
+            "### 3 January 2027\n\n"
+            "- **Next day.**\n  Done by: Adam Bell (@hkfe)\n\n"
+            "### 2 January 2027\n\n"
+            "- **Alone.**\n  Done by: Adam Bell (@hkfe)\n"
+            "- **Plugins show their health.** One line.\n"
+            "  Technical: `plugin.health()`.\n"
+            "  Done by: Adam Bell (@hkfe), Ultan Breslin (@Bressie10)"
+        ))
+
+    def test_the_body_changelog_section(self):
         body = (
             "## Summary\n\nStuff.\n\n## Changelog\n<!-- one line per user-visible change -->\n"
             "- `h7 update --channel nightly` follows nightly builds,\n  and goes back with stable.\n"
             "* A second line.\n\n## Tests\n\n- not this\n"
         )
-        grouped = release.group_entries([pr(1, "Title", ["type:feature"], body)])
-        self.assertEqual(grouped["Added"], [
-            "- `h7 update --channel nightly` follows nightly builds, and goes back with stable. (#1)",
-            "- A second line. (#1)",
+        self.assertEqual(release.changelog_lines(body), [
+            "`h7 update --channel nightly` follows nightly builds, and goes back with stable.",
+            "A second line.",
         ])
+        # Field lines start lines of their own.
+        self.assertEqual(release.changelog_lines("## Changelog\n**A.** B\nc.\nTechnical: t\nGroup: g\n"),
+                         ["**A.** B c.", "Technical: t", "Group: g"])
         # "None" leaves it out; an empty or comment-only section falls back to the title.
         self.assertEqual(release.group_entries([pr(2, "T", ["type:fix"], "## Changelog\n\nNone.\n")]), {})
         self.assertEqual(
-            release.group_entries([pr(3, "T", ["type:fix"], "## Changelog\n<!-- help -->\n\n## Tests\n")]),
-            {"Fixed": ["- T (#3)"]},
+            only(release.group_entries([pr(3, "T", ["type:fix"], "## Changelog\n<!-- help -->\n\n## Tests\n")]))[0]["summary"],
+            "**T.**",
         )
         # A fenced example, a later heading of any level, and a comment that
         # mentions a heading are no part of it.
@@ -367,35 +459,32 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         for quote in ("Example\n=======\n    " + trailer, "- > quoted\n  " + trailer):
             self.assertEqual(release.changelog_lines(quote + "\n\n## Changelog\n\nNone.\n"), [], quote)
 
-    def test_merging_into_the_hand_written_notes(self):
-        body = "### Added\n\n- By hand.\n\n### Fixed\n\n- A hand fix.\n"
-        merged = release.merge_sections(body, {"Added": ["- PR (#1)"], "Changed": ["- C (#2)"], "Security": ["- S (#3)"]})
-        self.assertEqual(
-            merged,
-            "### Added\n\n- By hand.\n- PR (#1)\n\n### Changed\n\n- C (#2)\n\n"
-            "### Fixed\n\n- A hand fix.\n\n### Security\n\n- S (#3)",
-        )
-        self.assertEqual(release.merge_sections("", {"Fixed": ["- F (#4)"]}), "### Fixed\n\n- F (#4)")
-        # An empty heading at the very end is filled, not doubled.
-        self.assertEqual(release.merge_sections("### Fixed", {"Fixed": ["- F (#4)"]}), "### Fixed\n- F (#4)")
-        self.assertEqual(
-            release.render_sections({"Fixed": ["- F (#4)"], "Added": ["- A (#1)"]}),
-            "### Added\n\n- A (#1)\n\n### Fixed\n\n- F (#4)",
-        )
+    def test_merging_into_the_hand_written_days(self):
+        days = release.group_entries([
+            pr(1, "Generated", ["type:fix"], merged="2027-01-03T09:00:00Z"),
+            pr(2, "Not generated: the day is hand-written", ["type:fix"], merged="2027-01-02T09:00:00Z"),
+            pr(3, "Older", ["type:fix"], merged="2026-12-30T09:00:00Z"),
+        ])
+        body = ("### 2 January 2027\n\n- **By hand.**\n  Done by: Adam Bell (@hkfe)\n\n"
+                "### Upgrading\n\n- Do this.\n")
+        self.assertEqual(release.merge_days(body, days), (
+            "### 3 January 2027\n\n- **Generated.**\n  Done by: Adam Bell (@hkfe)\n\n"
+            "### 2 January 2027\n\n- **By hand.**\n  Done by: Adam Bell (@hkfe)\n\n"
+            "### 30 December 2026\n\n- **Older.**\n  Done by: Adam Bell (@hkfe)\n\n"
+            "### Upgrading\n\n- Do this."
+        ))
+        self.assertEqual(release.merge_days("", {}), "")
+        self.assertEqual(release.parse_day("2 January 2027"), release.datetime.date(2027, 1, 2))
+        self.assertIsNone(release.parse_day("Added"))
+        self.assertIsNone(release.parse_day("31 February 2027"))
 
-    def test_write_changelog_with_a_last_tag(self):
+    def release_with(self, text, prs, overall=None):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
         changelog = tmp / "CHANGELOG.md"
-        changelog.write_text("# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- By hand.\n\n## [1.0.0] - 2026-01-01\n\n- Old.\n",
-                             encoding="utf-8")
-        prs = tmp / "prs.json"
-        prs.write_text(json.dumps([
-            pr(1, "In the last tag", ["type:feature"], oid="old"),
-            pr(2, "New feature", ["type:feature"], oid="new"),
-            pr(3, "New fix", ["type:fix"], oid="new"),
-            pr(4, "Not merged here", ["type:fix"], oid="elsewhere"),
-        ]), encoding="utf-8")
+        changelog.write_text(text, encoding="utf-8")
+        prs_json = tmp / "prs.json"
+        prs_json.write_text(json.dumps(prs), encoding="utf-8")
 
         def ancestor(commit, of):
             return {("old", "HEAD"): True, ("old", "v1.0.0"): True, ("new", "HEAD"): True}.get((commit, of), False)
@@ -403,10 +492,43 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         old = (release.CHANGELOG, release.git_is_ancestor)
         release.CHANGELOG, release.git_is_ancestor = changelog, ancestor
         self.addCleanup(lambda: (setattr(release, "CHANGELOG", old[0]), setattr(release, "git_is_ancestor", old[1])))
-        release.write_changelog("1.1.0", "2026-02-02", prs, "v1.0.0")
-        section = release.changelog_section("1.1.0")
-        self.assertEqual(section, "### Added\n\n- New feature (#2)\n\n### Fixed\n\n- By hand.\n- New fix (#3)")
-        self.assertIn("## [1.0.0] - 2026-01-01\n\n- Old.", changelog.read_text(encoding="utf-8"))
+        release.write_changelog("1.1.0", "2026-02-02", prs_json, "v1.0.0", overall)
+        return changelog.read_text(encoding="utf-8")
+
+    def test_release_renames_unreleased_and_keeps_its_days(self):
+        text = self.release_with(
+            "# Changelog\n\n## [Unreleased]\n\n### 1 February 2026\n\n- **By hand.**\n  Done by: @someone\n\n"
+            "## [1.0.0] - 2026-01-01\n\n- Old.\n",
+            [
+                pr(1, "In the last tag", ["type:feature"], oid="old"),
+                pr(2, "New feature", ["type:feature"], oid="new", merged="2026-02-02T08:00:00Z", author="Bressie10"),
+                pr(3, "Same day as the hand-written one", ["type:fix"], oid="new", merged="2026-02-01T08:00:00Z"),
+                pr(4, "Not merged here", ["type:fix"], oid="elsewhere"),
+            ],
+            overall="H7 gets a new feature.\nAnd more.",
+        )
+        self.assertEqual(release.changelog_section("1.1.0"), (
+            "**Overall:** H7 gets a new feature. And more.\n\n"
+            "### 2 February 2026\n\n- **New feature.**\n  Done by: Ultan Breslin (@Bressie10)\n\n"
+            "### 1 February 2026\n\n- **By hand.**\n  Done by: @someone"
+        ))
+        self.assertIn("## [Unreleased]\n\n## [1.1.0] - 2026-02-02\n\n**Overall:**", text)
+        self.assertIn("## [1.0.0] - 2026-01-01\n\n- Old.", text)
+        self.assertEqual(release.check_section("1.1.0"), [])
+
+    def test_the_overall_paragraph(self):
+        # Written under [Unreleased] ahead of time: kept, first.
+        self.release_with(
+            "# Changelog\n\n## [Unreleased]\n\n**Overall:** Written early.\n\n### 1 February 2026\n\n- **A.**\n",
+            [],
+        )
+        self.assertEqual(release.changelog_section("1.1.0"), "**Overall:** Written early.\n\n### 1 February 2026\n\n- **A.**")
+        # Nothing written: the placeholder, which check-section refuses.
+        self.release_with("# Changelog\n\n## [Unreleased]\n", [])
+        self.assertEqual(release.changelog_section("1.1.0"), release.OVERALL_PLACEHOLDER + "\n\nNo user-facing changes.")
+        self.assertEqual(len(release.check_section("1.1.0")), 1)
+        self.assertEqual(len(release.check_section("9.9.9")), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

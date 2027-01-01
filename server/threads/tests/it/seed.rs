@@ -10,8 +10,8 @@ use h7_services_api::pb;
 use h7_threads::seed::budget::{self, Caps};
 use h7_threads::seed::frame::{DELTA_INTRO, FULL_INTRO};
 use h7_threads::seed::{
-    Body, Entry, Image, Input, Plan, Route, Summary, Target, cut_text, delta_fits, estimate, plan,
-    render,
+    Body, Entry, Image, Input, Plan, Route, Summary, Target, cut_text, delta_fits, estimate, file,
+    plan, render,
 };
 use prost::Message;
 use serde_json::{Value, json};
@@ -742,4 +742,41 @@ fn summary_turns_are_left_out_and_not_numbered() {
     let text = seed_text(&log);
     assert!(!text.contains("a summary"));
     assert!(text.contains("<turn n=\"2\">\nUser: two\n</turn>"));
+}
+
+#[test]
+fn a_session_file_keeps_the_message_after_a_summary_turn() {
+    let mut log = Log::default();
+    log.user("one");
+    log.turn(None);
+    log.text("first");
+    log.push(Body::TurnStarted {
+        route: Some(codex()),
+        summary: true,
+    });
+    log.text("a summary");
+    log.user("two");
+    log.turn(None);
+    log.text("second");
+    assert_eq!(
+        file::items(&log.entries, "claude"),
+        [
+            file::Item::User("one".into()),
+            file::Item::Text("first".into()),
+            file::Item::User("two".into()),
+            file::Item::Text("second".into()),
+        ]
+    );
+}
+
+#[test]
+fn a_session_file_leaves_out_an_old_frame() {
+    let mut log = Log::default();
+    let framed = format!("{}go on", h7_backend_runtime::handoff::frame("old history"));
+    log.user(&framed);
+    log.turn(None);
+    assert_eq!(
+        file::items(&log.entries, "claude"),
+        [file::Item::User("go on".into())]
+    );
 }

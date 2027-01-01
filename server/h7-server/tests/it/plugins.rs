@@ -197,3 +197,84 @@ async fn a_plugin_that_runs_again_has_no_notice_left_from_the_run_before() {
         assert!(open_notices(home.path(), log).await.is_empty(), "{log}");
     }
 }
+
+/// A reply's result bytes, or the error it failed with.
+fn answered<R: Message + Default>(answer: &Envelope) -> Result<R, String> {
+    match Reply::decode(answer.payload.as_ref()).unwrap().result {
+        Some(ReplyResult::Ok(bytes)) => Ok(R::decode(bytes.as_slice()).unwrap()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+/// The server path of a plugin tool (plugin API v3 14.1): the host lists
+/// it in `svc/tools` as `<plugin>.<tool>`, `tools.invoke` runs its Luau
+/// handler through the plugin's actor, and the tools go when the host
+/// stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_plugins_tool_is_listed_and_runs_its_handler() {
+    use h7_services_api::pb::tools as t;
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("dev").join("hi");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let manifest = "schema = 4\nname = \"hi\"\nversion = \"1.0.0\"\ndescription = \"test\"\n\
+        [services]\ntools = { version = \"^1\" }\n[load]\neager = true\n\
+        [tools.echo]\ndescription = \"Says the text back\"\n\
+        input = { type = \"object\", properties = { text = { type = \"string\" } } }\n";
+    std::fs::write(dir.join("plugin.toml"), manifest).unwrap();
+    let code = "local Tools = h7:GetService(\"Tools\")\n\
+        Tools:Handle(\"echo\", function(input)\n\treturn \"echo: \" .. input.text\nend)\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let config = "[plugins]\ndev = [\"dev/hi\"]\n";
+    std::fs::write(home.path().join("config.toml"), config).unwrap();
+
+    let (home, server, client) = paired_server_in(home, 16, None, &[]).await;
+    let tools = server.node.child("svc", "tools").unwrap();
+    let list = t::ListRequest {}.encode_to_vec();
+    let invoke = t::InvokeRequest {
+        name: "hi.echo".into(),
+        input_json: r#"{"text":"hi"}"#.into(),
+        thread: None,
+    }
+    .encode_to_vec();
+    // The plugin loads after the server starts: wait for its answer.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let out = loop {
+        let listed: t::ListReply =
+            answered(&client.call(&tools, "list", list.clone()).await).expect("tools.list");
+        let names: Vec<&str> = listed.tools.iter().map(|x| x.name.as_str()).collect();
+        if names.contains(&"hi.echo") {
+            let owner = &listed
+                .tools
+                .iter()
+                .find(|x| x.name == "hi.echo")
+                .unwrap()
+                .owner;
+            assert_eq!(
+                *owner,
+                server.node.child("plugin", "hi").unwrap().to_string()
+            );
+            let out: t::InvokeReply =
+                answered(&client.call(&tools, "invoke", invoke.clone()).await)
+                    .expect("tools.invoke");
+            if !out.output.contains("not running") {
+                break out;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "hi.echo never ran: {names:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert_eq!(out.output, "echo: hi");
+    assert!(!out.is_error);
+    let log = tools.clone();
+    server.stop().await;
+
+    // With the host stopped, no plugin runs the tool: it is not listed.
+    let store = Store::open(StoreConfig::new(home.path())).unwrap();
+    let entries = read_all(&store, &log, 10_000).await.unwrap();
+    let left: Vec<String> = h7_svc_tools::fold(&entries).into_keys().collect();
+    assert!(left.is_empty(), "{left:?}");
+}

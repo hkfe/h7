@@ -15,7 +15,8 @@
 //! handler's return value is its reply. A reply that comes later goes
 //! out as a `reply` intent with the request it answers; one that never
 //! comes is closed by [`expire`]. `inv:Ask` and `UI:Ask` post
-//! [`Outgoing::Ask`] and wait for [`answered`].
+//! [`Outgoing::Ask`] and wait for [`answered`]. A paged ask keeps its
+//! `Source` until it ends; [`page`] runs it for `plugin.ask_page`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -33,7 +34,7 @@ use super::{Ui, state, valid_id};
 use crate::error::{PLUGIN_ERROR, TOO_MANY, bad_argument, thrown};
 use crate::future;
 use crate::glue::{field, receiver};
-use crate::outbox::{CallId, Outbox, Outgoing};
+use crate::outbox::{AnswerError, CallId, Outbox, Outgoing};
 use crate::rt::signal::{self, OnError};
 use crate::rt::{Entry, Signal, Vm};
 
@@ -52,8 +53,13 @@ pub const MAX_ASKS: usize = 64;
 pub const MAX_KEPT: usize = 64;
 /// The longest reply, note or question, in bytes.
 pub const MAX_TEXT: usize = 4096;
-/// How many answers a pick offers.
-pub const MAX_CHOICES: usize = 64;
+/// How many choices an ask lists inline, and one page of a `Source`
+/// holds. A longer list is paged with a `Source`.
+pub const MAX_CHOICES: usize = 200;
+/// How many keywords one choice carries.
+pub const MAX_KEYWORDS: usize = 16;
+/// The longest pattern a text ask names, in bytes.
+pub const MAX_PATTERN: usize = 512;
 /// The longest a note shows, in ms (`Note.ttl_ms`).
 pub const MAX_TTL_MS: u32 = 60_000;
 
@@ -61,6 +67,20 @@ pub const MAX_TTL_MS: u32 = 60_000;
 const RUN: &str = r#"
 return function(f, done, inv)
     done(f(inv))
+end
+"#;
+
+/// Runs a paged ask's `Source` as a task: what it returns goes to `done`.
+const PAGE: &str = r#"
+return function(f, done, query, page)
+    done(f(query, page))
+end
+"#;
+
+/// Runs a command's completer as a task: what it returns goes to `done`.
+const COMPLETE: &str = r#"
+return function(f, done, arg, partial, thread)
+    done(f(arg, partial, thread))
 end
 "#;
 
@@ -198,7 +218,11 @@ pub(super) struct State {
     next_seq: Cell<u64>,
     /// Asks waiting for an answer, with their form.
     asks: RefCell<BTreeMap<CallId, i32>>,
+    /// The `Source` of each paged ask that waits.
+    sources: RefCell<BTreeMap<CallId, Function>>,
     run: Function,
+    page: Function,
+    complete: Function,
     wait: Function,
 }
 
@@ -210,7 +234,13 @@ impl State {
             pending: RefCell::default(),
             next_seq: Cell::new(0),
             asks: RefCell::default(),
+            sources: RefCell::default(),
             run: lua.load(RUN).set_name("=h7.intent.run").call(())?,
+            page: lua.load(PAGE).set_name("=h7.intent.page").call(())?,
+            complete: lua
+                .load(COMPLETE)
+                .set_name("=h7.intent.complete")
+                .call(())?,
             wait: lua.load(WAIT).set_name("=h7.intent.wait").call(())?,
         })
     }
@@ -892,6 +922,66 @@ impl NoteOpts {
     }
 }
 
+/// One `Choice` table: `{ Id, Label, Detail?, Group?, Keywords? }`.
+fn choice_of(what: &str, item: &Table) -> mlua::Result<i::AskChoice> {
+    let keywords: Option<Vec<String>> = field(item, "Choice", "Keywords")?;
+    let keywords = keywords.unwrap_or_default();
+    if keywords.len() > MAX_KEYWORDS {
+        return Err(bad_argument(format!(
+            "{what}: a choice has at most {MAX_KEYWORDS} Keywords"
+        )));
+    }
+    Ok(i::AskChoice {
+        id: field(item, "Choice", "Id")?,
+        label: field(item, "Choice", "Label")?,
+        detail: field(item, "Choice", "Detail")?,
+        group: field::<Option<String>>(item, "Choice", "Group")?.filter(|g| !g.is_empty()),
+        keywords,
+    })
+}
+
+/// A `Preview`: the id of one of the plugin's own mounts. The host fills
+/// in the plugin.
+fn preview_of(what: &str, id: String) -> mlua::Result<i::View> {
+    if id.contains('/') {
+        return Err(thrown(
+            INTENT_NOT_YOURS,
+            format!("{what}: Preview {id:?} names another plugin's mount; a preview is your own"),
+        ));
+    }
+    if !valid_id(&id) || id == "." || id == ".." {
+        return Err(bad_argument(format!(
+            "{what}: Preview is a mount id of this plugin, got {id:?}"
+        )));
+    }
+    Ok(i::View {
+        kind: i::ViewKind::Mount as i32,
+        mount: Some(id),
+        ..i::View::default()
+    })
+}
+
+/// The regex a text answer must match as a whole, as the server checks it.
+pub fn whole_match(pattern: &str) -> Result<regex_lite::Regex, regex_lite::Error> {
+    regex_lite::Regex::new(&format!("^(?:{pattern})$"))
+}
+
+/// A `Pattern`: a regex the server can read, at most [`MAX_PATTERN`] bytes.
+fn pattern_of(what: &str, pattern: String) -> mlua::Result<String> {
+    if pattern.len() > MAX_PATTERN {
+        return Err(bad_argument(format!(
+            "{what}: Pattern is at most {MAX_PATTERN} bytes, got {}",
+            pattern.len()
+        )));
+    }
+    if let Err(e) = whole_match(&pattern) {
+        return Err(bad_argument(format!(
+            "{what}: Pattern is not a regex H7 reads: {e}"
+        )));
+    }
+    Ok(pattern)
+}
+
 /// Opens an ask and returns the Future its answer settles.
 fn begin_ask(
     lua: &Lua,
@@ -909,13 +999,15 @@ fn begin_ask(
     let form = match form_name.as_str() {
         "confirm" => i::AskForm::Confirm,
         "pick" => i::AskForm::Pick,
+        "multi" => i::AskForm::Multi,
         "text" => i::AskForm::Text,
         other => {
             return Err(bad_argument(format!(
-                "{what}: Form is confirm, pick or text, got {other:?}"
+                "{what}: Form is confirm, pick, multi or text, got {other:?}"
             )));
         }
     };
+    let picks = matches!(form, i::AskForm::Pick | i::AskForm::Multi);
     let question: String = field(&spec, "AskSpec", "Question")?;
     let question = text_of(what, "Question", question)?;
     let listed: Option<Table> = field(&spec, "AskSpec", "Choices")?;
@@ -924,31 +1016,65 @@ fn begin_ask(
         for item in listed.sequence_values::<Table>() {
             let item = item.map_err(|_| {
                 bad_argument(format!(
-                    "{what}: Choices holds {{ Id, Label, Detail? }} tables"
+                    "{what}: Choices holds {{ Id, Label, Detail?, Group?, Keywords? }} tables"
                 ))
             })?;
-            choices.push(i::AskChoice {
-                id: field(&item, "AskChoice", "Id")?,
-                label: field(&item, "AskChoice", "Label")?,
-                detail: field(&item, "AskChoice", "Detail")?,
-            });
+            choices.push(choice_of(what, &item)?);
         }
     }
-    match form {
-        i::AskForm::Pick if choices.is_empty() => {
-            return Err(bad_argument(format!("{what}: a pick needs Choices")));
-        }
-        i::AskForm::Pick => {}
-        _ if !choices.is_empty() => {
-            return Err(bad_argument(format!("{what}: only a pick has Choices")));
-        }
-        _ => {}
+    let source: Option<Function> = field(&spec, "AskSpec", "Source")?;
+    if source.is_some() && !picks {
+        return Err(bad_argument(format!(
+            "{what}: only a pick or a multi has a Source"
+        )));
+    }
+    if source.is_some() && !choices.is_empty() {
+        return Err(bad_argument(format!(
+            "{what}: give Choices or a Source, not both"
+        )));
+    }
+    if picks && source.is_none() && choices.is_empty() {
+        return Err(bad_argument(format!(
+            "{what}: a {form_name} needs Choices or a Source"
+        )));
+    }
+    if !picks && !choices.is_empty() {
+        return Err(bad_argument(format!(
+            "{what}: only a pick or a multi has Choices"
+        )));
     }
     if choices.len() > MAX_CHOICES {
         return Err(bad_argument(format!(
-            "{what}: a pick offers at most {MAX_CHOICES} choices"
+            "{what}: a {form_name} lists at most {MAX_CHOICES} Choices, got {}; page a longer list with a Source",
+            choices.len()
         )));
     }
+    let preview = match field::<Option<String>>(&spec, "AskSpec", "Preview")? {
+        None => None,
+        Some(_) if !picks => {
+            return Err(bad_argument(format!(
+                "{what}: only a pick or a multi has a Preview"
+            )));
+        }
+        Some(id) => Some(preview_of(what, id)?),
+    };
+    let pattern = match field::<Option<String>>(&spec, "AskSpec", "Pattern")? {
+        None => None,
+        Some(_) if form != i::AskForm::Text => {
+            return Err(bad_argument(format!("{what}: only a text has a Pattern")));
+        }
+        Some(p) => Some(pattern_of(what, p)?),
+    };
+    let who = match field::<Option<String>>(&spec, "AskSpec", "Who")?.as_deref() {
+        None => None,
+        Some("any") => Some(i::AskWho::Any),
+        Some("caller") => Some(i::AskWho::Caller),
+        Some(other) => {
+            return Err(bad_argument(format!(
+                "{what}: Who is any or caller, got {other:?}"
+            )));
+        }
+    };
     let timeout_ms = match field::<Option<f64>>(&spec, "AskSpec", "TimeoutMs")? {
         None => None,
         Some(ms) if ms.is_finite() && ms > 0.0 => Some(ms.round() as u64),
@@ -963,6 +1089,11 @@ fn begin_ask(
         _ => ctx.caller.as_ref().and_then(Caller::client),
     };
     let (target, _) = target_of(lua, ctx, to, what, false)?;
+    if who == Some(i::AskWho::Caller) && target.caller.is_none() {
+        return Err(bad_argument(format!(
+            "{what}: Who = \"caller\" needs a caller: ask from a handler, or pass one"
+        )));
+    }
     let ui = state(lua).ok_or_else(|| thrown(PLUGIN_ERROR, "the UI state is gone"))?;
     if ui.intents.asks.borrow().len() >= MAX_ASKS {
         return Err(thrown(
@@ -981,6 +1112,11 @@ fn begin_ask(
             default: field(&spec, "AskSpec", "Default")?,
             placeholder: field(&spec, "AskSpec", "Placeholder")?,
             timeout_ms,
+            preview,
+            pattern,
+            who: who.map(|w| w as i32),
+            // The host stamps the plugin's name.
+            source: source.is_some().then(String::new),
         }),
         ..intent(i::IntentKind::Ask)
     };
@@ -998,7 +1134,338 @@ fn begin_ask(
         return Err(err);
     }
     ui.intents.asks.borrow_mut().insert(id, form as i32);
+    if let Some(source) = source {
+        ui.intents.sources.borrow_mut().insert(id, source);
+    }
     lua.create_userdata(fut)
+}
+
+/// One page of choices, as `plugin.ask_page` returns it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page {
+    pub choices: Vec<i::AskChoice>,
+    pub more: bool,
+}
+
+/// What a `Source` returned, as a page: `{ Choices, More? }` with at most
+/// [`MAX_CHOICES`] choices. Err is the `h7/plugin_error` that says what is
+/// wrong with it.
+fn page_of(value: &Value) -> Result<Page, AnswerError> {
+    let Value::Table(t) = value else {
+        return Err(bad_page(format!(
+            "{}, not a {{ Choices, More }} table",
+            value.type_name()
+        )));
+    };
+    let more = match t
+        .raw_get::<Value>("More")
+        .map_err(|e| bad_page(e.to_string()))?
+    {
+        Value::Nil => false,
+        Value::Boolean(b) => b,
+        other => {
+            return Err(bad_page(format!(
+                "More as {}, not a boolean",
+                other.type_name()
+            )));
+        }
+    };
+    let listed = match t
+        .raw_get::<Value>("Choices")
+        .map_err(|e| bad_page(e.to_string()))?
+    {
+        Value::Nil => {
+            return Ok(Page {
+                choices: Vec::new(),
+                more,
+            });
+        }
+        Value::Table(listed) => listed,
+        other => {
+            return Err(bad_page(format!(
+                "Choices as {}, not a table",
+                other.type_name()
+            )));
+        }
+    };
+    let mut choices = Vec::new();
+    for item in listed.sequence_values::<Table>() {
+        let item = item.map_err(|_| {
+            bad_page(
+                "Choices that are not { Id, Label, Detail?, Group?, Keywords? } tables".to_owned(),
+            )
+        })?;
+        choices.push(choice_of("Source", &item).map_err(|e| bad_page(first_line(&e)))?);
+        if choices.len() > MAX_CHOICES {
+            return Err(bad_page(format!(
+                "more than {MAX_CHOICES} choices; a page holds at most {MAX_CHOICES}"
+            )));
+        }
+    }
+    Ok(Page { choices, more })
+}
+
+/// The `h7/plugin_error` for a `Source` that returned what is not a page.
+fn bad_page(why: String) -> AnswerError {
+    page_error(
+        PLUGIN_ERROR,
+        format!("the Source returned {why}"),
+        PAGE_NEXT,
+    )
+}
+
+/// What a failed page says next.
+const PAGE_NEXT: &str = "/plugin log shows what the plugin's Source did";
+
+/// Posts the answer to the incoming page call `id`.
+fn paged(lua: &Lua, id: CallId, result: Result<Page, AnswerError>) -> mlua::Result<()> {
+    Outbox::post(lua, Outgoing::Page { id, result })
+}
+
+fn page_error(code: Code, message: String, next: &str) -> AnswerError {
+    AnswerError {
+        code: code.to_string(),
+        message,
+        next: next.to_string(),
+    }
+}
+
+/// Serves the incoming `plugin.ask_page` the host numbered `id` for ask
+/// `ask`: runs the ask's `Source` with `query` and `page` (from 0 on the
+/// wire, from 1 in Luau) as a task queued for the next
+/// [`Vm::deliver`](crate::rt::Vm::deliver), and answers with
+/// [`Outgoing::Page`]. The task acts for `caller`, the window that pages.
+///
+/// An ask that is not waiting, or has no `Source`, answers
+/// `h7/prompt_unknown` at once. A `Source` that raises, or returns what
+/// is not a page, answers `h7/plugin_error`.
+pub fn page(
+    lua: &Lua,
+    id: CallId,
+    ask: CallId,
+    query: &str,
+    page: u32,
+    caller: Option<i::Caller>,
+) -> mlua::Result<()> {
+    let out = begin_page(lua, id, ask, query, page, caller);
+    if let Err(err) = &out {
+        let message = format!("the page could not start: {}", first_line(err));
+        let _ = paged(lua, id, Err(page_error(PLUGIN_ERROR, message, PAGE_NEXT)));
+    }
+    out
+}
+
+fn begin_page(
+    lua: &Lua,
+    id: CallId,
+    ask: CallId,
+    query: &str,
+    page: u32,
+    caller: Option<i::Caller>,
+) -> mlua::Result<()> {
+    let ui = state(lua).ok_or_else(|| thrown(PLUGIN_ERROR, "the UI state is gone"))?;
+    let source = ui.intents.sources.borrow().get(&ask).cloned();
+    let Some(source) = source else {
+        let message = "no paged ask waits there".to_string();
+        let next = "the ask was answered, timed out or has no Source";
+        return paged(
+            lua,
+            id,
+            Err(page_error(codes::PROMPT_UNKNOWN, message, next)),
+        );
+    };
+    let once = Rc::new(Cell::new(false));
+    let done = {
+        let once = Rc::clone(&once);
+        lua.create_function(move |lua, out: MultiValue| {
+            if once.replace(true) {
+                return Ok(());
+            }
+            let first = out.into_iter().next().unwrap_or(Value::Nil);
+            paged(lua, id, page_of(&first))
+        })?
+    };
+    let task = lua.create_thread(ui.intents.page.clone())?;
+    let ctx = Context {
+        caller: caller.map(|c| Caller(Rc::new(c))),
+        inv: None,
+    };
+    adopt(lua, &task, &ctx)?;
+    let weak = lua.weak();
+    let on_error: OnError = Box::new(move |err| {
+        if once.replace(true) {
+            return;
+        }
+        if let Some(lua) = weak.try_upgrade() {
+            let message = format!("the Source failed: {}", first_line(err));
+            let _ = paged(&lua, id, Err(page_error(PLUGIN_ERROR, message, PAGE_NEXT)));
+        }
+    });
+    let args = vec![
+        Value::Function(source),
+        Value::Function(done),
+        Value::String(lua.create_string(query)?),
+        Value::Number(f64::from(page) + 1.0),
+    ];
+    signal::queue(
+        lua,
+        task,
+        MultiValue::from_vec(args),
+        Entry::Call,
+        Some(Rc::from("ask.Source")),
+        on_error,
+    )
+}
+
+/// What a completer returned, as choices: a list of `Choice` tables, at
+/// most [`MAX_CHOICES`]; nil for none. Err is the `h7/plugin_error` that
+/// says what is wrong with it.
+fn completions_of(value: &Value) -> Result<Vec<i::AskChoice>, AnswerError> {
+    let bad = |why: String| {
+        page_error(
+            PLUGIN_ERROR,
+            format!("the completer returned {why}"),
+            COMPLETE_NEXT,
+        )
+    };
+    let listed = match value {
+        Value::Nil => return Ok(Vec::new()),
+        Value::Table(t) => t,
+        other => {
+            return Err(bad(format!("{}, not a list of choices", other.type_name())));
+        }
+    };
+    let mut choices = Vec::new();
+    for item in listed.sequence_values::<Table>() {
+        let item = item.map_err(|_| {
+            bad("items that are not { Id, Label, Detail?, Group?, Keywords? } tables".to_owned())
+        })?;
+        choices.push(choice_of("Complete", &item).map_err(|e| bad(first_line(&e)))?);
+        if choices.len() > MAX_CHOICES {
+            return Err(bad(format!(
+                "more than {MAX_CHOICES} choices; give at most {MAX_CHOICES}"
+            )));
+        }
+    }
+    Ok(choices)
+}
+
+/// What a failed completion says next.
+const COMPLETE_NEXT: &str = "/plugin log shows what the plugin's completer did";
+
+/// Posts the answer to the incoming completion call `id`.
+fn completed(
+    lua: &Lua,
+    id: CallId,
+    result: Result<Vec<i::AskChoice>, AnswerError>,
+) -> mlua::Result<()> {
+    Outbox::post(lua, Outgoing::Completed { id, result })
+}
+
+/// What one `plugin.complete` asks for (plugin API v3 10.1).
+#[derive(Clone, Debug, Default)]
+pub struct Completing<'a> {
+    pub arg: &'a str,
+    pub partial: &'a str,
+    pub thread: Option<&'a str>,
+    pub caller: Option<i::Caller>,
+}
+
+/// Serves the incoming `plugin.complete` the host numbered `id` with
+/// `completer`, the function `Input:Complete` registered: runs it with
+/// the argument's name, what is typed of it and the thread, as a task
+/// queued for the next [`Vm::deliver`](crate::rt::Vm::deliver) that acts
+/// for the window that completes, and answers with
+/// [`Outgoing::Completed`]. A completer that raises, or returns what is
+/// not a list of choices, answers `h7/plugin_error`.
+pub(super) fn complete(
+    lua: &Lua,
+    ui: &Ui,
+    id: CallId,
+    completer: Function,
+    call: Completing<'_>,
+) -> mlua::Result<()> {
+    let out = begin_complete(lua, ui, id, completer, call);
+    if let Err(err) = &out {
+        complete_failed(lua, id, err);
+    }
+    out
+}
+
+/// Answers the incoming completion call `id` with the `h7/plugin_error`
+/// of a completion that could not start.
+pub(super) fn complete_failed(lua: &Lua, id: CallId, err: &mlua::Error) {
+    let message = format!("the completion could not start: {}", first_line(err));
+    let _ = completed(
+        lua,
+        id,
+        Err(page_error(PLUGIN_ERROR, message, COMPLETE_NEXT)),
+    );
+}
+
+fn begin_complete(
+    lua: &Lua,
+    ui: &Ui,
+    id: CallId,
+    completer: Function,
+    call: Completing<'_>,
+) -> mlua::Result<()> {
+    let once = Rc::new(Cell::new(false));
+    let done = {
+        let once = Rc::clone(&once);
+        lua.create_function(move |lua, out: MultiValue| {
+            if once.replace(true) {
+                return Ok(());
+            }
+            let first = out.into_iter().next().unwrap_or(Value::Nil);
+            completed(lua, id, completions_of(&first))
+        })?
+    };
+    let task = lua.create_thread(ui.intents.complete.clone())?;
+    let ctx = Context {
+        caller: call.caller.map(|c| Caller(Rc::new(c))),
+        inv: None,
+    };
+    adopt(lua, &task, &ctx)?;
+    let weak = lua.weak();
+    let on_error: OnError = Box::new(move |err| {
+        if once.replace(true) {
+            return;
+        }
+        if let Some(lua) = weak.try_upgrade() {
+            let message = format!("the completer failed: {}", first_line(err));
+            let _ = completed(
+                &lua,
+                id,
+                Err(page_error(PLUGIN_ERROR, message, COMPLETE_NEXT)),
+            );
+        }
+    });
+    let thread = match call.thread {
+        Some(t) => Value::String(lua.create_string(t)?),
+        None => Value::Nil,
+    };
+    let args = vec![
+        Value::Function(completer),
+        Value::Function(done),
+        Value::String(lua.create_string(call.arg)?),
+        Value::String(lua.create_string(call.partial)?),
+        thread,
+    ];
+    signal::queue(
+        lua,
+        task,
+        MultiValue::from_vec(args),
+        Entry::Call,
+        Some(Rc::from("Input.Complete")),
+        on_error,
+    )
+}
+
+/// Answers the incoming completion call `id` with no choices: the plugin
+/// registered no completer for the command.
+pub(super) fn complete_none(lua: &Lua, id: CallId) -> mlua::Result<()> {
+    completed(lua, id, Ok(Vec::new()))
 }
 
 /// How an ask ended (`Answer.Outcome`).
@@ -1021,22 +1488,39 @@ impl AskOutcome {
     }
 }
 
-/// Ask `id` ended: its waiting code gets `{ Ok, Value, Outcome }`. A
-/// confirm is Ok only for "yes". An id no ask waits on does nothing.
+/// Ask `id` ended: its waiting code gets `{ Ok, Value, Values, Outcome }`.
+/// A confirm is Ok only for "yes". A multi's Value is a JSON list of ids,
+/// and Values the same list as a table; one that is not such a list is not
+/// Ok. An id no ask waits on does nothing.
 pub fn answered(
     lua: &Lua,
     id: CallId,
     outcome: AskOutcome,
     value: Option<String>,
 ) -> mlua::Result<()> {
-    let form = state(lua).and_then(|ui| ui.intents.asks.borrow_mut().remove(&id));
+    let form = state(lua).and_then(|ui| {
+        ui.intents.sources.borrow_mut().remove(&id);
+        ui.intents.asks.borrow_mut().remove(&id)
+    });
     let Some(form) = form else {
         return Ok(());
     };
+    let multi = form == i::AskForm::Multi as i32;
+    let values = if multi {
+        value
+            .as_deref()
+            .and_then(|v| serde_json::from_str::<Vec<String>>(v).ok())
+    } else {
+        None
+    };
     let ok = outcome == AskOutcome::Answered
-        && (form != i::AskForm::Confirm as i32 || value.as_deref() == Some("yes"));
+        && (form != i::AskForm::Confirm as i32 || value.as_deref() == Some("yes"))
+        && (!multi || values.is_some());
     let answer = lua.create_table()?;
     answer.raw_set("Ok", ok)?;
+    if let Some(values) = values {
+        answer.raw_set("Values", lua.create_sequence_from(values)?)?;
+    }
     if let Some(value) = value {
         answer.raw_set("Value", value)?;
     }

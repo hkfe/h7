@@ -38,6 +38,35 @@ usage = "/wt new <name>"   # starts with /<name>; words after it are arguments
 needs_thread = true
 ```
 
+A command may also give a heading for the `/` menu, other names, and its
+arguments. A client completes each argument as it is typed. `usage` is
+made from the arguments when the table gives none (`/review <target>
+[into]`). A hidden command is left out of the menu but still runs when
+typed:
+
+```toml
+[commands.review]
+description = "Review a branch"
+category = "git"
+aliases = ["rv"]           # other names; one that another command holds is dropped
+hidden = false
+
+[commands.review.args.target]
+kind = "choice"            # text, choice, thread, path, model or option
+required = true            # a required argument comes before any optional one
+complete = true            # a choice the plugin completes with Input:Complete
+doc = "A branch or commit"
+
+[commands.review.args.into]
+kind = "thread"            # thread, path, model and option complete in the client
+```
+
+The plugin completes a choice argument with
+`Input:Complete("review", function(arg, partial, thread) ... end)`, which
+returns at most 200 `{ Id, Label, Detail? }` choices. An alias another
+command's name or an earlier alias already holds is dropped and listed in
+the catalog's conflicts, as two plugins' commands with one name are.
+
 In schema 4 (plugin API 3) a `[hooks.<point>]` table declares a hook
 point the plugin uses, by its schema key. The declaration grants the
 point's scope (`tool_check` grants `hooks:check`), which H7 asks for at
@@ -62,6 +91,16 @@ the calls Codex and ACP agents ask about. A thread on such a backend says
 so once (`h7/thread_hook_coverage`). `Hooks:Coverage(thread)` lists what
 each point sees on the thread's backend now, as `{ Point, Reach }` with
 `Reach` `all` or `asked`, so a guard can report the gap in its `health()`.
+
+In schema 4 `[provides]` and `[uses]` name the interfaces H7 defines
+that the plugin provides, at a version, or uses, in a range. The check
+asks a provider for what the interface needs, such as the `picker`
+mount. See [`api/interfaces.md`](api/interfaces.md).
+
+```toml
+[provides]
+picker = "1.0"
+```
 
 `h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
 schema-3 plugin that passes the check: a command, a key action and a

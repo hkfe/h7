@@ -500,7 +500,7 @@
       "params": {}
     },
     "intents": {
-      "version": "1.0.0",
+      "version": "1.1.0",
       "local": false,
       "scopes": {
         "closed": {
@@ -636,7 +636,7 @@
       "params": {}
     },
     "plugin": {
-      "version": "1.2.0",
+      "version": "1.4.0",
       "local": false,
       "scopes": {
         "command": {
@@ -648,7 +648,7 @@
           "consent": "none",
           "eager": false,
           "tiers": [],
-          "methods": ["plugin.command"]
+          "methods": ["plugin.command", "plugin.complete"]
         },
         "exports": {
           "doc": "See a plugin's exports.",
@@ -692,7 +692,7 @@
           "consent": "none",
           "eager": false,
           "tiers": [],
-          "methods": ["plugin.ui_event"]
+          "methods": ["plugin.ask_page", "plugin.ui_event"]
         }
       },
       "params": {}
@@ -1083,11 +1083,11 @@
       "params": {}
     },
     "tools": {
-      "version": "1.0.0",
+      "version": "1.1.0",
       "local": false,
       "scopes": {
         "invoke": {
-          "doc": "Run tools that plugins offer. Not active in 0.6.",
+          "doc": "Run tools that plugins offer.",
           "basic": false,
           "implies": ["read"],
           "grantable": true,
@@ -1109,7 +1109,7 @@
           "methods": ["tools.list"]
         },
         "register": {
-          "doc": "Offer tools to agents. Not active in 0.6.",
+          "doc": "Offer tools to agents.",
           "basic": false,
           "implies": ["read"],
           "grantable": true,
@@ -1578,7 +1578,19 @@
       "isolation": "I4",
       "status": "served"
     },
+    "plugin.ask_page": {
+      "tool": "plugin:ui",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
     "plugin.command": {
+      "tool": "plugin:command",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
+    "plugin.complete": {
       "tool": "plugin:command",
       "workspace": "none",
       "isolation": "I4",
@@ -1924,7 +1936,7 @@
       "tool": "tools:invoke",
       "workspace": "none",
       "isolation": "I4",
-      "status": "parked"
+      "status": "served"
     },
     "tools.list": {
       "tool": "tools:read",
@@ -1936,13 +1948,13 @@
       "tool": "tools:register",
       "workspace": "none",
       "isolation": "I4",
-      "status": "parked"
+      "status": "served"
     },
     "tools.unregister": {
       "tool": "tools:register",
       "workspace": "none",
       "isolation": "I4",
-      "status": "parked"
+      "status": "served"
     },
     "usage.budget": {
       "tool": "usage:read",

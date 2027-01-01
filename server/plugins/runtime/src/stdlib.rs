@@ -16,9 +16,19 @@
 //! - `table.sort` with no comparator compares in C: sorting millions of
 //!   numbers took seconds. Without one it now gets a Lua `a < b`, whose
 //!   return runs the interrupt, so the budget stops it.
+//!
+//! Also here: `h7:Deprecate` ([`install_deprecate`]), with which a plugin
+//! deprecates its own exports as the schema deprecates a call.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 use memchr::memmem;
 use mlua::{Function, Lua, LuaString, Table, Value};
+
+use crate::error::bad_argument;
+use crate::faults::Level;
+use crate::glue::colon;
 
 /// What makes a `string.find` pattern a pattern (Luau's `SPECIALS`):
 /// without any of these it searches for its own text.
@@ -204,4 +214,100 @@ fn memsplit(lua: &Lua, (s, sep): (LuaString, LuaString)) -> mlua::Result<Table> 
     }
     parts.raw_set(n + 1, lua.create_string(&hay[start..])?)?;
     Ok(parts)
+}
+
+// ---- h7:Deprecate (plugin API v3 spec 16.5) -------------------------------
+
+/// How many stack levels [`call_site`] looks through.
+const SITE_LEVELS: usize = 16;
+
+/// The `(name, caller)` pairs `h7:Deprecate` has logged in this VM.
+#[derive(Default)]
+struct Deprecated(RefCell<BTreeSet<(String, String)>>);
+
+/// Puts `Deprecate` on the VM's `h7`: `h7:Deprecate(name, use, removal)`.
+/// A plugin calls it first thing in an export it deprecates, as the
+/// schema's `deprecated = { since, use, removal }` does for a call. It
+/// logs one warning for each caller: the place in the plugin's own code
+/// that called the export, or else the plugin whose call the export
+/// serves. `use` may be nil. Once per VM, as it is made.
+pub fn install_deprecate(lua: &Lua, h7: &Table) -> mlua::Result<()> {
+    lua.set_app_data(Deprecated::default());
+    let f = lua.create_function(
+        |lua, (this, name, instead, removal): (Value, Value, Value, Value)| {
+            if !this.is_table() {
+                return Err(colon("h7", "Deprecate"));
+            }
+            let name = match name {
+                Value::String(s) if !s.as_bytes().is_empty() => s.to_str()?.to_string(),
+                _ => {
+                    return Err(bad_argument(
+                        "h7:Deprecate takes the name of what it deprecates, such as \"Old\"",
+                    ));
+                }
+            };
+            let instead = match instead {
+                Value::Nil => None,
+                Value::String(s) => Some(s.to_str()?.to_string()),
+                _ => {
+                    return Err(bad_argument(
+                        "h7:Deprecate takes what to use instead as a string, or nil",
+                    ));
+                }
+            };
+            let removal = match removal {
+                Value::String(s) if !s.as_bytes().is_empty() => s.to_str()?.to_string(),
+                _ => {
+                    return Err(bad_argument(
+                        "h7:Deprecate takes the version that removes it, such as \"2.0\"",
+                    ));
+                }
+            };
+            let caller = call_site(lua)
+                .or_else(|| crate::exports::caller_now(lua).map(|p| format!("plugin {p}")))
+                .unwrap_or_else(|| "an unknown caller".to_string());
+            let first = lua
+                .app_data_ref::<Deprecated>()
+                .is_some_and(|d| d.0.borrow_mut().insert((name.clone(), caller.clone())));
+            if first {
+                crate::log::write(
+                    lua,
+                    Level::Warn,
+                    &deprecation(&name, instead.as_deref(), &removal, &caller),
+                );
+            }
+            Ok(())
+        },
+    )?;
+    h7.raw_set("Deprecate", f)
+}
+
+/// The warning `h7:Deprecate` logs.
+pub fn deprecation(name: &str, instead: Option<&str>, removal: &str, caller: &str) -> String {
+    match instead {
+        Some(instead) => format!(
+            "{name} is deprecated and goes away in {removal}: use {instead} (called from {caller})"
+        ),
+        None => format!("{name} is deprecated and goes away in {removal} (called from {caller})"),
+    }
+}
+
+/// Where the plugin's own code called the function that called
+/// `h7:Deprecate`: the second function of the plugin's files on the stack,
+/// as `file:line`. `None` when no file of the plugin called it (an export
+/// another plugin called runs from H7's runner).
+fn call_site(lua: &Lua) -> Option<String> {
+    let mut own = (1..SITE_LEVELS).filter_map(|level| {
+        lua.inspect_stack(level, |debug| {
+            let file = debug.source().source?.strip_prefix('@')?.to_string();
+            Some((file, debug.current_line()))
+        })
+        .flatten()
+    });
+    own.next()?;
+    let (file, line) = own.next()?;
+    Some(match line {
+        Some(line) => format!("{file}:{line}"),
+        None => file,
+    })
 }
