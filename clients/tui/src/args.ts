@@ -19,7 +19,7 @@ export const USAGE = `Chat with Claude Code in a terminal UI.
 
 Usage: h7 [--resume [ID] | --continue]
        h7 stop [--when-idle]
-       h7 plugin <list|install|update|remove|reload|log|search|info> ...
+       h7 plugin <list|install|update|remove|reload|log|search|info|dev> ...
        h7 update [--check | --rollback] [--channel NAME | --pr N] [--path]
        h7 bug [--list] [--crash ID] [--with-log] [--out FILE] [--issue]
        h7 account <add|login|status|list|rename|default|folder|main|agreed|remove> ...
@@ -30,7 +30,7 @@ Usage: h7 [--resume [ID] | --continue]
   --resume [ID]   Continue a chat by its id; without an id, pick one
   -c, --continue  Continue the newest chat in this folder
   stop            Stop the H7 server; --when-idle: once no thread runs a turn or waits for you
-  plugin          Find, install, update and remove plugins (h7 plugin help)
+  plugin          Find, install, update and remove plugins, or run one from a folder (h7 plugin help)
   update          Update H7 (from its clone, or from GitHub releases); h7 update -h
   bug             Write a scrubbed bug report to a file you can read; nothing is sent
   account         Stay signed in to several accounts of a provider (h7 account help)

@@ -194,6 +194,8 @@ export class MockServer {
   readonly slow = new Map<ClientMessage["type"], number>()
   /** Requests refused with this message, by type, changing nothing: as a rule the server could not keep. */
   readonly refuse = new Map<ClientMessage["type"], string>()
+  /** The code a refusal in `refuse` goes with; `internal` when not set. */
+  readonly refuseCode = new Map<ClientMessage["type"], ErrorCode>()
   /**
    * Events each coming attach plays in its thread right after its reply,
    * written in the same chunk as the reply (live events a client reads
@@ -516,7 +518,7 @@ export class MockServer {
     if (late) await sleep(late)
     if ((m.type as string).startsWith("debug.")) return this.error(c, m.id, "forbidden", "needs the debug capability")
     const refusal = this.refuse.get(m.type)
-    if (refusal !== undefined) return this.error(c, m.id, "internal", refusal)
+    if (refusal !== undefined) return this.error(c, m.id, this.refuseCode.get(m.type) ?? "internal", refusal)
     const session = "session_id" in m && m.session_id ? this.sessions.get(m.session_id) : undefined
     const needSession = () => {
       if (!session) this.error(c, m.id, "not_found", "no such session")

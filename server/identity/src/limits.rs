@@ -27,7 +27,9 @@ pub const ALL_TOOLS: &str = "*";
 /// `catalog:follow` rewrites a thread's pick (`catalog.follow_route`): only
 /// a thread calls it. `plugins:hooks` runs plugins' hook
 /// chains with any input (`plugins.run_hook`): only the thread actor calls
-/// it.
+/// it. `plugins:dev` loads a plugin from any folder (`plugins.dev_add`,
+/// `h7 plugin dev`): only the command line of the owner's own computer is
+/// paired with it.
 pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "logs:read",
     "server:stop",
@@ -35,6 +37,7 @@ pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "gateway:deliver",
     "catalog:follow",
     "plugins:hooks",
+    "plugins:dev",
     CONSENT_EXEC,
     CONSENT_GIT,
     ACCOUNTS_USE,

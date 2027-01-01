@@ -9,6 +9,10 @@
 //! incarnation stopped (it crashed, was parked or stopped) is in
 //! [`ToolRegistry::down`], and its tools go until it starts again.
 //!
+//! A call to a lazy plugin that has not loaded wakes it first, when one of
+//! its `tool:` triggers (written or derived) names the tool (plugin API v3
+//! 12): the host starts it and the call goes on to it.
+//!
 //! A call goes to the running incarnation of the plugin: the registry
 //! numbers it, wakes the plugin's actor, and the actor runs the Luau
 //! handler as a task ([`h7_plugins_runtime::tools::serve`]). The call has
@@ -20,7 +24,7 @@
 //! next step written for people.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use h7_errors::{Class, H7Error, PluginCode, PluginKeys, Retry, Show, codes};
@@ -32,6 +36,7 @@ use h7_services_api::rt;
 use tokio::sync::{oneshot, watch};
 
 use crate::actor::{Stamped, Wake};
+use crate::host::{HostState, PluginHost};
 
 /// What running one tool call gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +85,9 @@ pub struct ToolRegistry {
     /// The plugins whose last incarnation stopped: their tools are not
     /// offered. A lazy plugin that never ran is not in it.
     down: watch::Sender<BTreeSet<String>>,
+    /// The host, once it runs: it wakes a lazy plugin on its tool's first
+    /// call. Weak, as the host holds this registry.
+    host: OnceLock<Weak<HostState>>,
 }
 
 impl Default for ToolRegistry {
@@ -87,6 +95,7 @@ impl Default for ToolRegistry {
         ToolRegistry {
             inner: Mutex::default(),
             down: watch::Sender::new(BTreeSet::new()),
+            host: OnceLock::new(),
         }
     }
 }
@@ -94,6 +103,21 @@ impl Default for ToolRegistry {
 impl ToolRegistry {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The host that wakes lazy plugins for their tools. Set once.
+    pub(crate) fn attach(&self, host: Weak<HostState>) {
+        let _ = self.host.set(host);
+    }
+
+    /// Wakes `plugin` for a call of `tool` when it is a lazy plugin that
+    /// has not loaded and a `tool:` trigger of it names the tool; true once
+    /// it started.
+    async fn wake(&self, plugin: &str, tool: &str) -> bool {
+        let Some(state) = self.host.get().and_then(Weak::upgrade) else {
+            return false;
+        };
+        PluginHost(state).tool_called(plugin, tool).await
     }
 
     /// Incarnation `inc` of `plugin` started with `tools` (name to
@@ -155,7 +179,9 @@ impl ToolRegistry {
 
     /// Runs `plugin`'s handler for `tool` (its name in `[tools]`) with
     /// `input` (JSON) and `thread` (a hint: the caller's claim, not
-    /// checked), within the tool's timeout.
+    /// checked), within the tool's timeout. A lazy plugin that has not
+    /// loaded is woken first when a `tool:` trigger names the tool; the
+    /// timeout starts once it runs.
     pub async fn run(
         &self,
         plugin: &str,
@@ -163,6 +189,10 @@ impl ToolRegistry {
         input: String,
         thread: Option<String>,
     ) -> Ran {
+        let running = self.lock().live.contains_key(plugin);
+        if !running {
+            self.wake(plugin, tool).await;
+        }
         let (rx, id, ms, inc, ctx) = {
             let mut g = self.lock();
             let Some(live) = g.live.get(plugin) else {

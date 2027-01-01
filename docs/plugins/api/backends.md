@@ -4,7 +4,7 @@
 
 Backends, their models, and helper completions.
 
-Version 1.0.0. Declare it under `[services]` in `plugin.toml` as `backends = "^1.0"`, then get it with `local Backends = h7:GetService("Backends")`.
+Version 1.1.0. Declare it under `[services]` in `plugin.toml` as `backends = "^1.1"`, then get it with `local Backends = h7:GetService("Backends")`.
 
 Its types are in `devtools/docs/types/services/Backends.d.luau` in the repo.
 
@@ -15,6 +15,7 @@ A plugin that declares this service gets its basic scopes, and any other it list
 | Scope | Allows | Granted | Consent | Includes | Calls |
 |---|---|---|---|---|---|
 | `backends:complete` | Ask a backend's model for short helper answers, from your token budget. | when listed | none | - | `backends.complete` |
+| `backends:preset` | Add agents to the backend list: each runs a program the plugin names, with the arguments it gives. | when listed | at install; asked again when an update adds calls | - | - |
 | `backends:read` | See the backends and their models. | basic | none | - | `backends.get`, `backends.list`, `backends.model_label` |
 
 ## Calls
