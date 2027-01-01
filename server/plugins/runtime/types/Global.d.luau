@@ -48,6 +48,7 @@ declare extern type H7 with
 	function GetService(self, name: "Notify"): Notify
 	function GetService(self, name: "Problems"): Problems
 	function GetService(self, name: "Prompt"): Prompt
+	function GetService(self, name: "Schedule"): Schedule
 	function GetService(self, name: "Search"): Search
 	function GetService(self, name: "Storage"): Storage
 	function GetService(self, name: "Thread"): ThreadAt

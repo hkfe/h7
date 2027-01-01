@@ -8,15 +8,16 @@ H7 ships its API as Luau type definitions, so an editor running [luau-lsp](https
 
 ## The type files
 
-H7 keeps them up to date in its home folder, `~/.h7/types/`, at start and after each update:
+`h7 plugin types` writes them into the plugin's `types/` folder, and `h7 plugin check` writes them again whenever that folder is there, so they follow `plugin.toml`:
 
 | File | What it holds |
 | --- | --- |
-| `h7.d.luau` | every service, the reactive values and the components |
-| `h7-test.d.luau` | the test harness, for `tests/*.spec.luau` |
-| `plugins/<name>/` | per plugin: its settings, stores and the exports of plugins it depends on, written by `h7 plugin check` |
+| `types/h7.d.luau` | every service, the reactive values and the components: a copy of the types this H7 ships in its release archive, under `share/h7/types/` |
+| `types/plugin.d.luau` | this plugin's own: its settings, stores, the exports of plugins it depends on, the hook points it declares and its error codes |
 
-`h7-test.d.luau` is `h7.d.luau` plus the test harness, so an editor loads only `h7-test.d.luau`: it covers both `src/` and `tests/`, and loading both files declares every class twice.
+With `types/plugin.d.luau` loaded, `h7:Error` takes only the plugin's own codes, a dependency's export is checked against its `src/exports.luau`, and a hook handler can be typed as `Hook_tool_check`. `types/` is never packaged, and the scaffold's `.gitignore` leaves it out.
+
+A build of H7 from source ships no types: in a checkout, `python devtools/docs/examples.py bundle --out types/h7.d.luau` writes the same file.
 
 > **H7 0.6.0:** `h7 plugin tools` is not in this release, and `h7 plugin check` skips the type, style and lint stages. Install luau-lsp, StyLua and selene yourself and point your editor at them; the type files above work the same. The tools come back in a later 0.6 release.
 
@@ -24,18 +25,18 @@ In H7 0.5, `h7 plugin tools` installed the pinned luau-lsp, StyLua and selene in
 
 ## VS Code
 
-`h7 plugin new` writes these settings for you, in `.vscode/settings.json`, with the full path to your home folder where this shows `~`. Install the "Luau Language Server" extension and open the plugin's folder.
+`h7 plugin new` writes these settings for you, in `.vscode/settings.json`. Install the "Luau Language Server" extension and open the plugin's folder.
 
 ```json
 {
-  "luau-lsp.types.definitionFiles": ["~/.h7/types/h7-test.d.luau"],
+  "luau-lsp.types.definitionFiles": ["types/h7.d.luau", "types/plugin.d.luau"],
   "luau-lsp.require.mode": "relativeToFile",
   "luau-lsp.require.useOriginalRequireByStringSemantics": true,
   "luau-lsp.platform.type": "standard"
 }
 ```
 
-`useOriginalRequireByStringSemantics` makes `require("./greet")` in `src/init.luau` mean `src/greet.luau`, as H7 loads it; without it, luau-lsp looks for `greet` next to the plugin's folder. `h7 plugin check` runs luau-lsp the same way.
+`useOriginalRequireByStringSemantics` makes `require("./greet")` in `src/init.luau` mean `src/greet.luau`, as H7 loads it; without it, luau-lsp looks for `greet` next to the plugin's folder.
 
 `h7 plugin new` also writes `.luaurc`, which makes strict mode the default:
 
@@ -45,7 +46,7 @@ In H7 0.5, `h7 plugin tools` installed the pinned luau-lsp, StyLua and selene in
 
 ## Zed
 
-Install the Luau extension, then add this to the project's `.zed/settings.json`, with the full path in place of `~` if your setup does not expand it:
+Install the Luau extension, then add this to the project's `.zed/settings.json`:
 
 ```json
 {
@@ -53,7 +54,7 @@ Install the Luau extension, then add this to the project's `.zed/settings.json`,
     "luau-lsp": {
       "settings": {
         "luau-lsp": {
-          "types": { "definitionFiles": ["~/.h7/types/h7-test.d.luau"] },
+          "types": { "definitionFiles": ["types/h7.d.luau", "types/plugin.d.luau"] },
           "require": { "mode": "relativeToFile", "useOriginalRequireByStringSemantics": true },
           "platform": { "type": "standard" }
         }
@@ -65,10 +66,9 @@ Install the Luau extension, then add this to the project's `.zed/settings.json`,
 
 ## Neovim
 
-With nvim-lspconfig (Neovim 0.10 or newer). Set `luau_lsp` to the luau-lsp path that `h7 plugin tools` prints; it changes when a new H7 pins a newer luau-lsp:
+With nvim-lspconfig (Neovim 0.10 or newer). Set `luau_lsp` to the luau-lsp path that `h7 plugin tools` prints; it changes when a new H7 pins a newer luau-lsp. The `types/` paths are read from Neovim's working folder, so start Neovim in the plugin's folder:
 
 ```lua
-local home = vim.fn.expand("~/.h7")
 -- The path `h7 plugin tools` prints, such as
 -- ~/.h7/tools/luau-lsp-1.71.0-linux-x86_64-8da6ed202c57/luau-lsp
 local luau_lsp = vim.fn.expand("~/.h7/tools/<the folder it prints>/luau-lsp")
@@ -76,7 +76,8 @@ require("lspconfig").luau_lsp.setup({
 	cmd = {
 		luau_lsp,
 		"lsp",
-		"--definitions=@h7=" .. home .. "/types/h7-test.d.luau",
+		"--definitions=@h7=types/h7.d.luau",
+		"--definitions=@plugin=types/plugin.d.luau",
 	},
 	settings = {
 		["luau-lsp"] = {

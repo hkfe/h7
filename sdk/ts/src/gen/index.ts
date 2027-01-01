@@ -27,6 +27,7 @@ export * as plugin from "./plugin.js";
 export * as plugins from "./plugins.js";
 export * as problems from "./problems.js";
 export * as prompt from "./prompt.js";
+export * as schedule from "./schedule.js";
 export * as search from "./search.js";
 export * as secrets from "./secrets.js";
 export * as storage from "./storage.js";

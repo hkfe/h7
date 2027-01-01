@@ -11,8 +11,8 @@
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
 <link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/home.css?v=b782a105">
-<link rel="stylesheet" href="/pages.css?v=b50bf931">
+<link rel="stylesheet" href="/home.css?v=aa54d8eb">
+<link rel="stylesheet" href="/pages.css?v=fe176f66">
 <script src="/h.js?v=d982c705"></script>
 <script src="/site.js?v=6ef19c5d" defer></script>
 <script src="/docs.js?v=4aed3235" defer></script>
@@ -56,7 +56,7 @@
 <p>What the backends stored on disk (every chat, not only H7’s). One read at a time per plugin, in the order asked, shared with Chat:Transcript; reads run off the plugin’s VM. A plugin may have 64 reads waiting: one more raises h7/too_many. A backend whose files cannot be read fails the Future with h7/history_failed.</p>
 <section class="table" data-label="Table"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Version</td><td>2.0.0</td></tr><tr><td>Set</td><td>power</td></tr><tr><td>Stability</td><td>stable</td></tr><tr><td>Sensitivity</td><td>powerful: one line each, marked</td></tr></tbody></table></section>
 <h2 id="scopes"><a class="anchor" href="#scopes" aria-hidden="true" tabindex="-1">#</a>Scopes</h2>
-<section class="table" data-label="Scopes"><table><thead><tr><th>Scope</th><th>What it lets a plugin do</th><th>Implies</th><th>Notes</th></tr></thead><tbody><tr><td><code>usage</code></td><td>Reads token counts and costs of your stored chats (no text)</td><td></td><td></td></tr><tr><td><code>read</code></td><td>Reads every stored chat on this computer, including its text</td><td><code>usage</code></td><td></td></tr></tbody></table></section>
+<section class="table" data-label="Scopes"><table><thead><tr><th>Scope</th><th>What it lets a plugin do</th><th>Implies</th><th>Notes</th></tr></thead><tbody><tr><td><code>usage</code></td><td data-th="What it lets a plugin do">Reads token counts and costs of your stored chats (no text)</td><td data-th="Implies"></td><td data-th="Notes"></td></tr><tr><td><code>read</code></td><td data-th="What it lets a plugin do">Reads every stored chat on this computer, including its text</td><td data-th="Implies"><code>usage</code></td><td data-th="Notes"></td></tr></tbody></table></section>
 <h2 id="history"><a class="anchor" href="#history" aria-hidden="true" tabindex="-1">#</a>History</h2>
 <h3 id="history-usage"><a class="anchor" href="#history-usage" aria-hidden="true" tabindex="-1">#</a><code>History:Usage</code></h3>
 <pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Usage<span class="h-p">(</span>self<span class="h-p">,</span> opts<span class="h-p">:</span> <span class="h-p">{</span>SinceMs<span class="h-p">:</span> number<span class="h-p">?}?):</span> Future<span class="h-p">&lt;{</span>UsageRow<span class="h-p">}&gt;</span></span></code></pre>

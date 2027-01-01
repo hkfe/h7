@@ -29,6 +29,9 @@ pub struct BackendManifest {
     /// How much of its tool use H7's hook points see (plugin API v3 8.6).
     #[serde(default)]
     pub hooks: HooksSpec,
+    /// How its agent gets the tools plugins give (plugin API v3 14.1).
+    #[serde(default)]
+    pub tools: ToolsSpec,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -125,6 +128,51 @@ impl Reach {
             Reach::Asked => "asked",
         }
     }
+}
+
+/// `[tools]`: how the backend's agent gets plugin tools (plugin API v3
+/// 14.1). A backend without the table offers none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ToolsSpec {
+    pub plugin_tools: PluginTools,
+    /// How its CLI reaches H7's MCP endpoint, with `plugin_tools = "mcp"`.
+    pub transport: McpTransport,
+}
+
+/// How an agent gets plugin tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginTools {
+    /// Through H7's MCP endpoint for the thread.
+    Mcp,
+    /// H7 runs them itself: only a backend with no process can.
+    Native,
+    /// Not at all: a thread shows them as not available on this agent.
+    #[default]
+    None,
+}
+
+impl PluginTools {
+    /// Its name in `backend.toml` and in the catalog.
+    pub fn name(self) -> &'static str {
+        match self {
+            PluginTools::Mcp => "mcp",
+            PluginTools::Native => "native",
+            PluginTools::None => "none",
+        }
+    }
+}
+
+/// How a CLI reaches H7's MCP endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum McpTransport {
+    /// Streamable HTTP on loopback.
+    #[default]
+    Http,
+    /// Standard input and output, through `h7-mcp-shim`.
+    Stdio,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -281,6 +329,8 @@ pub enum ManifestError {
     Setting { name: String, why: String },
     #[error("seed: {why}")]
     BadSeed { why: String },
+    #[error("tools: {why}")]
+    BadTools { why: String },
 }
 
 /// The next step comes from the error registry, which holds `BUILTIN`
@@ -459,6 +509,13 @@ impl BackendManifest {
         }
         if let Some(seed) = &self.seed {
             check_seed(seed)?;
+        }
+        // Only H7 runs a tool natively, so only a backend with no process
+        // of its own can claim it.
+        if self.tools.plugin_tools == PluginTools::Native && self.backend.kind != BackendKind::Api {
+            return Err(ManifestError::BadTools {
+                why: "plugin_tools = \"native\" needs kind = \"api\"".to_owned(),
+            });
         }
         Ok(())
     }

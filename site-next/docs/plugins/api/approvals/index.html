@@ -11,8 +11,8 @@
 <link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
 <link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/home.css?v=b782a105">
-<link rel="stylesheet" href="/pages.css?v=b50bf931">
+<link rel="stylesheet" href="/home.css?v=aa54d8eb">
+<link rel="stylesheet" href="/pages.css?v=fe176f66">
 <script src="/h.js?v=d982c705"></script>
 <script src="/site.js?v=6ef19c5d" defer></script>
 <script src="/docs.js?v=4aed3235" defer></script>
@@ -56,7 +56,7 @@
 <p>Narrow-only. A narrower can turn a request into Ask or Deny and limit the “don’t ask again” offer; it can never Allow. An error, an overrun or a missed deadline counts as Ask.</p>
 <section class="table" data-label="Table"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Version</td><td>2.0.0</td></tr><tr><td>Set</td><td>power</td></tr><tr><td>Stability</td><td>stable</td></tr><tr><td>Sensitivity</td><td>powerful: one line each, marked</td></tr></tbody></table></section>
 <h2 id="scopes"><a class="anchor" href="#scopes" aria-hidden="true" tabindex="-1">#</a>Scopes</h2>
-<section class="table" data-label="Scopes"><table><thead><tr><th>Scope</th><th>What it lets a plugin do</th><th>Implies</th><th>Notes</th></tr></thead><tbody><tr><td><code>observe</code></td><td>Sees the tool approvals your threads ask for</td><td></td><td></td></tr><tr><td><code>narrow</code></td><td>Can make H7 ask you, or refuse, before a tool runs (it can never allow one)</td><td><code>observe</code></td><td>loads the plugin eagerly</td></tr></tbody></table></section>
+<section class="table" data-label="Scopes"><table><thead><tr><th>Scope</th><th>What it lets a plugin do</th><th>Implies</th><th>Notes</th></tr></thead><tbody><tr><td><code>observe</code></td><td data-th="What it lets a plugin do">Sees the tool approvals your threads ask for</td><td data-th="Implies"></td><td data-th="Notes"></td></tr><tr><td><code>narrow</code></td><td data-th="What it lets a plugin do">Can make H7 ask you, or refuse, before a tool runs (it can never allow one)</td><td data-th="Implies"><code>observe</code></td><td data-th="Notes">loads the plugin eagerly</td></tr></tbody></table></section>
 <h2 id="approvals"><a class="anchor" href="#approvals" aria-hidden="true" tabindex="-1">#</a>Approvals</h2>
 <h3 id="approvals-pending"><a class="anchor" href="#approvals-pending" aria-hidden="true" tabindex="-1">#</a><code>Approvals.Pending</code></h3>
 <pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">Pending<span class="h-p">:</span> ReadValue<span class="h-p">&lt;{</span>PendingApproval<span class="h-p">}&gt;</span></span></code></pre>

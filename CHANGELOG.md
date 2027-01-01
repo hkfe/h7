@@ -23,10 +23,12 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Technical: `Hooks:On` and a `[hooks.<point>]` manifest table, with the
   points `prompt.before_send`, `tool.check` and `turn.on_stop`.
   Done by: Adam Bell (@hkfe)
-- **Plugins can declare and answer tools.** A plugin's tools are listed
-  from the start and answered by its Luau handler, and a tool that runs past
-  its timeout is stopped. Agents get plugin tools in 0.6.1.
-  Technical: `[tools.<name>]` plus `Tools:Handle(name, fn)`.
+- **Plugin tools reach your agents.** A plugin's tools are listed from the
+  start, answered by its Luau handler, and offered to Claude Code, Codex and
+  ACP agents through one H7 MCP endpoint per thread, behind the approval
+  gate. A tool that runs past its timeout is stopped.
+  Technical: `[tools.<name>]` plus `Tools:Handle(name, fn)`; agents call
+  `mcp__h7__<plugin>_<tool>`.
   Done by: Adam Bell (@hkfe)
 - **The status line is a plugin** again, showing context, cost and limits
   per thread.

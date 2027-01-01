@@ -884,7 +884,10 @@ jobs:
       # The per-plugin types h7-manifest generates (types_gen) load in
       # luau-lsp, pinned as in devtools/plugins/plugin-toolchain.toml: each case's
       # expected/*.d.luau as definition files, with core.d.luau standing in
-      # for the shared API types, and its uses.luau naming the types.
+      # for the shared API types, and its uses.luau naming the types. A
+      # case with a plugin.d.luau (h7 plugin types) loads the real plugin
+      # API 3 types instead, and each line of its wrong.luau marked "want
+      # an error" must be a type error.
       - name: Generated plugin types load in luau-lsp
         if: ${{ !cancelled() && needs.changes.outputs.luau == 'true' }}
         run: |
@@ -896,14 +899,34 @@ jobs:
           lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
           chmod +x "$lsp"
           types=server/plugins/host/tests/manifest/fixtures/types
+          api="$RUNNER_TEMP/h7.d.luau"
+          python3 devtools/docs/examples.py bundle --out "$api"
           for expected in "$types"/*/expected; do
             case_dir="${expected%/expected}"
-            defs=(--definitions="$types/core.d.luau")
+            if [ -f "$expected/plugin.d.luau" ]; then
+              defs=(--definitions="$api")
+            else
+              defs=(--definitions="$types/core.d.luau")
+            fi
             for file in "$expected"/*.d.luau; do
               defs+=(--definitions="$file")
             done
             echo "::group::$case_dir"
             "$lsp" analyze "${defs[@]}" "$case_dir/uses.luau"
+            if [ -f "$case_dir/wrong.luau" ]; then
+              if out="$("$lsp" analyze "${defs[@]}" "$case_dir/wrong.luau" 2>&1)"; then
+                echo "$out"
+                echo "::error::$case_dir/wrong.luau type-checks, but it must not"
+                exit 1
+              fi
+              echo "$out"
+              while read -r line; do
+                if ! grep -q "wrong.luau($line," <<< "$out"; then
+                  echo "::error::$case_dir/wrong.luau:$line is not a type error"
+                  exit 1
+                fi
+              done < <(grep -n 'want an error' "$case_dir/wrong.luau" | cut -d: -f1)
+            fi
             echo "::endgroup::"
           done
 

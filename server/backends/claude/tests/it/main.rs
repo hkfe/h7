@@ -14,6 +14,7 @@ mod helper_process;
 mod history;
 mod hooks;
 mod keyed;
+mod mcp_tools;
 mod parse_props;
 mod reads;
 mod resume;

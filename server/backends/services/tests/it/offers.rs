@@ -6,7 +6,7 @@ use h7_backend_contract::catalog::{
     CommandSource, ModelOption, OptionChoice, OptionKind, ProviderCommand, ProviderModel, Risk,
     effort_option,
 };
-use h7_backend_services::offers::{hook_coverage, provider_down, provider_set};
+use h7_backend_services::offers::{hook_coverage, plugin_tools, provider_down, provider_set};
 use h7_services_api::pb::catalog as c;
 
 #[test]
@@ -210,4 +210,41 @@ fn an_unknown_hooks_key_is_refused() {
     assert!(BackendManifest::parse(toml).is_err());
     let toml = "[backend]\nid = \"other\"\nname = \"Other\"\nkind = \"cli\"\nprotocol = \"other-json\"\n\n[hooks]\non_stop = \"all\"\n";
     assert!(BackendManifest::parse(toml).is_err());
+}
+
+/// Each backend says how its agent gets plugin tools (plugin API v3
+/// 14.1): the `api` backend runs them itself, and the CLIs get H7's MCP
+/// endpoint.
+#[test]
+fn each_backend_says_how_its_agent_gets_plugin_tools() {
+    let backends = [
+        (
+            "api",
+            include_str!("../../../api/backend.toml"),
+            c::PluginTools::Native,
+        ),
+        (
+            "claude",
+            include_str!("../../../claude/backend.toml"),
+            c::PluginTools::Mcp,
+        ),
+        (
+            "codex",
+            include_str!("../../../codex/backend.toml"),
+            c::PluginTools::Mcp,
+        ),
+        (
+            "acp",
+            include_str!("../../../acp/backend.toml"),
+            c::PluginTools::Mcp,
+        ),
+    ];
+    for (id, toml, want) in backends {
+        let manifest = BackendManifest::parse(toml).unwrap();
+        assert_eq!(plugin_tools(&manifest), want, "{id}");
+    }
+    let bare =
+        "[backend]\nid = \"other\"\nname = \"Other\"\nkind = \"cli\"\nprotocol = \"other-json\"\n";
+    let manifest = BackendManifest::parse(bare).unwrap();
+    assert_eq!(plugin_tools(&manifest), c::PluginTools::None);
 }
