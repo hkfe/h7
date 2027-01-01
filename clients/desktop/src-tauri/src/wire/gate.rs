@@ -66,6 +66,10 @@ const INSTALL_PROMPT: &str = "install-";
 const CONSENT_PROMPT: &str = "consent-";
 const CONSENT: &str = "allow";
 
+/// The start of the id of the question which of a folder's settings to take
+/// (server/plugins/host host.rs `ask_pack`). Its answer is a JSON list of ids.
+const PACK_PROMPT: &str = "pack-";
+
 fn refuse(why: impl Into<String>) -> Verdict {
     Verdict::Refuse(why.into())
 }
@@ -347,6 +351,9 @@ fn stop(payload: &[u8], asks: &Asks) -> Verdict {
 fn answer(prompt: &str, open: &Prompt, said: &str, named: &str) -> Verdict {
     let question = open.question.as_str();
     let id = prompt.rsplit('/').next().unwrap_or_default();
+    if id.starts_with(PACK_PROMPT) && prompt.contains("/svc/plugins/prompt/") {
+        return pack(prompt, open, said);
+    }
     match &open.choices {
         None => return refuse("the server has not said how this is answered"),
         Some(choices) if !choices.is_empty() && !choices.iter().any(|c| c == said) => {
@@ -376,6 +383,31 @@ fn answer(prompt: &str, open: &Prompt, said: &str, named: &str) -> Verdict {
         Some(asked) => Verdict::Confirm(asked),
         None => Verdict::Pass,
     }
+}
+
+/// The settings of a folder taken, `said` being the JSON list of their ids:
+/// only ones the server offers, and with any the user is asked, as they hold
+/// from then on. An empty list takes none.
+fn pack(prompt: &str, open: &Prompt, said: &str) -> Verdict {
+    let Some(offered) = &open.choices else {
+        return refuse("the server has not said how this is answered");
+    };
+    let Ok(ids) = serde_json::from_str::<Vec<String>>(said) else {
+        return refuse("a folder's settings are answered with a list");
+    };
+    if ids.iter().any(|id| !offered.contains(id)) {
+        return refuse("this is answered with some of its choices");
+    }
+    if ids.is_empty() {
+        return Verdict::Pass;
+    }
+    let taken: Vec<String> = (ids.iter())
+        .map(|id| match open.words.get(id) {
+            Some(words) => format!("{id}: {words}"),
+            None => id.clone(),
+        })
+        .collect();
+    Verdict::Confirm(lasting::pack(prompt, &open.question, &taken))
 }
 
 /// Whether `said` keeps a rule, written in any case.
@@ -455,7 +487,9 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::wire::asks::tests::{choices, entry, hear, log, tree, tree_text, tree_value};
+    use crate::wire::asks::tests::{
+        choices, details, entry, hear, log, tree, tree_text, tree_value,
+    };
     use crate::wire::pb::{Out, encode, envelope};
 
     const NODE: &str = "h7://ann/box";
@@ -1090,6 +1124,7 @@ mod tests {
             ),
             ("svc/plugins/prompt/install-17-1", &["install", "cancel"]),
             ("svc/plugins/prompt/consent-17-2", &["allow", "deny"]),
+            ("svc/plugins/prompt/pack-17-3", &["demo/a", "demo/b"]),
         ] {
             let prompt = format!("{NODE}/{prompt}");
             hear(&mut seen.asks, &choices(&prompt, offered), then);
@@ -1144,6 +1179,45 @@ mod tests {
         };
         assert_eq!(approve("allow"), Verdict::Pass);
         assert!(refused(approve("always:folder")));
+    }
+
+    #[test]
+    fn a_folder_s_settings_are_taken_only_from_those_offered_and_with_the_user_s_yes() {
+        let to = format!("{NODE}/gateway/main");
+        let mut seen = heard();
+        let pack = format!("{NODE}/svc/plugins/prompt/pack-17-3");
+        let then = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        let listed = [("demo/a", "a = 1", "was 0"), ("demo/c", "c = 2", "refused")];
+        hear(&mut seen.asks, &details(&pack, &listed), then);
+        let answer = |prompt: &str, said: &str| {
+            let args = strings(&[(1, prompt), (2, said)]);
+            let name = "gateway.answer_prompt";
+            call_seen(kind::CALL, &to, 3, name, &args, &seen)
+        };
+        assert_eq!(answer(&pack, "[]"), Verdict::Pass);
+        let Verdict::Confirm(asked) = answer(&pack, r#"["demo/a","demo/b"]"#) else {
+            panic!("not asked");
+        };
+        // In the server's words where it gave some.
+        assert!(
+            asked.text.contains("demo/a: a = 1  was 0"),
+            "{}",
+            asked.text
+        );
+        assert!(asked.text.contains("demo/b"), "{}", asked.text);
+        for said in [
+            "",
+            "demo/a",
+            r#""demo/a""#,
+            r#"["demo/c"]"#,
+            r#"["demo/a","x"]"#,
+            "[1]",
+        ] {
+            assert!(matches!(answer(&pack, said), Verdict::Refuse(_)), "{said}");
+        }
+        // No other question takes a list.
+        let ask = format!("{NODE}/thread/7/prompt/p1");
+        assert!(matches!(answer(&ask, r#"["allow"]"#), Verdict::Refuse(_)));
     }
 
     #[test]

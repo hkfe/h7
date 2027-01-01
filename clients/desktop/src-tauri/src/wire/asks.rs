@@ -39,13 +39,16 @@ const CLOSED: &str = "thread.closed";
 /// The state tree's node types read here (tree.toml), and the number of
 /// the property each is read for: a prompt's `question` and `choices`, a
 /// thread's `title`, `status` and `mode`, the catalog's `commands` and
-/// `settings`. `Value.text` is 5, `Value.items` 9 (a
+/// `settings`. A prompt's `choices_detail` are encoded `AskChoice`s (id = 1,
+/// label = 2, detail = 3). `Value.raw` is 6, `Value.text` is 5, `Value.items` 9 (a
 /// `ValueList`: items = 1).
 const PROMPT: &str = "Prompt";
 const CATALOG: &str = "Catalog";
 const THREAD: &str = "Thread";
 const QUESTION: u64 = 1;
 const CHOICES: u64 = 2;
+const CHOICES_DETAIL: u64 = 9;
+const VALUE_BYTES: u64 = 6;
 const TITLE: u64 = 1;
 const STATUS: u64 = 2;
 const MODE: u64 = 18;
@@ -116,6 +119,8 @@ pub struct Prompt {
     pub question: String,
     /// The answers it takes; empty: any words. None until the server said.
     pub choices: Option<Vec<String>>,
+    /// The server's words for a choice, by its id.
+    pub words: HashMap<String, String>,
 }
 
 impl Thread {
@@ -273,6 +278,9 @@ impl Asks {
                             prompt.question = text();
                         } else if prop == CHOICES {
                             prompt.choices = pb::bytes_at(node, 4).and_then(texts).ok();
+                        } else if prop == CHOICES_DETAIL {
+                            prompt.words =
+                                pb::bytes_at(node, 4).and_then(words).unwrap_or_default();
                         }
                     }
                     (1, THREAD) if prop == TITLE => {
@@ -354,6 +362,7 @@ impl Asks {
             shown: now,
             question: String::new(),
             choices: None,
+            words: HashMap::new(),
         };
         self.prompts
             .entry(address.to_owned())
@@ -459,6 +468,21 @@ fn texts(value: &[u8]) -> Result<Vec<String>, pb::Bad> {
     } else {
         Err(pb::Bad("no list"))
     }
+}
+
+/// The label and detail of each `AskChoice` in a list `Value`, by its id.
+fn words(value: &[u8]) -> Result<HashMap<String, String>, pb::Bad> {
+    let mut out = HashMap::new();
+    for (field, item) in pb::fields(pb::bytes_at(value, 9)?)? {
+        let (1, Value::Bytes(item)) = (field, item) else {
+            return Err(pb::Bad("not a list of values"));
+        };
+        let choice = pb::bytes_at(item, VALUE_BYTES)?;
+        let text = |n| pb::text_at(choice, n);
+        let said = format!("{}  {}", text(2)?, text(3)?);
+        out.insert(text(1)?.to_owned(), said.trim_end().to_owned());
+    }
+    Ok(out)
 }
 
 fn guard(shown: Instant, now: Instant) -> Result<(), &'static str> {
@@ -574,6 +598,23 @@ pub(crate) mod tests {
         let mut value = vec![(9 << 3) | 2, u8::try_from(list.len()).unwrap()];
         value.extend(list);
         tree_value(address, PROMPT, CHOICES, &value)
+    }
+
+    /// One that sets its `choices_detail`: id, label and detail of each.
+    pub fn details(address: &str, choices: &[(&str, &str, &str)]) -> Vec<u8> {
+        let mut list = Vec::new();
+        for (id, label, detail) in choices {
+            let mut choice = Vec::new();
+            for (n, text) in [(1, id), (2, label), (3, detail)] {
+                put_bytes(&mut choice, n, text.as_bytes());
+            }
+            let mut value = Vec::new();
+            put_bytes(&mut value, VALUE_BYTES, &choice);
+            put_bytes(&mut list, 1, &value);
+        }
+        let mut value = Vec::new();
+        put_bytes(&mut value, 9, &list);
+        tree_value(address, PROMPT, CHOICES_DETAIL, &value)
     }
 
     pub fn hear(asks: &mut Asks, bytes: &[u8], now: Instant) {

@@ -12,7 +12,7 @@ export type WindowView =
   /** The list of a catalog option: the model, the agent, the mode, or a setting. */
   | { kind: "picker"; option: string }
   | { kind: "log"; plugin: string }
-  | { kind: "settings" | "plugins" | "help" }
+  | { kind: "settings" | "plugins" | "help" | "pack" }
 
 /** The one key a view has in this window. */
 export function viewKey(view: WindowView): string {

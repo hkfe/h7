@@ -6,7 +6,7 @@
 // is waited for up to VIEW_WAIT_MS, then the window says so. No view is
 // declined but one of a kind this window does not know.
 
-import { type Action, type Ask, AskForm, type AskResult, type CommandReply, DeclineReason, type Declined, DONE, type Done, type H7Client, IntentHandler, type IntentSurface, Outcome, problemOf, type Reply, Tone, type View, ViewKind } from "@h7/client"
+import { type Action, type Ask, AskForm, askGroups, type AskResult, type CommandReply, DeclineReason, type Declined, DONE, type Done, type H7Client, IntentHandler, type IntentSurface, Outcome, problemOf, type Reply, Tone, type View, ViewKind } from "@h7/client"
 
 import type { Level, UiPiece } from "../../model"
 import { shownProblem } from "../problem"
@@ -22,10 +22,20 @@ export interface IntentHost {
   hasThread(address: string): boolean
   /** What a plugin's log says. */
   readLog(plugin: string): Promise<string>
-  /** An ask came to this window, with the ids its answers are sent as. */
-  asked(prompt: string, title: string, answers: readonly { id: string; label: string }[]): void
+  /** An ask came to this window, with the ids its answers are sent as; `ended`: it is over here. */
+  asked(prompt: string, asked: AskedHere, ended: () => void): void
+  /** The server asks what of a folder's settings to take, at `prompt`; or that question is to go. */
+  pack(prompt: string, does: "open" | "close"): void
   /** Words of the window's own channel; `thread`: whose chat they belong in. */
   say(piece: Extract<UiPiece, { kind: "notice" }>, thread?: string): void
+}
+
+/** A question for this window. */
+export interface AskedHere {
+  title: string
+  answers: readonly { id: string; label: string; group?: string }[]
+  /** The mount of the asking plugin that shows the highlighted answer. */
+  preview?: { plugin: string; mount: string }
 }
 
 const LEVELS: Partial<Record<Tone, Level>> = { [Tone.WARN]: "warn", [Tone.ERROR]: "error" }
@@ -139,12 +149,22 @@ export class Intents implements IntentSurface, IntentLink {
 
   /**
    * The question is a card like the server's others, which sends its answer
-   * itself (Prompts.reply): so there is none for the SDK to send.
+   * itself (Prompts.reply): so there is none for the SDK to send. Until the
+   * question is over, the SDK knows it, and tells its preview what is
+   * highlighted.
    */
-  async ask({ prompt, form, question, choices }: Ask): Promise<AskResult> {
-    const picks = choices.map(({ id, label, detail }) => ({ id, label: detail ? `${label || id}: ${detail}` : label || id }))
-    this.host.asked(prompt, question, form === AskForm.CONFIRM ? YES_NO : form === AskForm.TEXT ? [] : picks)
-    return { cancelled: true }
+  ask({ prompt, form, question, choices, preview }: Ask): Promise<AskResult> {
+    const picks = askGroups(choices).flatMap(({ group, choices }) =>
+      choices.map(({ id, label, detail }) => ({ id, label: detail ? `${label || id}: ${detail}` : label || id, ...(group === undefined ? {} : { group }) })),
+    )
+    const shows = preview?.plugin && preview.mount ? { preview: { plugin: preview.plugin, mount: preview.mount } } : {}
+    const answers = form === AskForm.CONFIRM ? YES_NO : form === AskForm.TEXT ? [] : picks
+    return new Promise((resolve) => this.host.asked(prompt, { title: question, answers, ...shows }, () => resolve({ cancelled: true })))
+  }
+
+  /** Answer `id` of the question at `prompt` is highlighted: its preview hears it. */
+  highlight(prompt: string, id: string): void {
+    void this.handler.highlight(prompt, id)
   }
 
   reply({ text, tone, next, problem, ...reply }: Reply): Done {
@@ -178,6 +198,11 @@ export class Intents implements IntentSurface, IntentLink {
         return this.show(does, view, { kind: "plugins" })
       case ViewKind.HELP:
         return this.show(does, view, { kind: "help" })
+      case ViewKind.PACK:
+        // With a Prompt it is a question, as the server's others are.
+        if (!view.prompt) return this.show(does, view, { kind: "pack" })
+        this.host.pack(view.prompt, does)
+        return DONE
       case ViewKind.LOG:
         return this.show(does, view, { kind: "log", plugin: view.pluginLog ?? "" })
       default:
