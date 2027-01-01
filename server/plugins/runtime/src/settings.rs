@@ -9,6 +9,11 @@
 //! The 0.5 getters keep their names and shapes (apis/settings): `Bool`,
 //! `Number`, `String`, `List` and their `Maybe` forms, `For` and
 //! `Changed`. A plugin cannot set a value.
+//!
+//! `For(folder)` gives the same getters over the values the folder's repo
+//! sets and the person accepted (plugin API v3 spec 11): the host's
+//! [`FolderFn`] finds them. `Changed` fires with the key and the layer
+//! that changed it, `global` or `folder`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -59,6 +64,10 @@ pub struct Declared {
 /// A plugin's declared settings, by key.
 pub type Values = Arc<BTreeMap<String, Declared>>;
 
+/// The values the plugin reads in a folder (an absolute path): `None`
+/// when no folder layer applies there, so the plain values hold.
+pub type FolderFn = Arc<dyn Fn(&str) -> Option<Values> + Send + Sync>;
+
 const GETTERS: [(&str, Getter, bool); 8] = [
     ("Bool", Getter::Bool, false),
     ("MaybeBool", Getter::Bool, true),
@@ -70,28 +79,43 @@ const GETTERS: [(&str, Getter, bool); 8] = [
     ("MaybeList", Getter::List, true),
 ];
 
-/// The `Settings` local table over `values`.
-pub fn local(values: Values) -> LocalFn {
+/// The `Settings` local table over `values`; `folder` finds the values
+/// of a folder for `For`.
+pub fn local(values: Values, folder: FolderFn) -> LocalFn {
     Arc::new(move |lua: &Lua, _generated: Option<Table>| {
         let table = lua.create_table()?;
         getters(lua, &table, "Settings", &values)?;
-        // 0.6 plugins have no workspace (Plan 10 decision 4), so no folder
-        // file applies: `For` gives the plain settings.
-        let view = lua.create_table()?;
-        getters(lua, &view, "SettingsView", &values)?;
-        view.set_readonly(true);
+        // With no folder, one no repo layer applies to, or a 0.5 argument
+        // that is not a path (a Session), `For` gives the plain settings.
+        let plain = view_of(lua, &values)?;
         let handle = table.to_pointer() as usize;
+        let folder = Arc::clone(&folder);
         table.raw_set(
             "For",
-            lua.create_function(move |_, (this, _folder): (Value, Value)| {
+            lua.create_function(move |lua, (this, dir): (Value, Value)| {
                 receiver(&this, handle, "Settings", "For")?;
-                Ok(view.clone())
+                let Value::String(dir) = dir else {
+                    return Ok(plain.clone());
+                };
+                let dir = dir.to_str()?.to_string();
+                match folder(&dir) {
+                    Some(values) => view_of(lua, &values),
+                    None => Ok(plain.clone()),
+                }
             })?,
         )?;
         table.raw_set("Changed", Signal::named(lua, CHANGED)?)?;
         table.set_readonly(true);
         Ok(table)
     })
+}
+
+/// A read-only `SettingsView` over `values`.
+fn view_of(lua: &Lua, values: &Values) -> mlua::Result<Table> {
+    let view = lua.create_table()?;
+    getters(lua, &view, "SettingsView", values)?;
+    view.set_readonly(true);
+    Ok(view)
 }
 
 fn getters(lua: &Lua, table: &Table, service: &'static str, values: &Values) -> mlua::Result<()> {
@@ -145,13 +169,14 @@ fn read<'a>(
     Ok(d)
 }
 
-/// Fires `Settings.Changed` with each of `keys`. Run it as an entry of the
-/// VM, after the host set the new values: the entry also brings every
-/// proxy up to date, which fires each changed value's own `Changed`.
-pub fn changed(lua: &Lua, keys: &[String]) -> mlua::Result<()> {
+/// Fires `Settings.Changed` with each of `keys` and the layer that
+/// changed it. Run it as an entry of the VM, after the host set the new
+/// values: the entry also brings every proxy up to date, which fires each
+/// changed value's own `Changed`.
+pub fn changed(lua: &Lua, keys: &[(String, &'static str)]) -> mlua::Result<()> {
     let signal = Signal::named(lua, CHANGED)?;
-    for key in keys {
-        signal.fire(lua, key.as_str())?;
+    for (key, layer) in keys {
+        signal.fire(lua, (key.as_str(), *layer))?;
     }
     Ok(())
 }

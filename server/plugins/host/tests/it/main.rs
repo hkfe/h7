@@ -15,6 +15,7 @@ mod catalog;
 mod derive;
 mod dev;
 mod first_use;
+mod folders;
 mod grant;
 mod grant_diff;
 mod handlers;

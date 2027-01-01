@@ -98,7 +98,7 @@ test("a problem's text is its headline and code, then next; its fix and cause ar
 
 test("a coded reply is drawn through present(), with its key hints", () => {
   const ui: UiMessage[] = []
-  const intents = new TuiIntents({ mountAddress: () => undefined, hasThread: () => false, pickerProblem: () => undefined, pluginLog: async () => [], asked: () => {}, ui: (m) => ui.push(m) })
+  const intents = new TuiIntents({ mountAddress: () => undefined, hasThread: () => false, pickerProblem: () => undefined, pluginLog: async () => [], asked: () => {}, pack: () => {}, ui: (m) => ui.push(m) })
   const p = create(ProblemSchema, { code: "h7/config_invalid", message: "bad", next: "fix config.toml", class: 3 as ErrorClass, severity: 3, fixer: 1, retry: 1, show: 1, from: "server" })
   intents.reply({ $typeName: "h7.svc.intents.Reply", text: "bad", tone: Tone.ERROR, code: "h7/config_invalid", next: "fix config.toml", problem: p })
   const piece = ui[0]!.piece as Extract<UiMessage["piece"], { kind: "reply" }>
@@ -161,7 +161,7 @@ test("a failed request with a retryable problem offers r, which sends it again",
 
 /** A window that keeps what the surface draws. */
 function window(ui: UiMessage[]): IntentWindow {
-  return { mountAddress: () => undefined, hasThread: () => false, pickerProblem: () => undefined, pluginLog: async () => [], asked: () => {}, ui: (m) => ui.push(m) }
+  return { mountAddress: () => undefined, hasThread: () => false, pickerProblem: () => undefined, pluginLog: async () => [], asked: () => {}, pack: () => {}, ui: (m) => ui.push(m) }
 }
 
 test("a thread notice with a code is drawn through present(); one without stays plain text", () => {

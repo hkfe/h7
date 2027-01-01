@@ -7,6 +7,7 @@
 //! h7-server plugin publish [dir] --dry-run [--out <dir>]
 //! h7-server plugin new <name> [--dir <parent>]
 //! h7-server plugin test [dir] [--json] [-k <text>]
+//! h7-server plugin dry-run [dir] [--json]
 //! h7-server plugin migrate [dir] [--json]
 //! h7-server plugin fork <name> [dir] [--home <dir>]
 //! ```
@@ -16,13 +17,16 @@
 //! the plugin (its plugin API, H7 version and `[services]`). `pack` and
 //! `publish --dry-run` write the registry build exactly as 0.5 did (same
 //! layout rules, same bytes), so published hashes stay valid. `test` runs
-//! the plugin's specs on the plugin host (`crate::plugin_test`). `migrate`
+//! the plugin's specs on the plugin host (`crate::plugin_test`). `dry-run`
+//! runs it there dry on a scratch thread and prints the calls it held
+//! back (plugin API v3 16.6). `migrate`
 //! moves a plugin API 2 folder (`schema = 3`) to plugin API 3. `fork`
 //! copies an installed plugin into a folder you change (`fork.rs`). Installing,
 //! updating and removing are the `plugins` service's (`/plugin` in a
 //! client), not commands here.
 
 mod check;
+pub mod dry_run;
 mod fork;
 mod migrate;
 mod new;
@@ -62,6 +66,9 @@ pub const USAGE: &str = "\
   h7-server plugin test [dir] [--json] [-k <text>]
                                          run the plugin's tests/*.spec.luau against a fake H7
                                          (-k: only the cases whose name contains the text)
+  h7-server plugin dry-run [dir] [--json]
+                                         run the plugin dry on a fake H7's scratch thread and list
+                                         the calls it would make that are not reads; none is done
   h7-server plugin migrate [dir] [--json]
                                          move a plugin API 2 folder (schema = 3) to plugin API 3:
                                          rewrites plugin.toml and lists what is left to do
@@ -104,6 +111,11 @@ pub enum PluginCommand {
         dir: PathBuf,
         json: bool,
         filter: Option<String>,
+    },
+    /// Runs a plugin dry on a scratch thread and prints the trace.
+    DryRun {
+        dir: PathBuf,
+        json: bool,
     },
     /// Moves a plugin API 2 folder to plugin API 3.
     Migrate {
@@ -372,19 +384,22 @@ pub fn parse(words: &[String]) -> Result<PluginCommand, ServerError> {
             }
             _ => Err(usage("plugin defaults takes only --json")),
         },
-        "migrate" => {
+        "migrate" | "dry-run" => {
             let (mut dir, mut json) = (None, false);
             for w in rest {
                 match w.as_str() {
                     "--json" => json = true,
                     flag if flag.starts_with('-') => {
-                        return Err(usage(format!("plugin migrate: unknown flag {flag}")));
+                        return Err(usage(format!("plugin {verb}: unknown flag {flag}")));
                     }
                     d if dir.is_none() => dir = Some(PathBuf::from(d)),
                     extra => return Err(usage(format!("unexpected argument {extra}"))),
                 }
             }
             let dir = dir.unwrap_or_else(|| PathBuf::from("."));
+            if verb == "dry-run" {
+                return Ok(PluginCommand::DryRun { dir, json });
+            }
             Ok(PluginCommand::Migrate { dir, json })
         }
         "fork" => {
@@ -473,6 +488,11 @@ pub const VERBS: &[Verb] = &[
         "test",
         "[dir] [--json] [-k <text>]",
         "runs tests/*.spec.luau against a fake H7 (-k: only the cases whose name contains the text)",
+    ),
+    here(
+        "dry-run",
+        "[dir] [--json]",
+        "runs the plugin dry on a fake H7's scratch thread and lists the calls it would make that are not reads; none is done",
     ),
     here(
         "migrate",
@@ -798,6 +818,15 @@ pub fn run(cmd: PluginCommand) -> Result<(), ServerError> {
                 done.dir.join(FORK_FILE).display()
             );
             println!("{}", t.detail(&format!("  {recorded}"), &recorded));
+            Ok(())
+        }
+        PluginCommand::DryRun { dir, json } => {
+            let trace = dry_run::trace(&dir)?;
+            if json {
+                println!("{}", dry_run::to_json(&trace));
+            } else {
+                print!("{}", dry_run::render(&trace, &t));
+            }
             Ok(())
         }
         PluginCommand::Test { dir, json, filter } => {

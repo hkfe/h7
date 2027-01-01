@@ -228,6 +228,7 @@ When it works, [Publishing](publishing.md) puts it in the library.
 | `h7-server plugin new <name> [--dir <parent>]` | a new plugin folder that passes plugin check |
 | `h7-server plugin check [--json] [--strict] [dir...]` | checks the manifest, layout, docs, scopes and calls, and whether this H7 can start it (--strict: a plugin this H7 cannot start is an error) |
 | `h7-server plugin test [dir] [--json] [-k <text>]` | runs tests/*.spec.luau against a fake H7 (-k: only the cases whose name contains the text) |
+| `h7-server plugin dry-run [dir] [--json]` | runs the plugin dry on a fake H7's scratch thread and lists the calls it would make that are not reads; none is done |
 | `h7-server plugin migrate [dir] [--json]` | moves a plugin API 2 folder (schema = 3) to plugin API 3 and lists what is left to do |
 | `h7-server plugin pack [dir] [--out <dir>] [--json]` | the registry build of a plugin folder |
 | `h7-server plugin publish [dir] --dry-run [--out <dir>]` | the build and the unsigned marketplace.json CI makes for it; you publish by pull request |

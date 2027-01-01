@@ -643,6 +643,13 @@ impl PluginsServiceActor {
             .ok()
             .and_then(|a| a.id().map(String::from))
             .unwrap_or_else(|| req.prompt.clone());
+        // A pack view (plugin API v3 spec 11.3): the answer is the ids
+        // the person accepted; its node is the host's, not a log entry.
+        let host = crate::host::PluginHost(Arc::clone(&self.state));
+        let answer = (!req.timed_out).then_some(req.answer.as_deref().unwrap_or("[]"));
+        if host.pack_answered(&key, answer).await {
+            return Ok(Vec::new());
+        }
         let Some((yes_word, tx)) = lock(&self.state.asks).remove(&key) else {
             return Ok(Vec::new());
         };

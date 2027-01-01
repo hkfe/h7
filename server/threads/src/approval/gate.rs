@@ -383,6 +383,37 @@ pub fn compose(eligible: &[Eligible], offer: Option<Offer>, verdicts: Option<&Ve
     }
 }
 
+/// What the gate answers a backend that asks before it decides itself
+/// (Claude's `PreToolUse`, plugin API v3 8.6): the hooks' answers alone,
+/// with no rule, since the backend asks for approval after an ask.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Before {
+    /// No change: the backend decides as it would have.
+    Pass,
+    /// The backend asks for approval, which comes back to the gate.
+    Ask,
+    /// Answer no, naming the plugin that refused and why.
+    Deny { by: String, reason: String },
+}
+
+/// The hooks' answers before the backend decides. Any Deny denies (the
+/// first in load order names it); no answers in time, a missing or lost
+/// hook, or any Ask asks; every hook passing passes.
+pub fn before(verdicts: Option<&Verdicts>) -> Before {
+    match compose(&[], None, verdicts) {
+        Final::Deny { by, reason } => Before::Deny { by, reason },
+        _ if verdicts.is_some_and(|v| {
+            v.missing.is_empty()
+                && v.lost.is_empty()
+                && v.answers.iter().all(|(_, n, _)| *n == Narrow::Pass)
+        }) =>
+        {
+            Before::Pass
+        }
+        _ => Before::Ask,
+    }
+}
+
 /// Core's offer as the hooks left it: only offerable scopes core named,
 /// minus any a hook removed; `None` if suppressed or nothing is left.
 fn shape(offer: Option<Offer>, verdicts: Option<&Verdicts>) -> Option<Offer> {
@@ -446,6 +477,38 @@ mod tests {
         Narrow::Deny {
             reason: reason.into(),
         }
+    }
+
+    #[test]
+    fn before_the_backend_decides_a_deny_denies_and_all_passing_passes() {
+        let v = answers(&[("a", Narrow::Pass), ("b", deny("no .env"))]);
+        assert_eq!(
+            before(Some(&v)),
+            Before::Deny {
+                by: "b".into(),
+                reason: "no .env".into()
+            }
+        );
+        let v = answers(&[("a", Narrow::Pass), ("b", Narrow::Pass)]);
+        assert_eq!(before(Some(&v)), Before::Pass);
+        assert_eq!(before(Some(&Verdicts::default())), Before::Pass, "no hook");
+    }
+
+    #[test]
+    fn before_the_backend_decides_anything_unsure_asks() {
+        let v = answers(&[("a", Narrow::Pass), ("b", Narrow::Ask)]);
+        assert_eq!(before(Some(&v)), Before::Ask);
+        assert_eq!(before(None), Before::Ask, "the deadline passed");
+        let missing = Verdicts {
+            missing: vec!["slow".into()],
+            ..Verdicts::default()
+        };
+        assert_eq!(before(Some(&missing)), Before::Ask);
+        let lost = Verdicts {
+            lost: vec!["gone".into()],
+            ..Verdicts::default()
+        };
+        assert_eq!(before(Some(&lost)), Before::Ask);
     }
 
     #[test]

@@ -5370,7 +5370,7 @@ const LOG_TITLE = "log · "
 /** The pager over a folder's team pack (plugin API v3 17.7). */
 const PACK_TITLE = "team pack"
 
-/** What the pack view lists until the folder settings layer (plugin API v3 V1.13) sends the pack itself. */
+/** What the pack view lists when its intent names no Prompt to answer (a folder's settings come as a Prompt, V1.13). */
 const PACK_TEXT = [
   "This folder proposes a team pack:",
   "- plugins at fixed versions (.h7/plugins.lock)",

@@ -109,7 +109,7 @@ test("mount: one that never comes says so under the input, once it stops waiting
   const ui: UiMessage[] = []
   let fire: (() => void) | undefined
   const surface = new TuiIntents(
-    { mountAddress: () => undefined, hasThread: () => false, pickerProblem: () => undefined, pluginLog: async () => [], asked: () => {}, ui: (m) => ui.push(m) },
+    { mountAddress: () => undefined, hasThread: () => false, pickerProblem: () => undefined, pluginLog: async () => [], asked: () => {}, pack: () => {}, ui: (m) => ui.push(m) },
     { setTimer: (fn, ms) => ((fire = fn), expect(ms).toBe(VIEW_WAIT_MS), { cancel: () => (fire = undefined) }) },
   )
   expect(surface.open(create(ViewSchema, MAIN))).toEqual({ done: true })

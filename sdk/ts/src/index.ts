@@ -243,6 +243,7 @@ export {
   UNKNOWN_WINDOW,
 } from "./model/routes.js"
 export { type QueuedRow, QueueEdits, queueOf } from "./model/queue.js"
+export { type Pack, packAnswer, type PackGroup, type PackItem, packOf } from "./model/pack.js"
 export { send, type SendOptions, type SendResult, type SendTransport } from "./model/send.js"
 // Pairing (contract spec 6.4): the key store and pairing steps; each platform supplies storage.
 export {
