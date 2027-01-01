@@ -1,301 +1,227 @@
 --!strict
--- The status line's right side:
+-- status: each thread's context, cost and usage limits in the status line,
 --
---   opus 5.5 high · ────── 21% · $1.84 · 2/14 tasks  ctrl+t · ◎ goal · 5h 82% · ▤ 2 queued   │   ⠹ 9 running · 2 waiting  ctrl+b
+--   ━───── 21%  $1.84  5h 42%  week 18%
 --
--- the model and the effort, how full the context is, the chat's cost, the
--- todo list's progress, the /goal (then `✓ goal met` for done_seconds),
--- the 5-hour usage window from 80% (or `limited · resets 14:05`), the
--- messages queued for after the turn, and the subagents running or
--- waiting now; then, for done_seconds, `✓ 15 done` for that batch. Parts
--- with nothing to say are left out.
---
--- It is one Computed over the window's thread: no event handlers. Timers
--- draw the line again when a `done` or `goal met` part starts to fade and
--- when it goes. The key hints follow config.toml [keys]; an unbound action
--- (or no agents plugin) has none.
+-- one status segment per thread, targeted at it, so a window shows the
+-- one of the thread it shows. It is drawn from the thread's typed events
+-- (Threads.Events): turn_ended says how full the context is and what the
+-- turn cost, limits what the backend says of the account's usage windows.
+-- The first time it hears of a thread (at start, or from an event), it
+-- reads those entries back from the thread's log, so a reopened chat shows
+-- its whole cost.
 
 local UI = h7:GetService("UI")
-local Settings = h7:GetService("Settings")
 local Tasks = h7:GetService("Tasks")
-local Input = h7:GetService("Input")
-local Backends = h7:GetService("Backends")
-local Agents = h7:GetService("Agents")
+local Threads = h7:GetService("Threads")
+
+local Json = require("./json")
 local Parts = require("./parts")
 
-local doneSeconds = Settings:Number("done_seconds")
+-- A plugin holds at most 64 mounts: past this, the segment drawn least
+-- recently goes to make room.
+local MAX_SEGMENTS = 48
+-- Log entries read back per page.
+local PAGE = 500
 
--- Bumped when a timed part should fade or go, so the line draws again.
-local tick = h7.Root:Value(0)
--- The moments a timer is set for.
-local timed: { [number]: boolean } = {}
+-- thread address -> what its entries said.
+local states: { [string]: Parts.State } = {}
+-- Threads whose log is read back, or being read.
+local known: { [string]: boolean } = {}
+-- Threads whose log is being read: they draw once it is read.
+local reading: { [string]: boolean } = {}
+-- thread -> the line its segment shows now.
+local shown: { [string]: string } = {}
+local shownCount = 0
+-- thread -> when its segment was last drawn, counted in draws.
+local drawnAt: { [string]: number } = {}
+local draws = 0
 
--- motion's fade_out (tokens.normal). The TUI runs a fade from when the
--- span first shows, so a part gets it only for its last FADE_MS.
-local FADE_MS = 240
+local WANTED: { [string]: boolean } = {}
+for _, kind in Parts.KINDS do
+	WANTED[kind] = true
+end
 
-local function text(t: string, color: Token, more: { Bold: boolean?, Anim: Preset? }?): Node
-	return UI.Text({
-		Text = t,
-		Color = color,
-		Bold = if more then more.Bold else nil,
-		Anim = if more then more.Anim else nil,
+-- 14:05, on this machine's clock.
+local function clock(ms: number): string
+	return os.date("%H:%M", ms // 1000) :: string
+end
+
+local function stateOf(thread: string): Parts.State
+	local s = states[thread]
+	if not s then
+		s = Parts.new()
+		states[thread] = s
+	end
+	return s
+end
+
+local function hide(thread: string)
+	if shown[thread] then
+		UI:Unmount(Parts.id(thread))
+		shown[thread] = nil
+		drawnAt[thread] = nil
+		shownCount -= 1
+	end
+end
+
+-- Takes down the segment drawn least recently.
+local function evict()
+	local oldest = Parts.leastRecent(drawnAt)
+	if oldest then
+		hide(oldest)
+	end
+end
+
+local function draw(thread: string)
+	local s = states[thread]
+	local line = if s then Parts.parts(s, clock) else {}
+	if #line == 0 then
+		hide(thread)
+		return
+	end
+	local words = {}
+	for _, piece in line do
+		table.insert(words, piece.Tone .. ":" .. piece.Text)
+	end
+	local key = table.concat(words, "\0")
+	draws += 1
+	drawnAt[thread] = draws
+	if shown[thread] == key then
+		return
+	end
+	if not shown[thread] then
+		if shownCount >= MAX_SEGMENTS then
+			evict()
+		end
+		shownCount += 1
+	end
+	shown[thread] = key
+	UI:Mount({
+		Id = Parts.id(thread),
+		Slot = "status",
+		Target = thread,
+		Render = function()
+			local children = {}
+			for _, piece in line do
+				table.insert(children, UI.Text({ Text = piece.Text, Tone = piece.Tone }))
+			end
+			return UI.Row({ Children = children })
+		end,
 	})
 end
 
--- Draw the line again at `at` (Unix ms).
-local function wakeAt(at: number)
-	if timed[at] then
+local function forget(thread: string)
+	hide(thread)
+	states[thread] = nil
+	known[thread] = nil
+end
+
+-- A subagent's own log: its parent thread speaks for it.
+local function skipped(thread: string): boolean
+	return string.find(thread, "/agent/", 1, true) ~= nil
+end
+
+-- Reads the thread's turn ends and limits back from its log, then draws.
+local function readBack(thread: string)
+	if known[thread] or skipped(thread) then
 		return
 	end
-	timed[at] = true
-	Tasks:Delay(math.max(0, at - Tasks:Now()), function()
-		timed[at] = nil
-		tick:Set(tick:Get() + 1)
+	known[thread] = true
+	reading[thread] = true
+	Tasks:Spawn(function()
+		local after, hash = 0, nil
+		while true do
+			local stream = Threads:Transcript(thread, after, hash, PAGE)
+			local count, failed = 0, false
+			while true do
+				local entry, err = stream:Next()
+				if err then
+					print("threads.transcript " .. thread .. ": " .. err.message)
+					failed = true
+					break
+				end
+				if entry == nil then
+					break
+				end
+				count += 1
+				after, hash = entry.Seq, entry.Hash
+				-- Not once the thread is closed.
+				if WANTED[entry.Kind] and entry.Json ~= "" and known[thread] then
+					local data = Json.decode(entry.Json)
+					if type(data) == "table" then
+						Parts.apply(stateOf(thread), entry.Kind, entry.Seq, Parts.fromJson(data))
+					end
+				end
+			end
+			if failed or count < PAGE then
+				break
+			end
+		end
+		reading[thread] = nil
+		-- Closed while it was read: nothing to draw.
+		if known[thread] then
+			draw(thread)
+		end
 	end)
 end
 
--- A part shown until `endsAt`: whether it shows now, and the fade_out it
--- wears in its last FADE_MS.
-local function timedPart(endsAt: number): (boolean, Preset?)
-	local phase = Parts.phase(Tasks:Now(), endsAt, FADE_MS)
-	if phase == "gone" then
-		return false, nil
-	elseif phase == "shown" then
-		wakeAt(endsAt - FADE_MS)
+local connect: () -> ()
+
+local function onEvent(ev: ThreadsEvent)
+	local thread = ev.Thread
+	if skipped(thread) then
+		return
 	end
-	wakeAt(endsAt)
-	return true, if phase == "fading" then "fade_out" else nil
+	if ev.Kind == "thread.closed" then
+		forget(thread)
+		return
+	end
+	if ev.Kind == "thread.turn_ended" or ev.Kind == "thread.limits" then
+		Parts.apply(stateOf(thread), ev.Kind, ev.Seq, ev.Body :: any)
+	end
+	if not known[thread] then
+		-- What came before this event; it draws when read.
+		readBack(thread)
+	elseif not reading[thread] then
+		draw(thread)
+	end
 end
 
-local function doneMs(use: Use): number
-	return math.max(0, use(doneSeconds) or 4) * 1000
+local function onError(code: string, lastSeq: number, message: string)
+	print("threads.events: " .. code .. " after seq " .. lastSeq .. ": " .. message)
+	if code ~= "h7/svc_busy" then
+		return
+	end
+	-- Fell behind: listen again, and read every thread's log again.
+	local threads = {}
+	for thread in known do
+		table.insert(threads, thread)
+	end
+	connect()
+	for _, thread in threads do
+		known[thread] = nil
+		states[thread] = nil
+		readBack(thread)
+	end
 end
 
-local function model(use: Use, session: Session): { Node }?
-	local id = use(session.Model)
-	if not id or id == "" then
-		return nil
-	end
-	local label = Backends:ModelLabel(session.Backend, id)
-	if label == "" then
-		return nil
-	end
-	local out = { text(label, "t2") }
-	local effort = use(session.Effort)
-	if effort then
-		table.insert(out, text(" " .. effort, "t3"))
-	end
-	return out
+connect = function()
+	Threads.Events:Connect({ Kinds = { "turn_ended", "limits", "closed" } }, onEvent, onError)
 end
 
-local function context(use: Use, session: Session): { Node }?
-	local now = use(session.Context)
-	local percent = Parts.percent(now.Used, now.Window)
-	if percent then
-		local on = Parts.meterOn(percent, 6)
-		return {
-			text(string.rep("─", on), "meter_on"),
-			text(string.rep("─", 6 - on), "meter_off"),
-			text(" " .. percent .. "%", "t2"),
-		}
-	elseif (now.Used or 0) > 0 then
-		-- A reopened chat: its files say how much, not of how much.
-		return { text(Parts.tokens(now.Used) .. " context", "t2") }
+connect()
+
+Tasks:Spawn(function()
+	local list, err = Threads:List(nil, MAX_SEGMENTS):Await()
+	if err then
+		print("threads.list: " .. err.message)
+		return
 	end
-	return nil
-end
-
-local function cost(use: Use, session: Session): { Node }?
-	local usd = use(session.CostUsd)
-	return if usd > 0 then { text(string.format("$%.2f", usd), "t2") } else nil
-end
-
--- The agents plugin's actions the hints name.
-type Keys = { threads: ReadValue<{ string }>, plan: ReadValue<{ string }> }
-
--- "  ctrl+b": the first key bound to an action, or nothing.
-local function hint(use: Use, keys: ReadValue<{ string }>): Node?
-	local key = use(keys)[1]
-	return if key then text("  " .. key, "t3") else nil
-end
-
-local function todos(use: Use, session: Session, keys: Keys): { Node }?
-	local list = use(session.Todos)
-	if #list == 0 then
-		return nil
-	end
-	local done = 0
-	for _, todo in list do
-		if todo.Status == "completed" then
-			done += 1
+	for _, info in list or {} do
+		-- A closed thread never draws again.
+		if info.State ~= "closed" then
+			readBack(info.Address)
 		end
 	end
-	local out = { text(done .. "/" .. #list, "t1"), text(" tasks", "t2") }
-	local key = hint(use, keys.plan)
-	if key then
-		table.insert(out, key)
-	end
-	return out
-end
-
--- `◎ goal` while a /goal is on; `✓ goal met` for done_seconds after.
-local function goal(use: Use, session: Session): { Node }?
-	local now = use(session.Goal)
-	if not now then
-		return nil
-	end
-	if now.State == "set" or now.State == "unmet" then
-		return { text("◎", "accent"), text(" goal", "t2") }
-	elseif now.State ~= "met" then
-		return nil
-	end
-	local shown, anim = timedPart(now.AtMs + doneMs(use))
-	if not shown then
-		return nil
-	end
-	return { text("✓", "ok", { Anim = anim }), text(" goal met", "t2", { Anim = anim }) }
-end
-
-local function limits(use: Use, session: Session): { Node }?
-	local now = use(session.Limits)
-	if not now then
-		return nil
-	end
-	if now.Limited then
-		if now.ResetsAtMs then
-			return {
-				text("limited · resets ", "warn"),
-				UI.Time({ AtMs = now.ResetsAtMs, Format = "clock", Color = "warn" }),
-			}
-		end
-		return { text("limited", "warn") }
-	end
-	local shown, high = Parts.limit(now.Session)
-	if not shown then
-		return nil
-	end
-	return { text(shown, if high then "warn" else "t2") }
-end
-
-local function queued(use: Use, session: Session): { Node }?
-	local n = #use(session.Queued)
-	return if n > 0 then { text("▤ " .. n .. " queued", "t2") } else nil
-end
-
--- `⠹ 3 running · 1 waiting  ctrl+b` while any runs or waits; then `✓ 15
--- done` for done_seconds after the batch, fading at the end, with the fade
--- it wears (for the bar before it); then nothing.
-local function agents(use: Use, session: Session, keys: Keys): ({ Node }?, Preset?)
-	local list = use(Agents:For(session))
-	local running, waiting = 0, 0
-	local now: { Parts.AgentNow } = {}
-	for _, agent in list do
-		local state = use(agent.State)
-		if state == "running" then
-			running += 1
-		elseif state == "waiting" then
-			waiting += 1
-		end
-		table.insert(now, { State = state, StartedAtMs = agent.StartedAtMs, EndedAtMs = use(agent.EndedAtMs) })
-	end
-	if running + waiting > 0 then
-		local out = {
-			if running > 0 then UI.Spinner({ Preset = "spinner", Color = "agent" }) else text("●", "accent"),
-		}
-		local first = true
-		local function part(nodes: { Node })
-			table.insert(out, text(if first then " " else " · ", if first then "t1" else "t4"))
-			first = false
-			for _, node in nodes do
-				table.insert(out, node)
-			end
-		end
-		if running > 0 then
-			part({ text(tostring(running), "agent"), text(" running", "t2") })
-		end
-		if waiting > 0 then
-			-- Agents waiting for you pulse, so they are seen.
-			part({ text(tostring(waiting), "accent", { Bold = true, Anim = "pulse" }), text(" waiting", "accent") })
-		end
-		local key = hint(use, keys.threads)
-		if key then
-			table.insert(out, key)
-		end
-		return out, nil
-	end
-	local batch = Parts.lastBatch(now)
-	if not batch then
-		return nil, nil
-	end
-	local shown, fade = timedPart(batch.EndedAtMs + doneMs(use))
-	if not shown then
-		return nil, nil
-	end
-	local out = {
-		text("✓", "ok", { Anim = fade or "twinkle" }),
-		text(" " .. batch.Done .. " done", "t2", { Anim = fade }),
-	}
-	if batch.Failed > 0 then
-		table.insert(out, text(" · ", "t4", { Anim = fade }))
-		table.insert(out, text(batch.Failed .. " failed", "err", { Anim = fade }))
-	end
-	return out, fade
-end
-
-UI:Segment({
-	Id = "status",
-	Bar = "status",
-	Render = function(scope: Scope, win: Window): Rendered
-		local keys: Keys = {
-			threads = Input:KeysFor("agents.threads", win),
-			plan = Input:KeysFor("agents.plan", win),
-		}
-		return scope:Computed(function(use: Use): Node?
-			use(tick)
-			local session = use(win.Session)
-			if not session then
-				return nil
-			end
-			local parts: { { Node } } = {}
-			for _, part in
-				{
-					model(use, session) or false,
-					context(use, session) or false,
-					cost(use, session) or false,
-					todos(use, session, keys) or false,
-					goal(use, session) or false,
-					limits(use, session) or false,
-					queued(use, session) or false,
-				} :: { { Node } | false }
-			do
-				if part then
-					table.insert(parts, part)
-				end
-			end
-			local out: { Node } = {}
-			for i, part in parts do
-				if i > 1 then
-					table.insert(out, text(" · ", "t4"))
-				end
-				for _, node in part do
-					table.insert(out, node)
-				end
-			end
-			local busy, fade = agents(use, session, keys)
-			if busy then
-				if #out > 0 then
-					-- It fades with the batch's result, so none of it is left behind.
-					table.insert(out, text("   │   ", "t4", { Anim = fade }))
-				end
-				for _, node in busy do
-					table.insert(out, node)
-				end
-			end
-			if #out == 0 then
-				return nil
-			end
-			return UI.Row({ Gap = 0, Children = out })
-		end)
-	end,
-})
+end)

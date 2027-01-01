@@ -90,9 +90,7 @@ default = true
 
 [plugins.status]
 tier = "official"
-h7 = "<0.6.0"
-incompatible = "0.6.0"
-reason = "uses the 0.5 sessions API"
+default = true
 
 [plugins.telemetry]
 tier = "official"
