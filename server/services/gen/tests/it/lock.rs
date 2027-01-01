@@ -463,6 +463,27 @@ fn the_routes_add_only_optional_fields() {
     assert_eq!(after, lock::read(&schema.join("fields.lock")).unwrap());
 }
 
+/// Plugin API v3 8.5: the event envelope and the Thread's `turn`.
+#[test]
+fn the_thread_event_adds_only_optional_fields() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    let mut before = lock::read(&schema.join("fields.lock")).unwrap();
+    for message in ["h7.svc.tree.ThreadNode", "h7.svc.tree.ThreadView"] {
+        let m = before.messages.get_mut(message).unwrap();
+        assert!(m.live.remove("turn").is_some(), "{message}.turn");
+        m.types.remove("turn");
+    }
+    assert!(
+        before
+            .messages
+            .remove("h7.svc.threads.ThreadEvent")
+            .is_some()
+    );
+    let ir = real_schema_ir(&schema, |t| t);
+    let after = lock::check(&ir, &before).unwrap_or_else(|d| panic!("{d:#?}"));
+    assert_eq!(after, lock::read(&schema.join("fields.lock")).unwrap());
+}
+
 /// The `problem` field each carrier gains (error codes spec 9.2, 9.3).
 const PROBLEM_FIELDS: &[&str] = &[
     "h7.svc.common.ServiceError",
