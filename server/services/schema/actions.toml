@@ -2,11 +2,63 @@
 [service]
 name = "Actions"
 key = "actions"
-version = "1.3.0"
+version = "1.4.0"
 doc = """
 Client actions that keys bind to. Most keys stay local to each client; an
 action with `keys` names its default keys, which the catalog lists. The
-client commands are the `/` commands a window runs itself."""
+client commands are the `/` commands a window runs itself. `[reserved]` is
+the one list of keys H7 keeps for itself."""
+
+# The keys H7 keeps (plugin API v3 spec 10.2). `h7 plugin check` warns
+# about a plugin key that starts with one, the catalog refuses a person's
+# [keys] chord that does (h7/config_key_reserved), and @h7/client's keymap drops
+# it. The TUI answers every one of them itself.
+[reserved]
+# Quit, copy, chats, the thread that needs you, new line, the pager,
+# unfolding tools, pasting images, the model, effort and mode pickers, the
+# settings, the plugins' panels, splits and scrolling.
+core = [
+  "ctrl+c",
+  "ctrl+d",
+  "ctrl+r",
+  "ctrl+n",
+  "ctrl+j",
+  "ctrl+o",
+  "alt+o",
+  "ctrl+v",
+  "alt+v",
+  "alt+m",
+  "alt+e",
+  "alt+p",
+  "alt+s",
+  "alt+l",
+  "ctrl+w",
+  "ctrl+up",
+  "ctrl+down",
+  "ctrl+home",
+  "ctrl+end",
+]
+# The composer, the cards and the lists. With any plain character, only a
+# plugin's own surface takes one.
+input = [
+  "enter",
+  "shift+enter",
+  "alt+enter",
+  "ctrl+enter",
+  "esc",
+  "tab",
+  "shift+tab",
+  "up",
+  "down",
+  "left",
+  "right",
+  "home",
+  "end",
+  "pageup",
+  "pagedown",
+  "backspace",
+  "delete",
+]
 
 [actions.send]
 label = "Send"
