@@ -90,7 +90,11 @@ fn each_backend_with_accounts_starts_in_the_folder_the_file_names() {
 async fn open_store(home: &Path) -> Store {
     for _ in 0..500 {
         match Store::open(StoreConfig::new(home)) {
-            Err(e) if e.to_string().contains("already open") => {
+            // The store's own lock, or the one of its search index.
+            Err(e)
+                if e.to_string().contains("already open")
+                    || format!("{e:?}").contains("LockBusy") =>
+            {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             opened => return opened.unwrap(),
