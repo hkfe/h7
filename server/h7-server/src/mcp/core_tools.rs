@@ -10,14 +10,15 @@
 //!   reaches only its own folder. It writes the plugin's files with its
 //!   normal file tools and approvals.
 //! - **How served.** [`WithCore`] lists them beside the thread's plugin
-//!   tools and runs them itself. The MCP endpoint serves that list, and
-//!   the `api` backend's native tool list is read from the same source,
-//!   so every backend gets them under one name each (`h7_plugin_new` on
-//!   the wire).
+//!   tools and runs them itself. The MCP endpoint serves that list, so a
+//!   backend that reads the endpoint gets them under one name each
+//!   (`h7_plugin_new` on the wire). The `api` backend's native tool list
+//!   does not have them yet: h7-server builds no `PluginToolSource` for
+//!   it. When one is built server side, it should be built on
+//!   [`WithCore`] so both lists stay the same.
 //! - **Gate.** A core tool call is a tool call of the thread like any
-//!   plugin tool's: the endpoint gates it on an `asked` backend, the
-//!   backend's own request on an `all` backend, and the `api` engine
-//!   gates each call it makes. None is asked twice.
+//!   plugin tool's: the endpoint gates it on an `asked` backend, and the
+//!   backend's own request on an `all` backend. None is asked twice.
 //!
 //! They are core, not a plugin: making and later installing plugins is
 //! an authority no plugin holds. Installing is `h7.plugin_request_install`
@@ -49,7 +50,8 @@ pub const PLUGIN_DRY_RUN: &str = "h7.plugin_dry_run";
 pub const NAMES: [&str; 4] = [PLUGIN_NEW, PLUGIN_CHECK, PLUGIN_TEST, PLUGIN_DRY_RUN];
 
 /// `<home>/plugins/dev/agent`: where the agent's plugins are made. `dev`
-/// is a name no plugin may take, so no installed plugin is in the way.
+/// is a name no plugin may take, so no installed plugin is in the way,
+/// and the host and `h7 bug` skip it when they list installed folders.
 pub fn agent_dir(home: &Path) -> PathBuf {
     h7_plugins_host::packages::lockfile::plugins_dir(home)
         .join("dev")

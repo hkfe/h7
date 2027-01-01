@@ -1270,7 +1270,9 @@ pub(crate) async fn record_first_use(
     Ok(())
 }
 
-/// The plugin folders in `<home>/plugins` (no dot names, no files).
+/// The plugin folders in `<home>/plugins` (no dot names, no files). A
+/// reserved name is H7's own folder, never a plugin: `plugins/dev` holds
+/// the agent's dev plugins.
 fn installed_dirs(home: &Path) -> std::io::Result<Vec<PathBuf>> {
     let plugins = home.join("plugins");
     let entries = match std::fs::read_dir(&plugins) {
@@ -1281,8 +1283,9 @@ fn installed_dirs(home: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut dirs = Vec::new();
     for entry in entries {
         let entry = entry?;
-        let dot = entry.file_name().to_string_lossy().starts_with('.');
-        if !dot && entry.file_type()?.is_dir() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let skip = name.starts_with('.') || manifest::RESERVED.contains(&name.as_str());
+        if !skip && entry.file_type()?.is_dir() {
             dirs.push(entry.path());
         }
     }
