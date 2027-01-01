@@ -275,7 +275,7 @@ fn plugin_tool(mut tool: t::ToolInfo) -> Result<t::ToolInfo, (String, ToolsError
     }
     match schema::check(&tool.input_schema_json) {
         Ok(canonical) => tool.input_schema_json = canonical,
-        Err(r) => return fail(r.0),
+        Err(r) => return fail(r.0.to_owned()),
     }
     Ok(tool)
 }
