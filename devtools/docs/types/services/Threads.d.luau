@@ -62,7 +62,7 @@ export type ThreadsEvent =
 	| ThreadsEventOf<"catalog.plugin_commands_set", { Plugin: string, Commands: { CatalogCommand } }>
 	| ThreadsEventOf<"catalog.plugin_options_set", { Plugin: string, Options: { CatalogOption } }>
 	| ThreadsEventOf<"catalog.provider_removed", { Id: string }>
-	| ThreadsEventOf<"catalog.provider_set", { Id: string, Label: string, Enabled: boolean, Reason: string?, Order: number, Models: { CatalogModelEntry }, Commands: { CatalogCommand }, TakesOver: boolean?, Default: boolean?, Accounts: { CatalogAccount }, HookCoverage: { CatalogHookCoverage } }>
+	| ThreadsEventOf<"catalog.provider_set", { Id: string, Label: string, Enabled: boolean, Reason: string?, Order: number, Models: { CatalogModelEntry }, Commands: { CatalogCommand }, TakesOver: boolean?, Default: boolean?, Accounts: { CatalogAccount }, HookCoverage: { CatalogHookCoverage }, PluginTools: CatalogPluginTools? }>
 	| ThreadsEventOf<"catalog.selected", { Thread: string, Provider: string, Model: string, Options: { [string]: string }, Account: string? }>
 	| ThreadsEventOf<"catalog.setting_changed", { Id: string, Value: string }>
 	| ThreadsEventOf<"catalog.settings_set", { Settings: { CatalogOption } }>

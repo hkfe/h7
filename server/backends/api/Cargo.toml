@@ -13,6 +13,9 @@ futures-util.workspace = true
 h7-backend-contract = { path = "../contract" }
 h7-backend-runtime = { path = "../runtime" }
 h7-errors = { path = "../../errors" }
+h7-services-api = { path = "../../services/api" }
+# model_text: plugin tool errors worded for the model by class.
+h7-svc-tools = { path = "../../services/impl/tools" }
 h7-warden = { path = "../../warden" }
 jsonschema.workspace = true
 serde.workspace = true

@@ -733,6 +733,7 @@ enabled = 2
 hook_coverage = 8
 label = 1
 order = 4
+plugin_tools = 9
 reason = 3
 takes_over = 5
 
@@ -745,6 +746,7 @@ enabled = "bool"
 hook_coverage = "list<HookCoverage>"
 label = "string"
 order = "u32"
+plugin_tools = "PluginTools?"
 reason = "string?"
 takes_over = "bool?"
 
@@ -766,6 +768,7 @@ id = 1
 label = 2
 models = 6
 order = 5
+plugin_tools = 12
 reason = 4
 takes_over = 8
 
@@ -781,6 +784,7 @@ id = "string"
 label = "string"
 models = "list<ModelEntry>"
 order = "u32"
+plugin_tools = "PluginTools?"
 reason = "string?"
 takes_over = "bool?"
 
@@ -791,6 +795,7 @@ enabled = 2
 hook_coverage = 8
 label = 1
 order = 4
+plugin_tools = 9
 reason = 3
 takes_over = 5
 
@@ -803,6 +808,7 @@ enabled = "bool"
 hook_coverage = "list<HookCoverage>"
 label = "string"
 order = "u32"
+plugin_tools = "PluginTools?"
 reason = "string?"
 takes_over = "bool?"
 
@@ -6959,6 +6965,13 @@ text = 3
 toggle = 2
 
 [enums."h7.svc.catalog.OptionKind".retired]
+
+[enums."h7.svc.catalog.PluginTools".live]
+mcp = 1
+native = 2
+none = 3
+
+[enums."h7.svc.catalog.PluginTools".retired]
 
 [enums."h7.svc.catalog.Risk".live]
 bypass = 3
