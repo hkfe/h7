@@ -1408,3 +1408,95 @@ fn a_workflows_state_follows_its_start_and_end() {
     );
     assert_eq!(get(&m, w, "state"), Some(&n(W::Running as i32)));
 }
+
+// Plugin API v3 8.5: the Thread's `turn` and `backend`, which the plugin
+// host stamps on each event it delivers.
+
+fn swapped_to(backend: &str, from: &str) -> Vec<u8> {
+    pb::thread::BackendSwappedEvent {
+        backend: backend.into(),
+        from: from.into(),
+        model: None,
+        mode: None,
+    }
+    .encode_to_vec()
+}
+
+#[test]
+fn a_threads_turn_and_backend_are_right_after_each_entry() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let t = a(T);
+    let asked = || record(json!({"record": "event", "type": "approval_needed"}));
+    let answered = || record(json!({"record": "event", "type": "approval"}));
+    // (kind, payload, turn and backend after it), as seq 1, 2, ...
+    let log: Vec<(&str, Vec<u8>, Option<u64>, &str)> = vec![
+        (thread::CREATED, created_thread(), None, "claude"),
+        (backend::TURN_STARTED, turn_started(), Some(2), "claude"),
+        (
+            backend::TURN_ENDED,
+            turn_ended_as("completed"),
+            None,
+            "claude",
+        ),
+        (
+            thread::BACKEND_SWAPPED,
+            swapped_to("codex", "claude"),
+            None,
+            "codex",
+        ),
+        (backend::TURN_STARTED, turn_started(), Some(5), "codex"),
+        (backend::APPROVAL_NEEDED, asked(), Some(5), "codex"),
+        (backend::APPROVAL, answered(), Some(5), "codex"),
+        (backend::TURN_ENDED, turn_ended_as("failed"), None, "codex"),
+    ];
+    let mut tx = Tx::new(&Empty);
+    for (i, (kind, payload, turn, backend)) in log.into_iter().enumerate() {
+        let mut e = entry(&t, kind, payload);
+        e.seq = u64::try_from(i).unwrap() + 1;
+        d.derive(&t, &e, &mut tx).unwrap();
+        let got = tx.get(&t, "turn").as_ref().and_then(Value::as_u64);
+        assert_eq!(got, turn, "turn after {kind} at {}", e.seq);
+        let got = tx.get(&t, "backend");
+        assert_eq!(
+            got.as_ref().and_then(Value::as_str),
+            Some(backend),
+            "backend after {kind} at {}",
+            e.seq
+        );
+    }
+}
+
+#[test]
+fn each_turn_entry_sets_the_turn_from_itself_alone() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let t = a(T);
+    // A turn start on an empty node: its own seq, nothing read before it.
+    let mut e = entry(&t, backend::TURN_STARTED, turn_started());
+    e.seq = 41;
+    let mut tx = Tx::new(&Empty);
+    d.derive(&t, &e, &mut tx).unwrap();
+    assert_eq!(tx.get(&t, "turn"), Some(Value::U64(41)));
+    // A turn end clears it, with no start before it.
+    let m = run(&d, &t, backend::TURN_ENDED, turn_ended_as("completed"));
+    assert_eq!(get(&m, T, "turn"), Some(&Value::Null));
+    // Only a Thread has a turn: an Agent's own turns set none.
+    let agent = "h7://you/laptop/thread/1/agent/a1";
+    let m = run(&d, &a(agent), backend::TURN_STARTED, turn_started());
+    assert_eq!(get(&m, agent, "turn"), None);
+}
+
+#[test]
+fn a_thread_whose_process_went_mid_turn_has_no_turn() {
+    let d = ThreadDeriver::new(Arc::new(JsonFacts));
+    let m = run_log(
+        &d,
+        &a(T),
+        vec![
+            (thread::CREATED, created_thread()),
+            (thread::TIER, tier("hot")),
+            (backend::TURN_STARTED, turn_started()),
+            (thread::TIER, tier("warm")),
+        ],
+    );
+    assert_eq!(get(&m, T, "turn"), Some(&Value::Null));
+}

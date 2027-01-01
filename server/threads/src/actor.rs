@@ -583,6 +583,7 @@ impl ThreadActor {
             addr: self.me.clone(),
             detail: self.deps.no_folders(detail),
             next: codes::next_step(code),
+            id: None,
         });
     }
 

@@ -63,7 +63,7 @@ export function Home(props: { app: App; pickChat: () => void }) {
       <For each={notices()}>
         {(notice) => (
           <div class="notice" data-level={notice.level} role="status">
-            <NoticeText app={props.app} text={notice.text} id={notice.id} />
+            <NoticeText app={props.app} text={notice.text} id={notice.id} detail={notice.detail} steps={notice.steps} />
           </div>
         )}
       </For>
