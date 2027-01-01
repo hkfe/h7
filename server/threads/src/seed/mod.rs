@@ -9,6 +9,8 @@
 //!   fill order (7.3).
 //! - [`frame`]: the `<h7-history>` frame and its two intros (7.5).
 //! - [`summary`]: the overflow summary's prompts and checks (8).
+//! - [`file`]: the session file trial (7.8): a full seed as a new chat of
+//!   the target's CLI, behind the setting `claude_session_file`.
 //!
 //! The thread actor reads the log, sends the seed and logs `seed_sent`
 //! (`ThreadActor::send_say`, routes spec 7.2). [`Catalog`] gives the
@@ -16,6 +18,7 @@
 //! not fit and no model wrote one (`summarize.rs` runs the makers).
 
 pub mod budget;
+pub mod file;
 pub mod frame;
 pub mod render;
 pub mod summary;
@@ -384,6 +387,8 @@ fn decode(seq: u64, kind: &str, payload: &[u8], cwd: &Path) -> Option<Body> {
                     verb: v.verb,
                     target: v.target,
                     summary: v.summary,
+                    command: v.command,
+                    paths: v.paths,
                 },
                 None => {
                     let input =

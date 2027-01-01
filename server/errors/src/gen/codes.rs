@@ -202,6 +202,9 @@ pub const CATALOG_NAME_COLLISION: Code = Code::new("h7/catalog_name_collision");
 /// `h7/catalog_unknown_option`
 pub const CATALOG_UNKNOWN_OPTION: Code = Code::new("h7/catalog_unknown_option");
 
+/// `h7/check_api_level`
+pub const CHECK_API_LEVEL: Code = Code::new("h7/check_api_level");
+
 /// `h7/check_binding_differs`
 pub const CHECK_BINDING_DIFFERS: Code = Code::new("h7/check_binding_differs");
 
@@ -261,6 +264,9 @@ pub const CHECK_SERVICE_UNUSED: Code = Code::new("h7/check_service_unused");
 
 /// `h7/check_setting_getter`
 pub const CHECK_SETTING_GETTER: Code = Code::new("h7/check_setting_getter");
+
+/// `h7/check_since`
+pub const CHECK_SINCE: Code = Code::new("h7/check_since");
 
 /// `h7/check_store_migration`
 pub const CHECK_STORE_MIGRATION: Code = Code::new("h7/check_store_migration");
@@ -656,6 +662,9 @@ pub const PLACEMENT_STALE: Code = Code::new("h7/placement_stale");
 /// `h7/placement_unknown_node`
 pub const PLACEMENT_UNKNOWN_NODE: Code = Code::new("h7/placement_unknown_node");
 
+/// `h7/plugin_api_level`
+pub const PLUGIN_API_LEVEL: Code = Code::new("h7/plugin_api_level");
+
 /// `h7/plugin_api_mismatch`
 pub const PLUGIN_API_MISMATCH: Code = Code::new("h7/plugin_api_mismatch");
 
@@ -1043,6 +1052,9 @@ pub const THREAD_ROUTE_MIRRORED: Code = Code::new("h7/thread_route_mirrored");
 /// `h7/thread_route_unknown`
 pub const THREAD_ROUTE_UNKNOWN: Code = Code::new("h7/thread_route_unknown");
 
+/// `h7/thread_rule_backend_bound`
+pub const THREAD_RULE_BACKEND_BOUND: Code = Code::new("h7/thread_rule_backend_bound");
+
 /// `h7/thread_session_failed`
 pub const THREAD_SESSION_FAILED: Code = Code::new("h7/thread_session_failed");
 
@@ -1072,6 +1084,9 @@ pub const TOOLS_FAILED: Code = Code::new("h7/tools_failed");
 
 /// `h7/tools_taken`
 pub const TOOLS_TAKEN: Code = Code::new("h7/tools_taken");
+
+/// `h7/tools_timeout`
+pub const TOOLS_TIMEOUT: Code = Code::new("h7/tools_timeout");
 
 /// `h7/tools_unknown`
 pub const TOOLS_UNKNOWN: Code = Code::new("h7/tools_unknown");

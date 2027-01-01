@@ -12,7 +12,7 @@ use semver::Version;
 
 use crate::term::Term;
 
-// `REGISTRY_COMMANDS`, from build.rs.
+// `REGISTRY_COMMANDS` and `REGISTRY_ALIASES`, from build.rs.
 include!(concat!(env!("OUT_DIR"), "/registry_commands.rs"));
 
 /// One folder's problems.
@@ -82,25 +82,29 @@ pub fn check_dirs(dirs: &[PathBuf], strict: bool, h7: &Version) -> Vec<Checked> 
     } else {
         Severity::Warn
     };
-    let found = collisions(&manifests, REGISTRY_COMMANDS, level);
+    let found = collisions(&manifests, REGISTRY_COMMANDS, REGISTRY_ALIASES, level);
     for (c, found) in checked.iter_mut().zip(found) {
         c.problems.extend(found);
     }
     checked
 }
 
-/// The command names each plugin shares (contract spec 8.8): a client
-/// command (`/clear`), a built-in one (`/model`), another plugin's among
-/// those checked together, or a registry plugin's (`registry`, as
-/// (plugin, command)). A registry plugin that is also checked counts as
-/// checked, so CI's run over every registry plugin flags each clash once.
-/// Between two plugins the first by name keeps the name, as the catalog
-/// merges them, so the other is flagged; a checked plugin that keeps a
-/// name a registry plugin also has is flagged too, as the two clash when
-/// both are installed. One list per manifest, in order.
+/// The command names and aliases each plugin shares (contract spec 8.8,
+/// plugin API v3 10.1): a client command (`/clear`), a built-in one
+/// (`/model`), another plugin's among those checked together, or a
+/// registry plugin's (`registry`, as (plugin, command), and
+/// `registry_aliases`, as (plugin, alias)). A registry plugin that is also
+/// checked counts as checked, so CI's run over every registry plugin flags
+/// each clash once. As the catalog merges them, a name beats an alias, and
+/// between two plugins the first by name keeps a name or an alias, so the
+/// other is flagged; a checked plugin that keeps one a registry plugin
+/// also has is flagged too, as the two clash when both are installed. An
+/// alias is flagged at `["commands", <command>, "aliases", <i>]`. One list
+/// per manifest, in order.
 pub fn collisions(
     manifests: &[Option<Manifest>],
     registry: &[(&str, &str)],
+    registry_aliases: &[(&str, &str)],
     level: Severity,
 ) -> Vec<Vec<Problem>> {
     let mut out: Vec<Vec<Problem>> = vec![Vec::new(); manifests.len()];
@@ -114,24 +118,24 @@ pub fn collisions(
             .iter()
             .any(|c| c.name.eq_ignore_ascii_case(n))
     };
-    // Each command name, lowercased: the plugins that declare it, by
-    // name, with their place in `manifests` (none for a registry plugin).
-    let mut owners: BTreeMap<String, Vec<(&str, Option<usize>)>> = BTreeMap::new();
+    // Each command name and alias, lowercased: who declares it.
+    let mut owners: BTreeMap<String, Vec<Holder>> = BTreeMap::new();
     for (i, m) in manifests.iter().enumerate() {
         let Some(m) = m else { continue };
-        for name in m.commands.keys() {
-            let flag = |why: String| {
-                Problem::core(&m.name, codes::CATALOG_NAME_COLLISION, why)
-                    .with_key(vec!["commands".into(), name.clone()])
-                    .with_level(level)
-            };
+        let flag = |key: Vec<String>, why: String| {
+            Problem::core(&m.name, codes::CATALOG_NAME_COLLISION, why)
+                .with_key(key)
+                .with_level(level)
+        };
+        for (name, decl) in &m.commands {
+            let key = vec!["commands".to_owned(), name.clone()];
             if client(name) {
-                out[i].push(flag(format!(
+                out[i].push(flag(key, format!(
                     "/{name} is a client command: a window runs it itself, so this one is only reached as /{}:{name}; rename it",
                     m.name
                 )));
             } else if builtin(name) {
-                out[i].push(flag(format!(
+                out[i].push(flag(key, format!(
                     "/{name} is an H7 command, so this one is only reached as /{}:{name}; rename it",
                     m.name
                 )));
@@ -139,60 +143,132 @@ pub fn collisions(
                 owners
                     .entry(name.to_ascii_lowercase())
                     .or_default()
-                    .push((m.name.as_str(), Some(i)));
+                    .push(Holder {
+                        alias: false,
+                        plugin: &m.name,
+                        at: Some((i, key)),
+                        command: name,
+                    });
+            }
+            for (j, alias) in decl.aliases.iter().enumerate() {
+                let key = vec![
+                    "commands".to_owned(),
+                    name.clone(),
+                    "aliases".to_owned(),
+                    j.to_string(),
+                ];
+                if client(alias) {
+                    out[i].push(flag(key, format!(
+                        "the alias /{alias} of /{name} is a client command, so the alias is dropped; rename it"
+                    )));
+                } else if builtin(alias) {
+                    out[i].push(flag(key, format!(
+                        "the alias /{alias} of /{name} is an H7 command, so the alias is dropped; rename it"
+                    )));
+                } else {
+                    owners
+                        .entry(alias.to_ascii_lowercase())
+                        .or_default()
+                        .push(Holder {
+                            alias: true,
+                            plugin: &m.name,
+                            at: Some((i, key)),
+                            command: name,
+                        });
+                }
             }
         }
     }
     let checked = |plugin: &str| manifests.iter().flatten().any(|m| m.name == plugin);
-    for &(plugin, name) in registry {
+    let theirs = registry
+        .iter()
+        .map(|&(p, n)| (p, n, false))
+        .chain(registry_aliases.iter().map(|&(p, n)| (p, n, true)));
+    for (plugin, name, alias) in theirs {
         if checked(plugin) {
             continue;
         }
-        if let Some(plugins) = owners.get_mut(&name.to_ascii_lowercase()) {
-            plugins.push((plugin, None));
+        if let Some(holders) = owners.get_mut(&name.to_ascii_lowercase()) {
+            holders.push(Holder {
+                alias,
+                plugin,
+                at: None,
+                command: name,
+            });
         }
     }
-    for (name, mut plugins) in owners {
-        plugins.sort();
-        plugins.dedup_by(|a, b| a.0 == b.0);
-        let Some(((winner, first), rest)) = plugins.split_first() else {
+    for (name, mut holders) in owners {
+        // Names before aliases, then by plugin; one each per plugin.
+        holders.sort_by(|a, b| (a.alias, a.plugin).cmp(&(b.alias, b.plugin)));
+        let mut seen = std::collections::BTreeSet::new();
+        holders.retain(|h| seen.insert(h.plugin));
+        let Some((first, rest)) = holders.split_first() else {
             continue;
         };
-        let flag = |plugin: &str, why: String| {
-            Problem::core(plugin, codes::CATALOG_NAME_COLLISION, why)
-                .with_key(vec!["commands".into(), name.clone()])
+        let winner = first.plugin;
+        let what = if first.alias { "alias" } else { "command" };
+        for h in rest {
+            let Some((i, key)) = &h.at else { continue };
+            let why = if h.alias {
+                format!(
+                    "the alias /{name} of /{} is also {winner}'s {what}, which keeps it, so the alias is dropped; rename it",
+                    h.command
+                )
+            } else {
+                format!(
+                    "/{name} is also {winner}'s command, which keeps it, so this one is only reached as /{}:{name}; rename it",
+                    h.plugin
+                )
+            };
+            out[*i].push(
+                Problem::core(h.plugin, codes::CATALOG_NAME_COLLISION, why)
+                    .with_key(key.clone())
+                    .with_level(level),
+            );
+        }
+        // A checked plugin keeps it, but a registry plugin has it too.
+        let Some((i, key)) = &first.at else { continue };
+        let flag = |why: String| {
+            Problem::core(winner, codes::CATALOG_NAME_COLLISION, why)
+                .with_key(key.clone())
                 .with_level(level)
         };
-        for (plugin, i) in rest {
-            let Some(i) = *i else { continue };
-            out[i].push(flag(
-                plugin,
-                format!(
-                    "/{name} is also {winner}'s command, which keeps it, so this one is only reached as /{plugin}:{name}; rename it"
-                ),
-            ));
+        let named: Vec<&str> = rest
+            .iter()
+            .filter(|h| h.at.is_none() && !h.alias)
+            .map(|h| h.plugin)
+            .collect();
+        if !named.is_empty() {
+            let reached: Vec<String> = named.iter().map(|p| format!("/{p}:{name}")).collect();
+            out[*i].push(flag(format!(
+                "/{name} is also a command of {} in the registry: where both are installed, this one keeps it and theirs is only reached as {}; rename it",
+                named.join(", "),
+                reached.join(", ")
+            )));
         }
-        // A checked plugin keeps the name, but a registry plugin has it too.
-        if let Some(i) = *first {
-            let theirs: Vec<&str> = rest
-                .iter()
-                .filter(|(_, at)| at.is_none())
-                .map(|(p, _)| *p)
-                .collect();
-            if !theirs.is_empty() {
-                let reached: Vec<String> = theirs.iter().map(|p| format!("/{p}:{name}")).collect();
-                out[i].push(flag(
-                    winner,
-                    format!(
-                        "/{name} is also a command of {} in the registry: where both are installed, this one keeps it and theirs is only reached as {}; rename it",
-                        theirs.join(", "),
-                        reached.join(", ")
-                    ),
-                ));
-            }
+        let aliased: Vec<&str> = rest
+            .iter()
+            .filter(|h| h.at.is_none() && h.alias)
+            .map(|h| h.plugin)
+            .collect();
+        if !aliased.is_empty() {
+            out[*i].push(flag(format!(
+                "/{name} is also an alias of {} in the registry: where both are installed, this one keeps it and their alias is dropped; rename it",
+                aliased.join(", ")
+            )));
         }
     }
     out
+}
+
+/// One plugin's claim on a command name: by a command's name or an alias,
+/// with the command, and where it is flagged when it is checked (none for
+/// a registry plugin).
+struct Holder<'a> {
+    alias: bool,
+    plugin: &'a str,
+    at: Option<(usize, Vec<String>)>,
+    command: &'a str,
 }
 
 fn check_one(dir: &Path, strict: bool, h7: &Version) -> Vec<Problem> {
@@ -365,7 +441,7 @@ mod parked_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
     use super::*;
 
-    /// A plugin folder that declares a tool, which is parked.
+    /// A plugin folder that declares a tool.
     fn with_a_tool(root: &Path) -> PathBuf {
         let dir = root.join("demo");
         for sub in ["src", "tests", "assets"] {
@@ -390,14 +466,15 @@ mod parked_tests {
             .collect()
     }
 
+    /// Plugin tools run (plugin API v3 14.1): `[tools]` is not parked on
+    /// any H7.
     #[test]
-    fn a_tools_table_warns_until_the_version_that_refuses_it() {
+    fn a_tools_table_is_not_parked() {
         let root = tempfile::tempdir().unwrap();
         let dir = with_a_tool(root.path());
-        assert_eq!(parked(&dir, "0.6.0-dev"), [Severity::Warn]);
-        assert_eq!(parked(&dir, "0.6.9"), [Severity::Warn]);
-        assert_eq!(parked(&dir, "0.7.0-dev"), [Severity::Error]);
-        assert_eq!(parked(&dir, "0.7.1"), [Severity::Error]);
+        for h7 in ["0.6.0-dev", "0.6.9", "0.7.0-dev", "0.7.1"] {
+            assert!(parked(&dir, h7).is_empty(), "{h7}");
+        }
     }
 
     #[test]
@@ -432,6 +509,7 @@ mod collision_tests {
         let found = collisions(
             &[with_commands("p", &["clear", "model", "own"])],
             &[],
+            &[],
             Severity::Error,
         );
         assert_eq!(
@@ -457,6 +535,7 @@ mod collision_tests {
                 with_commands("alpha", &["deploy", "ship"]),
             ],
             &[],
+            &[],
             Severity::Warn,
         );
         assert_eq!(
@@ -481,6 +560,7 @@ mod collision_tests {
                 with_commands("alpha", &["wt", "own"]),
             ],
             &registry,
+            &[],
             Severity::Error,
         );
         assert_eq!(
@@ -509,9 +589,58 @@ mod collision_tests {
         let found = collisions(
             &[with_commands("fork", &["fork"])],
             &[("fork", "fork")],
+            &[],
             Severity::Error,
         );
         assert!(found[0].is_empty(), "{:?}", found[0]);
+    }
+
+    #[test]
+    fn an_alias_is_checked_as_a_name_is() {
+        let mut zed = with_commands("zed", &["review"]).unwrap();
+        zed.commands.get_mut("review").unwrap().aliases =
+            vec!["clear".into(), "deploy".into(), "rv".into(), "fk".into()];
+        let mut alpha = with_commands("alpha", &["deploy", "lint"]).unwrap();
+        alpha.commands.get_mut("lint").unwrap().aliases = vec!["rv".into()];
+        let found = collisions(
+            &[Some(zed), Some(alpha)],
+            &[],
+            &[("fork", "fk")],
+            Severity::Error,
+        );
+        let keys: Vec<&[String]> = found[0].iter().map(|p| p.key.as_slice()).collect();
+        assert_eq!(
+            keys,
+            [
+                ["commands", "review", "aliases", "0"],
+                ["commands", "review", "aliases", "1"],
+                ["commands", "review", "aliases", "3"],
+                ["commands", "review", "aliases", "2"],
+            ]
+        );
+        assert!(
+            found[0][0].message.contains("client command"),
+            "{}",
+            found[0][0].message
+        );
+        // alpha's name beats zed's alias; alpha is first by name for rv.
+        assert!(
+            found[0][1].message.contains("alpha's command"),
+            "{}",
+            found[0][1].message
+        );
+        // fork is first by name for fk, so the registry plugin keeps it.
+        assert!(
+            found[0][2].message.contains("fork's alias"),
+            "{}",
+            found[0][2].message
+        );
+        assert!(
+            found[0][3].message.contains("alpha's alias"),
+            "{}",
+            found[0][3].message
+        );
+        assert!(found[1].is_empty(), "{:?}", found[1]);
     }
 }
 

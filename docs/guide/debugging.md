@@ -83,6 +83,7 @@ h7 debug --kind plugin           the command's entry, its time, and each call it
 ```commands
 h7 debug                          everything but plugin and backend lines, live
 h7 debug --kind plugin            each plugin entry, its time and its fault
+h7 debug --kind hook              each hook chain: its point, time and each plugin's verdict
 h7 debug --kind log               server.log lines only
 h7 debug --session 3              one thread
 h7 debug --type 'call commands.*' only those calls
@@ -93,7 +94,7 @@ h7 debug stats run.jsonl          counts, times and failures per call
 h7 debug state                    the server and its links
 ```
 
-`--kind plugin` and `--kind backend` show only when named. `--kind backend` adds each line H7 and a backend CLI such as `claude` send each other: the chat itself. `--redact` keeps only kinds, ids, addresses and targets, for a recording you want to share. `h7 debug --help` lists every filter.
+`--kind plugin`, `--kind hook` and `--kind backend` show only when named. `--kind backend` adds each line H7 and a backend CLI such as `claude` send each other: the chat itself. `--redact` keeps only kinds, ids, addresses and targets, for a recording you want to share. `h7 debug --help` lists every filter.
 
 State updates (a thread's status, the catalog, plugin UI) show as the nodes they change, such as `thread/3 status="running"`. `--type '*gateway.tree'` picks them.
 

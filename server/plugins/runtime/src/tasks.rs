@@ -518,7 +518,7 @@ pub(crate) fn stop_if_cancelled(lua: &Lua) -> mlua::Result<()> {
 /// and message when it has a valid code; else the code its text starts
 /// with, after the `file:line: ` place Luau adds; else
 /// [`TASK_FAILED`] and the text.
-fn failure_of(err: &Value) -> Failure {
+pub(crate) fn failure_of(err: &Value) -> Failure {
     match err {
         Value::Table(t) => {
             let text = |key: &str| t.raw_get::<Option<String>>(key).ok().flatten();

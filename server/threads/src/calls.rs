@@ -414,7 +414,8 @@ impl ThreadActor {
         if let Some(refused) = self.check_message(&say) {
             return Ok(refused);
         }
-        let delivery = self.say(ctx, say, letter.trace()).await?;
+        let origin = origin_of(letter);
+        let delivery = self.say(ctx, say, letter.trace(), origin).await?;
         Ok(self.delivered(&letter.grant, delivery, |seq, queued| {
             pb::thread::SendReply { seq, queued }.encode_to_vec()
         }))
@@ -446,12 +447,13 @@ impl ThreadActor {
             // No turn to steer: a message like any other, and that one is
             // for the account the thread moves to.
             None if self.account_waits() && !self.state.turn_open => {
-                self.say(ctx, say, letter.trace()).await?
+                self.say(ctx, say, letter.trace(), origin_of(letter))
+                    .await?
             }
-            None => match self.send_say(ctx, say, letter.trace()).await? {
-                Err(e) => Delivery::Refused(e),
-                Ok(()) => Delivery::Sent { seq: self.sent_seq },
-            },
+            None => {
+                let origin = origin_of(letter);
+                self.send_now(ctx, say, letter.trace(), origin).await?
+            }
         };
         Ok(self.delivered(&letter.grant, delivery, |_, _| {
             pb::thread::SteerReply {}.encode_to_vec()
@@ -881,6 +883,9 @@ impl ThreadActor {
                 codes::next_step(codes::THREAD_NO_REPLY),
             )));
         }
+        // The fork starts with this thread's setting values. Only once the
+        // letter is sent, so a fork that never starts leaves nothing behind.
+        self.deps.follower.forked(&self.me, &child);
         // Only the sender and the id are needed to answer the call.
         let mut call = Envelope::new(
             Kind::Call,
@@ -926,5 +931,13 @@ impl ThreadActor {
         {
             tracing::warn!(thread = %self.me, error = %e, "fork reply not delivered");
         }
+    }
+}
+
+/// Who sent a `send` or `steer`: a plugin, else the person.
+fn origin_of(letter: &Letter) -> pb::thread::SendOrigin {
+    match h7_warden::ActorKind::of(&letter.from) {
+        h7_warden::ActorKind::Plugin => pb::thread::SendOrigin::Plugin,
+        _ => pb::thread::SendOrigin::Person,
     }
 }

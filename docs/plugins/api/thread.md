@@ -4,7 +4,7 @@
 
 One thread: messages, turns, tools, approvals, subagents.
 
-Version 1.8.0. Declare it under `[services]` in `plugin.toml` as `thread = "^1.8"`, then get one thread with `local Thread = h7:GetService("Thread"):At(thread)`, where `thread` is its address. The calls below are on that table.
+Version 1.9.0. Declare it under `[services]` in `plugin.toml` as `thread = "^1.9"`, then get one thread with `local Thread = h7:GetService("Thread"):At(thread)`, where `thread` is its address. The calls below are on that table.
 
 Its types are in `devtools/docs/types/services/Thread.d.luau` in the repo.
 

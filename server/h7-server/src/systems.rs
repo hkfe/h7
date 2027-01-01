@@ -306,16 +306,22 @@ pub fn with_services(
     let subs = services.subs();
     let debug = debug::DebugSystem::new(booted);
     let hub = debug.hub();
+    // The threads system runs hook chains through the plugin host, which
+    // starts after it: until then the gate waits for it.
+    let chains = Arc::new(threads::PluginChains::starting());
     let all = vec![
         Arc::new(commands::CommandsSystem::with_catalog(booted, &services)) as Arc<dyn System>,
         Arc::new(debug),
         services.clone(),
-        Arc::new(threads::ThreadsSystem::new(
-            booted,
-            Some(services.clone()),
-            shared,
-        )),
-        Arc::new(plugins::PluginsSystem::new(booted, subs).with_catalog(services.clone())),
+        Arc::new(
+            threads::ThreadsSystem::new(booted, Some(services.clone()), shared)
+                .with_chains(chains.clone()),
+        ),
+        Arc::new(
+            plugins::PluginsSystem::new(booted, subs)
+                .with_catalog(services.clone())
+                .with_chains(chains),
+        ),
     ];
     (all, services, hub)
 }

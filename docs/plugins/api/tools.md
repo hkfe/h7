@@ -4,7 +4,7 @@
 
 Tools that plugins offer to agents.
 
-Version 1.0.0. Declare it under `[services]` in `plugin.toml` as `tools = "^1.0"`, then get it with `local Tools = h7:GetService("Tools")`.
+Version 1.1.0. Declare it under `[services]` in `plugin.toml` as `tools = "^1.1"`, then get it with `local Tools = h7:GetService("Tools")`.
 
 Its types are in `devtools/docs/types/services/Tools.d.luau` in the repo.
 
@@ -14,9 +14,9 @@ A plugin that declares this service gets its basic scopes, and any other it list
 
 | Scope | Allows | Granted | Consent | Includes | Calls |
 |---|---|---|---|---|---|
-| `tools:invoke` | Run tools that plugins offer. Not active in 0.6. | when listed | none | `tools:read` | `tools.invoke` |
+| `tools:invoke` | Run tools that plugins offer. | when listed | none | `tools:read` | `tools.invoke` |
 | `tools:read` | See the tools plugins offer to agents. | basic | none | - | `tools.list` |
-| `tools:register` | Offer tools to agents. Not active in 0.6. | when listed | none | `tools:read` | `tools.register`, `tools.unregister` |
+| `tools:register` | Offer tools to agents. | when listed | none | `tools:read` | `tools.register`, `tools.unregister` |
 
 ## Calls
 
@@ -24,16 +24,14 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 
 | Call | Returns | Needs | Errors |
 |---|---|---|---|
-| `Invoke(name: string, input_json: string, thread: string?)` (parked) | `Future<ToolsInvokeReply>` | `tools:invoke` | `h7/tools_unknown`, `h7/tools_failed` |
+| `Invoke(name: string, input_json: string, thread: string?)` | `Future<ToolsInvokeReply>` | `tools:invoke` | `h7/tools_unknown`, `h7/tools_failed` |
 | `List()` | `Future<{ ToolsToolInfo }>` | `tools:read` | - |
-| `Register(name: string, description: string, input_schema_json: string)` (parked) | `Future<boolean>` | `tools:register` | `h7/tools_bad_tool`, `h7/tools_taken` |
-| `Unregister(name: string)` (parked) | `Future<boolean>` | `tools:register` | - |
-
-A parked call is in the types but does nothing yet in this H7. `plugin check` warns about a call to it (`h7/check_parked`).
+| `Register(name: string, description: string, input_schema_json: string)` | `Future<boolean>` | `tools:register` | `h7/tools_bad_tool`, `h7/tools_taken` |
+| `Unregister(name: string)` | `Future<boolean>` | `tools:register` | - |
 
 ### Invoke
 
-Parked. Runs a tool with JSON input.
+Runs a tool with JSON input (an object). A plugin tool that fails or takes longer than its timeout_ms answers with is_error set and output that names the code, such as h7/tools_timeout.
 
 ### List
 
@@ -41,11 +39,11 @@ Every registered tool.
 
 ### Register
 
-Parked. Registers a tool owned by the caller (registering the same tool again changes nothing).
+Registers a tool owned by the caller (registering the same tool again changes nothing). A name with a dot is refused: <plugin>.<tool> names come only from plugin.toml [tools].
 
 ### Unregister
 
-Parked. Removes a tool the caller owns.
+Removes a tool the caller owns. A <plugin>.<tool> name is never removed this way: the plugin host keeps those in step with plugin.toml.
 
 ## Signals
 
@@ -71,5 +69,6 @@ Besides the built-in ones on the error codes page, `docs/errors.md` in the repo.
 | `h7/tools_bad_tool` | that tool is not valid: {why} | The tool is not valid. | update the plugin, or tell its author: /plugin log shows what it did | `why: string` |
 | `h7/tools_failed` | {name} failed: {why} | The tool's owner could not run it. | update the plugin that owns the tool, or tell its author: /plugin log shows what it did | `name: string`, `why: string` |
 | `h7/tools_taken` | {owner} already has a tool called {name} | Another actor owns a tool with this name. | update the plugin, or tell its author: /plugin log shows what it did | `name: string`, `owner: string` |
+| `h7/tools_timeout` | {name} took longer than {ms} ms | A plugin's tool did not answer within its timeout_ms. | update the plugin that owns the tool, or tell its author: /plugin log shows what it did | `name: string`, `ms: u64` |
 | `h7/tools_unknown` | no tool {name} | No tool has this name. | list tools with tools.list | `name: string` |
 

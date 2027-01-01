@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::ThreadError;
 use crate::approval::rules::Rule;
 use crate::budgets::Restored;
+use crate::codes::THREAD_HOOK_COVERAGE;
 use crate::facts::{Fact, RecordFacts};
 use crate::kinds::{backend, thread, tree};
 use crate::msg::{CreateThread, ForkOf, ThreadInfo, ThreadKind, Tier};
@@ -126,6 +127,9 @@ pub struct ThreadState {
     /// conversation from here on.
     #[serde(default)]
     pub turn_seq: u64,
+    /// The seq of the last turn start: the turn `turn.on_stop` names.
+    #[serde(default)]
+    pub turn_start: u64,
     /// The send queue, as the last `thread.queue` left it.
     #[serde(default)]
     pub queue: Queue,
@@ -190,6 +194,10 @@ pub struct ThreadState {
     /// The highest chip id given so far.
     #[serde(default)]
     pub chip_seq: u64,
+    /// The thread said once that a guard cannot see every tool call
+    /// (`h7/thread_hook_coverage`, plugin API v3 8.6).
+    #[serde(default)]
+    pub coverage_told: bool,
 }
 
 /// `thread.tier` reasons of a process that ended without this server: the
@@ -210,6 +218,10 @@ pub enum Carries {
     Missed,
     /// The conversation so far.
     Whole,
+    /// The conversation so far, as a session file the CLI resumed
+    /// (routes spec 7.8). If the CLI then says it lacks that chat, the
+    /// message carried nothing.
+    File,
 }
 
 impl Carries {
@@ -218,6 +230,7 @@ impl Carries {
             Carries::Nothing => "nothing",
             Carries::Missed => "missed",
             Carries::Whole => "whole",
+            Carries::File => "file",
         }
     }
 
@@ -336,6 +349,7 @@ impl ThreadState {
             bad_entries: 0,
             pinned: false,
             turn_seq: 0,
+            turn_start: 0,
             queue: Queue::default(),
             mode: None,
             effort: None,
@@ -352,6 +366,7 @@ impl ThreadState {
             person: 0,
             last: BTreeMap::new(),
             seen: BTreeSet::new(),
+            coverage_told: false,
         }
     }
 
@@ -409,10 +424,10 @@ impl ThreadState {
                 Err(_) => false,
             },
             backend::stored::NOTICE => pb::thread::NoticeEvent::decode(payload)
-                .map(|e| {
-                    if e.code.as_deref() == Some(SESSION_NOT_FOUND) {
-                        self.earlier_lost();
-                    }
+                .map(|e| match e.code.as_deref() {
+                    Some(SESSION_NOT_FOUND) => self.earlier_lost(),
+                    Some(THREAD_HOOK_COVERAGE) => self.coverage_told = true,
+                    _ => {}
                 })
                 .is_ok(),
             thread::CONTEXT_ATTACHED => pb::thread::ContextAttachedEvent::decode(payload)
@@ -659,6 +674,14 @@ impl ThreadState {
     /// conversation. A thread that waits for no seed keeps its session,
     /// as one that never changed its backend.
     fn earlier_lost(&mut self) {
+        // A session file it did not open brought nothing.
+        let sent = (self.waiting.iter_mut())
+            .chain(self.answering.as_mut())
+            .map(|m| &mut m.carries)
+            .chain(self.carries.as_mut());
+        for carries in sent.filter(|c| **c == Carries::File) {
+            *carries = Carries::Nothing;
+        }
         let lost = self.seed_due.as_mut().and_then(|d| d.since.take());
         if lost.is_some()
             && let Some(key) = self.applied_key()
@@ -673,7 +696,7 @@ impl ThreadState {
             Carries::Nothing => false,
             // Without its earlier session it needs the rest too.
             Carries::Missed => self.handoff_since().is_some(),
-            Carries::Whole => true,
+            Carries::Whole | Carries::File => true,
         };
         if !self.handoff() || !arrived {
             return;
@@ -784,11 +807,10 @@ impl ThreadState {
             .as_ref()
             .is_some_and(|d| d.route.same_session(&route))
         {
-            let delta = e.kind == pb::thread::SeedKind::Delta as i32;
-            self.carries = Some(if delta {
-                Carries::Missed
-            } else {
-                Carries::Whole
+            self.carries = Some(match pb::thread::SeedKind::try_from(e.kind) {
+                Ok(pb::thread::SeedKind::Delta) => Carries::Missed,
+                Ok(pb::thread::SeedKind::SessionFile) => Carries::File,
+                _ => Carries::Whole,
             });
         }
         true
@@ -899,6 +921,7 @@ impl ThreadState {
                 self.answering = self.waiting.pop_front();
                 self.turn_open = true;
                 self.turn_seq = self.head_seq;
+                self.turn_start = self.head_seq;
                 self.status = Status::Running;
             }
             Fact::TurnEnded { status, tokens, .. } => {

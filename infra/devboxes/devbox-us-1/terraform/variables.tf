@@ -129,6 +129,12 @@ variable "tailscale_admin_login" {
   default     = "hkfe@github"
 }
 
+variable "plan_startstop_owners" {
+  description = "Pull request plan only: the start/stop app's owners in the last applied state, so the plan identity does not show itself as the new owner. Ignored outside the plan job (see identity.tf)."
+  type        = list(string)
+  default     = []
+}
+
 variable "tailscale_hostname" {
   description = "The box's Tailscale machine name. The NixOS config must use the same hostname."
   type        = string

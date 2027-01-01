@@ -15,7 +15,7 @@ They run inside the plugin runtime.
 | [Hooks](hooks.md) | 3.1.0 | Hook points: fixed moments of a turn where plugins act as one ordered chain. Runs inside the plugin runtime. |
 | [Input](input.md) | 3.0.0 | The plugin's commands and keys. Runs inside the plugin runtime. |
 | [Log](log.md) | 3.0.0 | The plugin's own log. Runs inside the plugin runtime. |
-| [Settings](settings.md) | 3.0.0 | The plugin's own settings. Runs inside the plugin runtime. |
+| [Settings](settings.md) | 3.2.0 | The plugin's own settings: a thread's own values, then a folder's accepted [settings], then global, then the default. Runs inside the plugin runtime. |
 | [Tasks](tasks.md) | 3.0.0 | Timers and waits. Runs inside the plugin runtime. |
 | [Theme](theme.md) | 3.0.0 | The active palette and motion. Runs inside the plugin runtime. |
 | [UI](ui.md) | 3.0.0 | The plugin's own UI: mounts, panels, palettes, views, asks and toasts. Runs inside the plugin runtime. |
@@ -28,7 +28,7 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 |---|---|---|
 | [Accounts](accounts.md) | 1.0.0 | The accounts you are signed in to with each provider. |
 | [Activity](activity.md) | 1.0.0 | Shows what you do in H7 on your Discord profile. |
-| [Approvals](approvals.md) | 1.1.0 | Rules that answer tool approvals. |
+| [Approvals](approvals.md) | 1.2.0 | Rules that answer tool approvals. |
 | [Backends](backends.md) | 1.0.0 | Backends, their models, and helper completions. |
 | [Catalog](catalog.md) | 1.7.0 | What a person can pick: providers, models, their options, commands, settings |
 | [Commands](commands.md) | 1.5.0 | H7's built-in commands (spec 12): /help /quit /version /account /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, /account `accounts:use`, `stop` and `update_ready` `server:stop`. |
@@ -46,11 +46,13 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Search](search.md) | 1.0.0 | Finds log entries by their text. |
 | [Secrets](secrets.md) | 1.1.0 | Stores secrets in the vault; tells their names, redacts them. |
 | [Storage](storage.md) | 1.0.0 | A plugin's own data. |
-| [Thread](thread.md) | 1.8.0 | One thread: messages, turns, tools, approvals, subagents. |
+| [Thread](thread.md) | 1.9.0 | One thread: messages, turns, tools, approvals, subagents. |
 | [Threads](threads.md) | 1.3.0 | The threads on this node: create, list and read them. |
-| [Tools](tools.md) | 1.0.0 | Tools that plugins offer to agents. |
+| [Tools](tools.md) | 1.1.0 | Tools that plugins offer to agents. |
 | [Tree](tree.md) | 1.11.0 | State tree node types and the entries it derives from logs. |
 | [Usage](usage.md) | 1.0.0 | Tokens used by day and model, and what the caller's budget allows. |
 | [Workspace](workspace.md) | 1.0.0 | Which folders and repositories threads work in. |
+
+[Hooks](hooks.md#points) lists every hook point with its input and its verdicts. [Thread events](events.md) lists every log kind `Threads.Events` hands a plugin. [Error classes](error-classes.md) says what each class of error means.
 
 [The test harness](testing.md) runs a plugin's specs. The pages of H7 0.5's plugin API are in `docs/archive/plugins-0.5` in the repo.

@@ -29,6 +29,9 @@ pub struct BackendManifest {
     /// How a thread's history reaches it when a thread moves to it
     /// (routes spec 7.3). A backend with this table takes a thread over.
     pub seed: Option<SeedSpec>,
+    /// How much of its tool use H7's hook points see (plugin API v3 8.6).
+    #[serde(default)]
+    pub hooks: HooksSpec,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -94,6 +97,37 @@ pub struct SeedSpec {
     /// gives none for.
     #[serde(default)]
     pub windows: BTreeMap<String, u64>,
+}
+
+/// `[hooks]`: how much of its tool use the backend lets H7 see (plugin
+/// API v3 8.6). A backend without the table claims nothing: `asked`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HooksSpec {
+    /// Which tool calls reach H7's approval gate, where `tool.check` runs.
+    pub tool_check: Reach,
+}
+
+/// How many tool calls a hook point sees on a backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Reach {
+    /// Every tool call reaches the gate before it runs.
+    All,
+    /// Only the tool calls the backend asks about reach the gate; the
+    /// others run without H7 seeing them first.
+    #[default]
+    Asked,
+}
+
+impl Reach {
+    /// Its name in `backend.toml` and in the catalog: `all` or `asked`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Reach::All => "all",
+            Reach::Asked => "asked",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

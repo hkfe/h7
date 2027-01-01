@@ -2,9 +2,9 @@
 
 # Settings
 
-The plugin's own settings. Runs inside the plugin runtime.
+The plugin's own settings: a thread's own values, then a folder's accepted [settings], then global, then the default. Runs inside the plugin runtime.
 
-Version 3.0.0. Declare it under `[services]` in `plugin.toml` as `settings = "^3.0"`, then get it with `local Settings = h7:GetService("Settings")`.
+Version 3.2.0. Declare it under `[services]` in `plugin.toml` as `settings = "^3.2"`, then get it with `local Settings = h7:GetService("Settings")`.
 
 It runs inside the plugin runtime. Its functions and types are in `server/plugins/runtime/types/Settings.d.luau` in the repo.
 

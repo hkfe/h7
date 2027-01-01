@@ -23,7 +23,7 @@ pub const KINDS: [&str; 7] = [
     "catalog.selected",
 ];
 /// Bump when the rules below change: old checkpoints and marks are rebuilt.
-pub const RULES: u32 = 5;
+pub const RULES: u32 = 6;
 
 /// Writes `catalog/main` (its `commands`, `settings`, `actions` and
 /// `conflicts` lists), the `provider/<id>` and `model/<m>` nodes under it,
@@ -67,6 +67,9 @@ fn provider(tx: &mut Tx<'_>, owner: &Address, p: &c::ProviderSetEvent) -> Result
     }
     if !p.accounts.is_empty() {
         tx.set(&node, "accounts", list(&p.accounts));
+    }
+    if !p.hook_coverage.is_empty() {
+        tx.set(&node, "hook_coverage", list(&p.hook_coverage));
     }
     for (order, m) in (0u64..).zip(&p.models) {
         let model = child(&node, "model", &model_segment(&m.id))?;

@@ -23,6 +23,11 @@ on:
         type: choice
         options: [staging, master]
         default: staging
+      summary:
+        description: "Overall summary: 2-3 plain sentences on what this release means for users (optional: else write it on the release PR)."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write # push the release branch
@@ -122,6 +127,7 @@ jobs:
         env:
           NEXT: ${{ steps.version.outputs.next }}
           LAST_TAG: ${{ steps.version.outputs.last_tag }}
+          SUMMARY: ${{ inputs.summary }}
         run: |
           set -euo pipefail
           search=""
@@ -131,12 +137,14 @@ jobs:
             since="$(date -u -d "@$((tagged - 86400))" +%Y-%m-%dT%H:%M:%SZ)"
             search="merged:>=$since"
           fi
-          # Labels pick each PR's section, and a `## Changelog` section in its
-          # body its text (release.py's help, "The changelog from pull requests").
+          # One entry per PR under its merge day, from the `## Changelog` block
+          # of its body, with Done by from its author (release.py's help, "The
+          # changelog from pull requests"). Without a summary the Overall
+          # paragraph is a placeholder that the release checks refuse.
           gh pr list --state merged --limit 1000 --search "$search" \
-            --json number,title,mergeCommit,labels,body > "$RUNNER_TEMP/prs.json"
+            --json number,title,mergeCommit,mergedAt,author,labels,body > "$RUNNER_TEMP/prs.json"
           python3 .github/scripts/release.py changelog "$NEXT" "$(date -u +%Y-%m-%d)" \
-            "$RUNNER_TEMP/prs.json" --last-tag "$LAST_TAG"
+            "$RUNNER_TEMP/prs.json" --last-tag "$LAST_TAG" --overall "$SUMMARY"
           python3 .github/scripts/release.py section "$NEXT" > "$RUNNER_TEMP/section.md"
           cat "$RUNNER_TEMP/section.md"
 
@@ -172,7 +180,8 @@ jobs:
             echo
             echo "Merging this pull request tags \`v$NEXT\` on master, builds the binaries and"
             echo "publishes the GitHub Release (workflow *Tag release*). Edit CHANGELOG.md on this"
-            echo "branch first if the entry needs work. See docs/contributing/releasing.md."
+            echo "branch first if the entry needs work: it must open with a written \`**Overall:**\`"
+            echo "paragraph (the release checks refuse the placeholder). See docs/contributing/releasing.md."
             echo
             echo "## CHANGELOG"
             echo

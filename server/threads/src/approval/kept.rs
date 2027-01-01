@@ -390,15 +390,18 @@ pub fn eligible(
 
 /// Core's "don't ask again" offer: session always; folder and global only
 /// when the server has a home to keep them in, and global only for rules
-/// that mean the same everywhere (as 0.5).
+/// that mean the same everywhere, never one made for a Codex patch (as
+/// 0.5). The rule is offered in the kind form, so it holds on every
+/// backend (plugin API v3 14.3).
 pub fn offer(tool: &str, input: &Value, keep_beyond_session: bool) -> Option<Offer> {
     Rule::for_request(tool, input).map(|rule| {
+        let rule = rule.in_kind_form(input);
         let scopes = RuleScope::OFFERABLE
             .into_iter()
             .filter(|scope| match scope {
                 RuleScope::Session => true,
                 RuleScope::Folder => keep_beyond_session,
-                _ => keep_beyond_session && everywhere_ok(&rule),
+                _ => keep_beyond_session && tool != PATCH && everywhere_ok(&rule),
             })
             .collect();
         Offer {

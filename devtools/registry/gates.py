@@ -38,11 +38,16 @@ The gates here need no H7 build:
   command and tool the manifest declares;
 - screenshots: a plugin with the UI service has a .png or .gif in
   assets/, at most 2 MiB each and 8 MiB in all;
-- semver: the version is above the base's. A change to the services,
-  their scopes or parameters needs at least a minor bump, and a new
-  sensitive scope a breaking one (Cargo's rule: below 1.0 the minor). A
-  plugin holds a service's basic scopes and the ones it lists in
-  `scopes`, with what they imply (contract spec 7.3).
+- semver: the version is above the base's. The bump comes from the
+  grant diff (plugin API v3 17.2), the one the host shows on update: a
+  sensitive addition needs a breaking bump (Cargo's rule: below 1.0 the
+  minor), and any other change to the services, their scopes or
+  parameters, or the hook points a minor one. Sensitive is a new scope
+  marked sensitive or asked at install, a new host or program the grant
+  holds, a new path outside the plugin's own `$data`, or a new hook
+  point. A plugin holds a service's
+  basic scopes and the ones it lists in `scopes`, with what they imply
+  (contract spec 7.3).
   The tools service's parameters are the [tools.<name>] tables and their
   read_only flags, so a new tool or a read_only flip counts;
 - codes: every `[errors.<code>]` of a plugin API 3 manifest (schema 4)
@@ -60,9 +65,21 @@ The gates here need no H7 build:
   needs Verified or Official). The tier comes from the base's
   plugins/registry.toml when it has the plugin (a community entry with
   `verified = true` is Verified), else the head's, else community.
+- levels: no call in src/ whose level is `proposed`, and no `internal`
+  one whose `internal_for` does not name the plugin (plugin API v3 16.5).
+  A call is seen on a local from `h7:GetService("<Name>")` or straight
+  off it; a handle passed elsewhere is not followed (`plugin check` and
+  the host check every call again).
 
-Scopes, their sensitivity and tiers, and the params' token tiers come
-from the generated server/services/schema/gen/grants.json of the base,
+Warnings name what a plugin should fix but do not fail the gates:
+
+- eager: `[load] eager = true` without `eager_why` (plugin API v3 12).
+  A plugin that loads at start says why; most plugins need no `[load]`.
+  A schema 3 manifest is told to move to schema 4 first: only schema 4
+  has `eager_why`.
+
+Scopes, their sensitivity and tiers, the params' token tiers and the
+calls' levels come from the generated server/services/schema/gen/grants.json of the base,
 so a change cannot lower them for itself. A base without one (from
 before the file) uses this checkout's.
 
@@ -70,8 +87,8 @@ A schema 1 or 2 plugin that plugins/registry.toml marks `default = true`,
 H7's own not yet ported, whose versions follow H7's, gets only the review
 gate; the other gates run when plan M8 ports it to schema 3.
 
-A first publish, a new service, a new scope and a new parameter value
-need a maintainer's review: plugins.yml labels the pull request
+A first publish, a new service, a new scope, a new parameter value and a
+new hook point need a maintainer's review: plugins.yml labels the pull request
 `needs-review` and its review job fails until a maintainer approves
 (or a maintainer is the author).
 `h7-server plugin check` (the 0.6 plugin host's check) and `h7-server plugin
@@ -136,12 +153,21 @@ SHOWS = {"message", "title", "log"}
 H7_ONLY = ("caller_fault", "link")
 # A `{name}` hole in a code's texts.
 HOLE = re.compile(r"\{([^{}]*)\}")
+# A Luau comment: a long one (`--[[ .. ]]`, `--[==[ .. ]==]`) or one to the
+# end of the line.
+LONG_COMMENT = re.compile(r"--\[(=*)\[.*?\]\1\]", re.S)
+LINE_COMMENT = re.compile(r"--[^\n]*")
+# A service handle held in a local: `local Threads = h7:GetService("Threads")`.
+HANDLE = re.compile(r"\blocal\s+(\w+)\s*(?::[^=\n]*)?=\s*h7\s*:\s*GetService\(\s*[\"'](\w+)[\"']\s*\)")
+# A call straight off `h7:GetService("<Name>")`, or on a local.
+CALL = re.compile(r"(?:h7\s*:\s*GetService\(\s*[\"'](\w+)[\"']\s*\)|\b(\w+))\s*:\s*(\w+)\s*\(")
 
 
 @dataclass
 class Result:
     problems: list[str] = field(default_factory=list)
     review: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 def changed(files: list[str]) -> list[str]:
@@ -219,6 +245,56 @@ def grants(root: Path) -> dict[str, dict]:
     return found if isinstance(found, dict) else {}
 
 
+def methods(root: Path) -> dict[str, dict]:
+    """{`<key>.<call>`: its grants.json entry}, from the base tree as
+    `grants` reads it."""
+    path = root / GRANTS
+    if not path.is_file():
+        path = ROOT / GRANTS
+    found = json.loads(path.read_text(encoding="utf-8")).get("methods")
+    return found if isinstance(found, dict) else {}
+
+
+def snake(name: str) -> str:
+    """`ListPage` as the schema names it: `list_page`."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
+
+def luau_code(text: str) -> str:
+    """`text` without its comments; line breaks stay, so lines count as
+    before."""
+    text = LONG_COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    return LINE_COMMENT.sub("", text)
+
+
+def level_problems(folder: Path, name: str, table: dict[str, dict]) -> list[str]:
+    """The calls in the plugin's src/ the registry refuses for their level
+    (plugin API v3 16.5): a `proposed` one, or an `internal` one whose
+    `internal_for` does not name the plugin. `table` is `methods`."""
+    src = folder / "src"
+    files = sorted(src.rglob("*.luau")) if src.is_dir() else []
+    problems = []
+    for path in files:
+        text = luau_code(path.read_text(encoding="utf-8", errors="replace"))
+        handles = dict(HANDLE.findall(text))
+        for m in CALL.finditer(text):
+            service = m.group(1) or handles.get(m.group(2))
+            if not service:
+                continue
+            entry = table.get(f"{snake(service)}.{snake(m.group(3))}")
+            if not isinstance(entry, dict):
+                continue
+            level = entry.get("level")
+            listed = [str(p) for p in entry.get("internal_for") or []]
+            where = f"{path.relative_to(folder).as_posix()}:{text.count(chr(10), 0, m.start()) + 1}"
+            call = f"{service}:{m.group(3)}"
+            if level == "proposed":
+                problems.append(f"levels: {where}: {call} is proposed, and the registry takes only stable calls")
+            elif level == "internal" and name not in listed:
+                problems.append(f"levels: {where}: {call} is internal, for {', '.join(listed)} only")
+    return problems
+
+
 def scopes_of(service: dict) -> dict[str, dict]:
     found = service.get("scopes") if isinstance(service, dict) else None
     return found if isinstance(found, dict) else {}
@@ -244,9 +320,71 @@ def held(manifest: dict, table: dict[str, dict]) -> set[tuple[str, str]]:
     return found
 
 
-def sensitive(manifest: dict, table: dict[str, dict]) -> set[tuple[str, str]]:
-    """The sensitive scopes a plugin holds."""
-    return {(k, s) for k, s in held(manifest, table) if scopes_of(table.get(k))[s].get("sensitive") is True}
+def hooks(manifest: dict) -> set[str]:
+    """The hook points a plugin declares (`[hooks.<key>]`)."""
+    found = manifest.get("hooks")
+    return set(found) if isinstance(found, dict) else set()
+
+
+def params_held(manifest: dict, table: dict[str, dict]) -> dict[str, set[str]]:
+    """{"hosts" | "programs" | "paths": {value}} a plugin's grant holds. A
+    host or program counts when a scope it holds has a call of the
+    service, as the host grants them (`catalog::param_tools`); a path
+    always counts."""
+    declared = manifest.get("services") if isinstance(manifest.get("services"), dict) else {}
+    holds = held(manifest, table)
+    found: dict[str, set[str]] = {"hosts": set(), "programs": set(), "paths": set()}
+    for key, value in declared.items():
+        if not isinstance(value, dict):
+            continue
+        service = table.get(key) if isinstance(table.get(key), dict) else {}
+        scopes = scopes_of(service)
+        calls = any(str(m).startswith(f"{key}.") for k, s in holds if k == key for m in scopes[s].get("methods") or [])
+        params = service.get("params") if isinstance(service.get("params"), dict) else {}
+        for name, param in params.items():
+            kind = param.get("kind") if isinstance(param, dict) else None
+            items = value.get(name)
+            items = [str(i) for i in items] if isinstance(items, list) else []
+            if kind == "paths":
+                found["paths"].update(f"{key}.{name} {i}" for i in items)
+            elif kind in ("hosts", "programs") and calls:
+                found[kind].update(items)
+    return found
+
+
+def own_data(path: str) -> bool:
+    """Whether a path param value is in the plugin's own folder, `$data`."""
+    return path == "$data" or path.startswith("$data/")
+
+
+def grant_diff(before: dict, manifest: dict, table: dict[str, dict]) -> dict:
+    """The grant diff from `before` to `manifest` (plugin API v3 17.2), as
+    the host computes it on update: what is added and removed, and the
+    sensitive additions, each as words for a problem line."""
+    old, new = held(before, table), held(manifest, table)
+    old_params, new_params = params_held(before, table), params_held(manifest, table)
+    added_scopes = sorted(new - old)
+    diff = {
+        "added_scopes": [f"{k}.{s}" for k, s in added_scopes],
+        "removed_scopes": [f"{k}.{s}" for k, s in sorted(old - new)],
+        "added_hooks": sorted(hooks(manifest) - hooks(before)),
+        "added_tools": sorted(set(agent_tools(manifest)["tools"]) - set(agent_tools(before)["tools"])),
+    }
+    for kind in ("hosts", "programs", "paths"):
+        diff[f"added_{kind}"] = sorted(new_params[kind] - old_params[kind])
+    sensitive = []
+    for k, s in added_scopes:
+        rule = scopes_of(table.get(k))[s]
+        if rule.get("sensitive") is True or rule.get("consent") == "install":
+            sensitive.append(f"new sensitive scope {k}.{s}")
+    sensitive += [f"new host {h}" for h in diff["added_hosts"]]
+    sensitive += [f"new program {p}" for p in diff["added_programs"]]
+    # A path in the plugin's own folder needs no yes (spec 17.5).
+    sensitive += [f"new path {p}" for p in diff["added_paths"] if not own_data(p.split(" ", 1)[1])]
+    # Every hook scope is sensitive (server/services/schema/local/hooks.toml).
+    sensitive += [f"new hook point {p}" for p in diff["added_hooks"]]
+    diff["sensitive"] = sensitive
+    return diff
 
 
 def token_tiers(table: dict[str, dict]) -> dict[str, dict[str, dict[str, list[str]]]]:
@@ -347,6 +485,28 @@ def readme_problems(folder: Path, manifest: dict) -> list[str]:
     return problems
 
 
+def load_warnings(manifest: dict) -> list[str]:
+    """`[load] eager = true` without `eager_why` (plugin API v3 12)."""
+    load = manifest.get("load")
+    if not isinstance(load, dict) or load.get("eager") is not True:
+        return []
+    schema = manifest.get("schema", 1)
+    if isinstance(schema, int) and schema < 4:
+        # eager_why is a schema 4 key: schema 3 refuses it.
+        return [
+            f"eager: [load] eager = true in a schema {schema} manifest: move it to schema 4 "
+            "and add eager_why to say why it loads at start, "
+            "or drop eager and let its commands, keys and tools load it"
+        ]
+    why = load.get("eager_why")
+    if isinstance(why, str) and why.strip():
+        return []
+    return [
+        "eager: [load] eager = true has no eager_why: say why it loads at start, "
+        "or drop eager and let its commands, keys and tools load it"
+    ]
+
+
 def screenshot_problems(folder: Path, ui: bool) -> list[str]:
     assets = folder / "assets"
     shots = sorted(p for p in assets.iterdir() if p.is_file() and p.suffix.lower() in SHOT_SUFFIXES) if assets.is_dir() else []
@@ -379,12 +539,16 @@ def semver_problems(manifest: dict, before: dict | None, table: dict[str, dict])
         return [f"semver: the base version {before.get('version')} is not semver ({e}), so the bump cannot be checked"]
     if head.precedence(base) <= 0:
         return [f"semver: version {text} is not above {before.get('version')}"]
-    old, new = services(before), services(manifest)
-    for key, scope in sorted(sensitive(manifest, table) - sensitive(before, table)):
+    diff = grant_diff(before, manifest, table)
+    for what in diff["sensitive"]:
         if not at_least(head, breaking_bump(base)):
-            return [f"semver: new sensitive scope {key}.{scope}: {text} needs at least {breaking_bump(base)}"]
-    if old != new and not at_least(head, minor_bump(base)):
+            return [f"semver: {what}: {text} needs at least {breaking_bump(base)}"]
+    if at_least(head, minor_bump(base)):
+        return []
+    if services(before) != services(manifest):
         return [f"semver: services, scopes or parameters changed: {text} needs at least {minor_bump(base)}"]
+    if hooks(before) != hooks(manifest):
+        return [f"semver: hook points changed: {text} needs at least {minor_bump(base)}"]
     return []
 
 
@@ -613,8 +777,14 @@ def gate(name: str, root: Path, base: Path) -> Result:
     problems += codeowners_problems(root, name)
     problems += scope_problems(root, base, name, manifest, table)
     problems += token_problems(manifest, publish_tier(root, base, name), token_tiers(table))
+    problems += level_problems(folder, name, methods(base))
     result.problems = [f"{name}: {p}" for p in problems]
-    result.review = ["first publish"] if before is None else additions(services(before), services(manifest))
+    result.warnings = [f"{name}: warning: {w}" for w in load_warnings(manifest)]
+    if before is None:
+        result.review = ["first publish"]
+    else:
+        new_hooks = sorted(hooks(manifest) - hooks(before))
+        result.review = additions(services(before), services(manifest)) + [f"new hook point {p}" for p in new_hooks]
     return result
 
 
@@ -652,7 +822,7 @@ def summary(results: dict[str, Result]) -> str:
     for name, result in results.items():
         state = "failed" if result.problems else "passed"
         lines.append(f"| {name} | {state} | {'; '.join(result.review) or 'not needed'} |")
-    problems = [p for r in results.values() for p in r.problems]
+    problems = [p for r in results.values() for p in r.problems + r.warnings]
     if problems:
         lines += ["", *[f"- {p}" for p in problems]]
     return "\n".join(lines) + "\n"
@@ -712,6 +882,8 @@ def main(argv: list[str] | None = None) -> int:
     for name, result in results.items():
         for problem in result.problems:
             print(problem)
+        for warning in result.warnings:
+            print(warning)
         if not result.problems:
             print(f"ok {name}")
         for reason in result.review:

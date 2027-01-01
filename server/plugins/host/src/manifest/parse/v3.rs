@@ -23,7 +23,7 @@ use super::{blank, check_name};
 use crate::manifest::hosts::{normalize_host, parse_size};
 use crate::manifest::problem::{ErrorDoc, valid_local_code};
 use crate::manifest::{
-    Exports, KeyDecl, Manifest, Runs, Service, Storage, Store, StoreType, ToolDecl,
+    Exports, HookDecl, KeyDecl, Manifest, Runs, Service, Storage, Store, StoreType, ToolDecl,
 };
 
 const TOP: &[&str] = &[
@@ -47,6 +47,9 @@ const TOP: &[&str] = &[
     "commands",
     "keys",
     "tools",
+    "hooks",
+    "provides",
+    "uses",
     "settings",
     "errors",
     "exports",
@@ -111,6 +114,10 @@ const MEMORY_DEFAULT: u64 = 64 << 20;
 const MEMORY_MAX: u64 = 256 << 20;
 const TOOL_TIMEOUT_DEFAULT: u64 = 30_000;
 const TOOL_TIMEOUT_MAX: u64 = 600_000;
+/// The longest `model_doc`, as the tools service takes it.
+const TOOL_DOC_MAX: usize = 4 * 1024;
+/// The longest `confirm` text, as the tools service takes it.
+const TOOL_CONFIRM_MAX: usize = 200;
 const MAX_TOOLS: usize = 32;
 /// The longest tool name Claude takes; H7 names a plugin's tools
 /// `mcp__h7__<plugin>_<tool>`.
@@ -135,6 +142,8 @@ const JSON_TYPES: &[&str] = &[
 ];
 /// The longest `why`, in characters.
 const WHY_MAX: usize = 200;
+/// A hook's `priority` runs from -100 to 100 (plugin API v3 8.3).
+const PRIORITY_MAX: i64 = 100;
 const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
 const TRIGGERS: &[&str] = &["command", "key", "event", "file", "folder", "row", "tool"];
 
@@ -248,6 +257,8 @@ pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
     commands(ck, t, &mut m, true);
     keys(ck, t, &mut m);
     tools(ck, t, &mut m);
+    hooks(ck, t, &mut m, api3);
+    interfaces(ck, t, &mut m, api3);
     services_table(ck, t, &mut m, api3);
     load(ck, t, &mut m);
     let network = (m.services.get("net"))
@@ -416,8 +427,27 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             ck.bad(p, "a tool is a table: [tools.<name>] description = \"...\"");
             continue;
         };
-        ck.only(d, &p, &["description", "read_only", "timeout_ms", "input"]);
+        ck.only(
+            d,
+            &p,
+            &[
+                "description",
+                "model_doc",
+                "confirm",
+                "read_only",
+                "timeout_ms",
+                "input",
+            ],
+        );
         let description = ck.required_string(d, &p, "description").unwrap_or_default();
+        let model_doc = ck.string(d, &p, "model_doc");
+        if model_doc.as_ref().is_some_and(|t| t.len() > TOOL_DOC_MAX) {
+            ck.bad(
+                path_of(&p, "model_doc"),
+                format!("model_doc has at most {TOOL_DOC_MAX} bytes"),
+            );
+        }
+        let confirm = ck.string(d, &p, "confirm");
         let read_only = ck.boolean(d, &p, "read_only").unwrap_or(false);
         let timeout_ms = match ck.integer(d, &p, "timeout_ms") {
             None => TOOL_TIMEOUT_DEFAULT,
@@ -440,15 +470,229 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                 serde_json::json!({"type": "object"})
             }
         };
+        if let Some(e) = (confirm.as_deref()).and_then(|text| confirm_problem(text, &input)) {
+            ck.bad(path_of(&p, "confirm"), e);
+        }
         m.tools.insert(
             tool.clone(),
             ToolDecl {
                 description,
+                model_doc,
+                confirm,
                 read_only,
                 timeout_ms,
                 input,
             },
         );
+    }
+}
+
+/// What is wrong with a tool's `confirm` text, if anything: it has at
+/// most [`TOOL_CONFIRM_MAX`] bytes, and each `{field}` hole names a
+/// property of the tool's `input`.
+fn confirm_problem(text: &str, input: &serde_json::Value) -> Option<String> {
+    if text.len() > TOOL_CONFIRM_MAX {
+        return Some(format!("confirm has at most {TOOL_CONFIRM_MAX} bytes"));
+    }
+    let props = input
+        .get("properties")
+        .and_then(serde_json::Value::as_object);
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            return Some("confirm has a { with no }".into());
+        };
+        let hole = &after[..close];
+        if !props.is_some_and(|p| p.contains_key(hole)) {
+            return Some(format!(
+                "confirm's {{{hole}}} names no field of the tool's input: add it under input properties"
+            ));
+        }
+        rest = &after[close + 1..];
+    }
+    None
+}
+
+/// The `[services]` key of the hook scopes; a plugin never lists it.
+const HOOKS_KEY: &str = "hooks";
+
+/// `[hooks.<key>]`: a hook point the plugin uses, by its schema key
+/// (`tool_check`), with `why`, `priority` and `fail` (plugin API v3 8.4).
+/// Plugin API 3 only.
+fn hooks(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
+    let Some(hooks) = ck.table(t, &[], "hooks") else {
+        return;
+    };
+    if !api3 {
+        ck.bad(
+            path!["hooks"],
+            "[hooks] is plugin API 3: write schema = 4 (h7-server plugin migrate rewrites it)",
+        );
+        return;
+    }
+    let keys: Vec<&str> = registry::HOOKS.iter().map(|h| h.key).collect();
+    for (key, v) in hooks {
+        // `x-` keys are free and declare nothing.
+        if key.starts_with("x-") {
+            continue;
+        }
+        let p = path!["hooks", key];
+        let Some(point) = registry::hook(key) else {
+            let hint = crate::manifest::did_you_mean(key, &keys)
+                .map(|k| format!("; did you mean {k}?"))
+                .unwrap_or_default();
+            ck.bad(
+                p,
+                format!(
+                    "{key:?} is not a hook point{hint}; the points are {}",
+                    keys.join(", ")
+                ),
+            );
+            continue;
+        };
+        let Some(d) = v.as_table() else {
+            ck.bad(p, "a hook point is a table: [hooks.<point>] why = \"...\"");
+            continue;
+        };
+        ck.only(d, &p, &["why", "priority", "fail"]);
+        if !d.contains_key("why") {
+            ck.bad(
+                path_of(&p, "why"),
+                format!("[hooks.{key}] needs why = \"...\": the reason shown at install"),
+            );
+        }
+        let why = why(ck, d, &p, true).unwrap_or_default();
+        let priority = match ck.integer(d, &p, "priority") {
+            None => 0,
+            Some(n) if (-PRIORITY_MAX..=PRIORITY_MAX).contains(&n) => {
+                i32::try_from(n).unwrap_or_default()
+            }
+            Some(_) => {
+                ck.bad(
+                    path_of(&p, "priority"),
+                    format!("priority is from -{PRIORITY_MAX} to {PRIORITY_MAX}"),
+                );
+                0
+            }
+        };
+        let fail = ck.string(d, &p, "fail");
+        if let Some(f) = &fail
+            && !point.fail_choices.contains(&f.as_str())
+        {
+            ck.bad(
+                path_of(&p, "fail"),
+                format!(
+                    "{} takes fail = {}, not {f:?}",
+                    point.name,
+                    point
+                        .fail_choices
+                        .iter()
+                        .map(|c| format!("{c:?}"))
+                        .collect::<Vec<_>>()
+                        .join(" or ")
+                ),
+            );
+        }
+        m.hooks.insert(
+            key.clone(),
+            HookDecl {
+                why,
+                priority,
+                fail,
+            },
+        );
+    }
+}
+
+/// `[provides]` and `[uses]`: the named interfaces H7 defines that the
+/// plugin provides, at a version such as `"1.0"`, or uses, in a range
+/// such as `"^1.0"` (plugin API v3 13.2). Plugin API 3 only. What a
+/// provider must have for each one is the check's (`check/interfaces.rs`).
+fn interfaces(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
+    let defs = crate::interfaces::INTERFACES;
+    let known = crate::interfaces::names(defs);
+    let unknown = |name: &str| {
+        let hint = crate::manifest::did_you_mean(name, &known)
+            .map(|k| format!("; did you mean {k}?"))
+            .unwrap_or_default();
+        format!(
+            "{name:?} is not an interface H7 defines{hint}; the interfaces are {}",
+            known.join(", ")
+        )
+    };
+    for table in ["provides", "uses"] {
+        let Some(entries) = ck.table(t, &[], table) else {
+            continue;
+        };
+        if !api3 {
+            ck.bad(
+                path![table],
+                format!(
+                    "[{table}] is plugin API 3: write schema = 4 (h7-server plugin migrate rewrites it)"
+                ),
+            );
+            continue;
+        }
+        for (name, v) in entries {
+            // `x-` keys are free and declare nothing.
+            if name.starts_with("x-") {
+                continue;
+            }
+            let p = path![table, name];
+            if crate::interfaces::named(defs, name).next().is_none() {
+                ck.bad(p, unknown(name));
+                continue;
+            }
+            let Some(text) = v.as_str() else {
+                let want = if table == "provides" {
+                    "a version such as \"1.0\""
+                } else {
+                    "a version range such as \"^1.0\""
+                };
+                ck.bad(p, format!("{name}: {table} {want}"));
+                continue;
+            };
+            if table == "provides" {
+                match crate::interfaces::parse_version(text) {
+                    Some(version) => {
+                        if crate::interfaces::provided(defs, name, &version).is_none() {
+                            let have: Vec<String> = crate::interfaces::named(defs, name)
+                                .map(|i| format!("{}.{}", i.major, i.minor))
+                                .collect();
+                            ck.bad(
+                                p,
+                                format!(
+                                    "H7 defines {name} {}, so it cannot be provided at {text}",
+                                    have.join(" and ")
+                                ),
+                            );
+                            continue;
+                        }
+                        m.provides.insert(name.clone(), version);
+                    }
+                    None => ck.bad(
+                        p,
+                        format!("{name}: provides a version such as \"1.0\", not {text:?}"),
+                    ),
+                }
+                continue;
+            }
+            let Some(range) = ck.req(text, p.clone()) else {
+                continue;
+            };
+            if crate::interfaces::accepted(defs, name, &range)
+                .next()
+                .is_none()
+            {
+                ck.bad(
+                    p,
+                    format!("no version of {name} that H7 defines is in {text:?}"),
+                );
+                continue;
+            }
+            m.uses.insert(name.clone(), range);
+        }
     }
 }
 
@@ -574,6 +818,16 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
             continue;
         }
         let p = path!["services", key];
+        // A hook point's scope comes from its `[hooks.<key>]` table only
+        // (plugin API v3 8.4): one way to say it.
+        if key == HOOKS_KEY {
+            ck.bad(
+                p,
+                "hooks is not listed under [services]: declare each hook point you use as \
+                 [hooks.<point>], such as [hooks.tool_check], which grants its scope",
+            );
+            continue;
+        }
         if api3 {
             api3_service(ck, key, v, &p, &keys, m);
             continue;
@@ -641,7 +895,7 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
                     }
                 }
             }
-            svc.why = why(ck, d, &p);
+            svc.why = why(ck, d, &p, false);
             for (param, kind, _) in def.params {
                 if !d.contains_key(*param) {
                     continue;
@@ -803,7 +1057,7 @@ fn schema_service(
                 Err(message) => ck.bad(path_of(p, "scopes"), message),
             }
         }
-        svc.why = why(ck, d, p);
+        svc.why = why(ck, d, p, false);
         for param in grant.params {
             if !d.contains_key(param.name) {
                 continue;
@@ -882,12 +1136,18 @@ fn listed_scopes(
     Ok(out)
 }
 
-/// The optional `why`, refused when empty or longer than [`WHY_MAX`].
-fn why(ck: &mut Ck<'_>, d: &Table, p: &[String]) -> Option<String> {
+/// The `why`, refused when empty or longer than [`WHY_MAX`]. `required`:
+/// the table needs one, so leaving it out is no fix.
+fn why(ck: &mut Ck<'_>, d: &Table, p: &[String], required: bool) -> Option<String> {
     let why = ck.string(d, p, "why");
     if let Some(text) = &why {
         if text.trim().is_empty() {
-            ck.bad(path_of(p, "why"), "why is empty: say why, or leave it out");
+            let fix = if required {
+                "why is empty: say why"
+            } else {
+                "why is empty: say why, or leave it out"
+            };
+            ck.bad(path_of(p, "why"), fix);
         } else if text.chars().count() > WHY_MAX {
             ck.bad(
                 path_of(p, "why"),
@@ -983,7 +1243,11 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     let at = path!["load"];
     let mut eager_set = None;
     if let Some(load) = ck.table(t, &[], "load") {
-        only(ck, load, "load", &["on", "eager", "memory"], m.schema == 4);
+        let keys: &[&str] = match m.schema {
+            4 => &["on", "eager", "eager_why", "memory"],
+            _ => &["on", "eager", "memory"],
+        };
+        only(ck, load, "load", keys, m.schema == 4);
         for (i, trigger) in (ck.strings(load, &at, "on", false).unwrap_or_default())
             .into_iter()
             .enumerate()
@@ -994,6 +1258,7 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             }
         }
         eager_set = ck.boolean(load, &at, "eager");
+        m.load.eager_why = ck.string(load, &at, "eager_why");
         if let Some(v) = load.get("memory") {
             match parse_size(v) {
                 Ok(n) if (MEMORY_MIN..=MEMORY_MAX).contains(&n) => m.load.memory = n,
@@ -1009,12 +1274,15 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             }
         }
     }
-    // The schema's `eager` scopes (contract spec 7.1), or a 0.5 key's.
-    let forced = m.services.iter().find_map(|(key, s)| {
-        let scope = crate::catalog::eager_scope(key, &s.scopes)
-            .or_else(|| services::by_key(key).and_then(|def| def.eager(&s.scopes)))?;
-        Some(format!("{key} {scope}"))
-    });
+    // The schema's `eager` scopes (contract spec 7.1), or a 0.5 key's,
+    // then the scope of a declared hook point (`hooks check`).
+    let forced = (m.services.iter())
+        .find_map(|(key, s)| {
+            let scope = crate::catalog::eager_scope(key, &s.scopes)
+                .or_else(|| services::by_key(key).and_then(|def| def.eager(&s.scopes)))?;
+            Some(format!("{key} {scope}"))
+        })
+        .or_else(|| m.hooks.keys().find_map(|key| eager_hook(key)));
     m.load.eager = eager_set.unwrap_or(false);
     if let Some(why) = forced {
         if eager_set == Some(false) {
@@ -1026,6 +1294,14 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         m.load.eager = true;
     }
     m.load.lazy = !m.load.eager;
+}
+
+/// `hooks check` when the hook point with schema key `key` (`tool_check`)
+/// needs a scope that loads the plugin at start (plugin API v3 8.1).
+fn eager_hook(key: &str) -> Option<String> {
+    let (service, name) = registry::hook(key)?.scope.split_once(':')?;
+    let scope = registry::grant(service)?.scope(name)?;
+    scope.eager.then(|| format!("{service} {name}"))
 }
 
 /// Checks one `[load] on` trigger against the rest of the manifest.

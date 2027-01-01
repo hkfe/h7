@@ -6,8 +6,17 @@
 --- Where an Action's keys act: everywhere, in the composer, in the transcript, or only in its plugin's own surface.
 export type CatalogActionMode = "global" | "composer" | "transcript" | "surface"
 
+--- What a command argument takes, and where its completion comes from: text
+--- completes nothing; choice asks the plugin (plugin.complete) when the
+--- argument says complete; thread, path, model and option complete in the
+--- client from what it already holds.
+export type CatalogArgKind = "text" | "choice" | "thread" | "path" | "model" | "option"
+
 --- What two sources offered under one name: a command, a setting, an action id or a default key.
 export type CatalogConflictKind = "command" | "setting" | "action" | "key"
+
+--- Which tool calls a hook point sees on a provider (plugin API v3 8.6): all of them, or only those the agent asks about before it runs them.
+export type CatalogHookReach = "all" | "asked"
 
 --- How a client draws an Option and what its value holds.
 export type CatalogOptionKind = "choice" | "toggle" | "text" | "number"
@@ -16,6 +25,10 @@ export type CatalogOptionKind = "choice" | "toggle" | "text" | "number"
 --- change to elevated, and asks again with a system dialog for bypass. Unset
 --- reads as normal.
 export type CatalogRisk = "normal" | "elevated" | "bypass"
+
+--- Where a setting's value comes from (plugin API v3 spec 11). A value
+--- resolves thread, then folder, then global, then the default.
+export type CatalogSettingLayer = "global" | "folder" | "thread"
 
 --- One login of a provider, made with the backend's own tool and named in the server's config.
 export type CatalogAccount = {
@@ -83,6 +96,28 @@ export type CatalogCommand = {
 	ArgOption: string?,
 	--- Set when another source took its name: the source of the command that keeps it. Its name is then <plugin>:<name> or <provider>:<name>. Unset for a command that keeps its name.
 	ShadowedBy: string?,
+	--- Its arguments in the order they are typed. Empty before 1.7 and for a command that declares none.
+	Args: { CatalogCommandArg },
+	--- Other names it runs by, without the slash. An alias another command's name or alias already holds is dropped and listed in conflicts. Empty before 1.7.
+	Aliases: { string },
+	--- The heading a client lists it under, such as git. Unset lists it with no heading.
+	Category: string?,
+	--- True when a client leaves it out of the / menu and its completion; it still runs when typed. Unset reads as false.
+	Hidden: boolean?,
+}
+
+--- One argument of a command, in the order it is typed (a manifest's [commands.<name>.args.<arg>]).
+export type CatalogCommandArg = {
+	--- Its name, as usage shows it.
+	Name: string,
+	--- What it takes, and where its completion comes from.
+	Kind: CatalogArgKind,
+	--- True when the command needs it. Unset reads as false.
+	Required: boolean?,
+	--- A choice argument: true when the plugin completes it through plugin.complete. Unset reads as false.
+	Complete: boolean?,
+	--- One line on what it takes; may be empty.
+	Doc: string,
 }
 
 --- A name two sources offer that the precedence of Command does not settle
@@ -99,6 +134,21 @@ export type CatalogConflict = {
 	Winner: string,
 	--- Who lost it, in merge order, named as winner is.
 	Losers: { string },
+}
+
+--- How much of a provider's work one hook point sees, from the backend's backend.toml [hooks]. prompt.before_send and turn.on_stop are all on every provider, because H7 runs them.
+export type CatalogHookCoverage = {
+	--- The point's dotted name: tool.check.
+	Point: string,
+	Reach: CatalogHookReach,
+}
+
+--- One layer that may set a setting, with the value it sets there.
+export type CatalogLayerValue = {
+	--- The layer.
+	Layer: CatalogSettingLayer,
+	--- Its value in that layer; unset when the layer sets none, or when the catalog cannot know it (a folder's value differs by repo).
+	Value: string?,
 }
 
 --- One model in a provider_set event: the Model node's properties and the id
@@ -153,6 +203,10 @@ export type CatalogOption = {
 	List: boolean?,
 	--- True for a secret (a plugin's secret setting): its value is never in the catalog, so value is unset, and catalog.set refuses it: a client stores it with secrets.set_plugin (the plugin is source's name, the key is id). Unset (and before 1.1) for any other Option; disabled with a reason before 1.2.
 	Secret: boolean?,
+	--- A setting's layer that value comes from. Unset when the default applies, for a model's option, and before 1.7.
+	Origin: CatalogSettingLayer?,
+	--- A setting's layers that may set it, the one that wins first: thread, folder, global. In the catalog's settings list only global carries a value; a client reads a thread's values from its Selection.options (see the SDK's settingsFor). A plugin lists folder and thread when its manifest allows them; the catalog adds global. Empty for a model's option and before 1.7.
+	Layers: { CatalogLayerValue },
 }
 
 --- Reply of `select`.
@@ -179,13 +233,19 @@ declare extern type Catalog with
 	--- @error h7/catalog_disabled
 	--- @since 1.7
 	function Select(self, thread: string, provider: string?, model: string?, options: { [string]: string }, account: string?, caller: IntentsCaller?, keep_login: boolean?): Future<CatalogSelectReply>
-	--- Sets one setting from the catalog's settings list.
+	--- Sets one setting from the catalog's settings list in one layer. An empty
+	--- value clears it in that layer, so the layer below applies again. The
+	--- thread layer keeps the value in the thread's Selection.options, under the
+	--- setting's id; it is refused for a setting whose layers do not list thread,
+	--- and for a thread with no Selection yet. A thread's setting values stay
+	--- when its route changes, and a fork starts with them. The folder layer is a
+	--- repo's .h7/config.toml: set refuses it.
 	--- @tool catalog:set
 	--- @error h7/catalog_unknown_option
 	--- @error h7/catalog_bad_value
 	--- @error h7/catalog_disabled
 	--- @since 1.7
-	function Set(self, id: string, value: string): Future<nil>
+	function Set(self, id: string, value: string, layer: CatalogSettingLayer?, thread: string?): Future<nil>
 	--- Replaces the calling plugin's whole contribution to the actions list. The
 	--- server sets each action's source to plugin:<name> from the caller's verified
 	--- grant, whatever the list says; a caller that is not a plugin gets h7/denied.
@@ -263,7 +323,7 @@ declare extern type Catalog with
 	--- provider's node and all its Model nodes with it.
 	--- @signal
 	--- @since 1.7
-	ProviderSet: Signal<string, string, boolean, string?, number, { CatalogModelEntry }, { CatalogCommand }, boolean?, boolean?, { CatalogAccount }>
+	ProviderSet: Signal<string, string, boolean, string?, number, { CatalogModelEntry }, { CatalogCommand }, boolean?, boolean?, { CatalogAccount }, { CatalogHookCoverage }>
 	--- A thread's whole selection changed (select). The catalog deriver writes it
 	--- to the thread's Selection node.
 	--- @signal
