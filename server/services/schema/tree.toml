@@ -78,7 +78,7 @@ fields = { id = { n = 1, type = "string" }, outcome = { n = 2, type = "string" }
 doc = "A coded notice for people (spec 10.2)."
 visibility = "replicated"
 log = true
-fields = { id = { n = 1, type = "string" }, level = { n = 2, type = "string" }, code = { n = 3, type = "string" }, message = { n = 4, type = "string" }, next = { n = 5, type = "string" } }
+fields = { id = { n = 1, type = "string" }, level = { n = 2, type = "string" }, code = { n = 3, type = "string" }, message = { n = 4, type = "string" }, next = { n = 5, type = "string" }, problem = { n = 6, type = "problems.Problem?", doc = "The error codes envelope (error codes spec 9.3). The old fields stay filled through 0.6.x." } }
 
 [events.notice_cleared]
 doc = "A notice is resolved."
@@ -224,6 +224,7 @@ message = { n = 3, type = "string", visibility = "replicated" }
 next = { n = 4, type = "string", visibility = "replicated" }
 at_ms = { n = 5, type = "time", visibility = "replicated" }
 tone = { n = 6, type = "thread.Level?", visibility = "replicated", doc = "How loud the notice is. Replaces level." }
+problem = { n = 7, type = "problems.Problem?", visibility = "replicated", doc = "The error codes envelope (error codes spec 9.3). The old fields stay filled through 0.6.x." }
 
 [nodes.Prompt]
 doc = "A question for a person: first answer wins, with a timeout."
