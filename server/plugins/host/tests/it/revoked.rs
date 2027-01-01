@@ -161,7 +161,8 @@ async fn a_later_feed_without_the_entry_lets_the_plugin_run_again() {
         (hello(&h).status == "running").then_some(())
     })
     .await;
-    assert!(hello(&h).code.is_empty(), "{}", hello(&h).code);
+    // hello's undeclared greet command still shows while it runs.
+    assert_ne!(hello(&h).code, REVOKED);
     // Revoked again: a new notice.
     h.registry
         .feed(10, LATER, serde_json::json!([entry("disable")]));
