@@ -212,6 +212,9 @@ pub struct PluginsSystem {
     services: Option<Arc<ServicesSystem>>,
     /// Where the thread actors find the host to run hook chains.
     chains: Arc<PluginChains>,
+    /// The schedule service's owners: the host while it runs (plugin API
+    /// v3 23.5). Attached to the service once, as it takes one.
+    jobs: Arc<h7_plugins_host::schedule::PluginJobs>,
 }
 
 impl PluginsSystem {
@@ -228,6 +231,9 @@ impl PluginsSystem {
             running: Mutex::default(),
             services: None,
             chains: Arc::default(),
+            jobs: Arc::new(h7_plugins_host::schedule::PluginJobs::new(Arc::new(
+                h7_svc_schedule::SystemClock,
+            ))),
         }
     }
 
@@ -376,6 +382,17 @@ impl PluginsSystem {
                 core.node.clone(),
             )))
         });
+        // Jobs fire through the host from now on (plugin API v3 23.5).
+        if let Some(schedule) = self.services.as_ref().and_then(|s| s.schedule()) {
+            self.jobs.set(Some(&host));
+            host.jobs()
+                .set_sink(Some(Arc::new(h7_plugins_host::schedule::ScheduleSink(
+                    Arc::downgrade(&schedule),
+                ))));
+            // Once only: a restarted host is set on the same owners.
+            schedule.attach(self.jobs.clone());
+            schedule.wake();
+        }
         let watch = (!self.dev.is_empty()).then(|| dev_watch::spawn(&host, self.dev.clone()));
         self.chains.set(Some(host.clone()));
         let folders = tokio::spawn(follow_folders(
@@ -410,7 +427,10 @@ impl PluginsSystem {
         // The gateway outlives the host: its sink goes first.
         if let Some(host) = running.host.as_ref() {
             host.set_intent_sink(Arc::new(NoWindows));
+            host.jobs().set_sink(None);
         }
+        // No job fires until a host runs again.
+        self.jobs.set(None);
         running.host = None;
         if let Some(feed) = running.feed.take() {
             feed.abort();

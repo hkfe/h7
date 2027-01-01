@@ -38,6 +38,7 @@ mod manifest_types_gen;
 mod no_hand_tables;
 mod packages_verify;
 mod reload;
+mod schedule;
 mod secrets;
 mod service;
 mod settings;

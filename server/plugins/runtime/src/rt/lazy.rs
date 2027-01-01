@@ -6,9 +6,9 @@
 //! draws, or a tool the agent first calls. `eager = true` loads it at
 //! start, and so does declaring a scope that forces it (a hook scope: a
 //! guard must never be missed). With no `[load] on`, its triggers are
-//! [`derived`] from the commands, keys and tools it declares (plugin API
-//! v3 12). A plugin with none of these is a library, loaded when a
-//! dependent calls `Plugins:Get`.
+//! [`derived`] from the commands, keys, tools and jobs it declares (plugin
+//! API v3 12, 23.5). A plugin with none of these is a library, loaded when
+//! a dependent calls `Plugins:Get`.
 //!
 //! [`plan`] turns a manifest's `[load]` into a [`Load`]. [`Lazy`] holds
 //! every plugin's state: [`Lazy::start`] names the eager ones,
@@ -87,6 +87,9 @@ pub enum Trigger {
     /// `tool:status`: one of its tools the agent first calls. Tool names
     /// are unique only within a plugin, so it matches the owner's tool only.
     Tool(String),
+    /// `schedule:refresh`: one of its jobs comes due (plugin API v3 23.5).
+    /// Job names are the plugin's own, so it matches the owner's job only.
+    Schedule(String),
 }
 
 /// Why a `[load] on` entry is not a trigger.
@@ -126,7 +129,9 @@ pub enum TriggerError {
         value: String,
     },
     /// A kind H7 does not know.
-    #[error("{kind} is not a trigger kind: command, key, event, file, folder, row or tool")]
+    #[error(
+        "{kind} is not a trigger kind: command, key, event, file, folder, row, tool or schedule"
+    )]
     UnknownKind {
         /// The kind as written.
         kind: String,
@@ -193,6 +198,7 @@ impl Trigger {
             }
             "row" => Trigger::Row(value),
             "tool" => Trigger::Tool(value),
+            "schedule" => Trigger::Schedule(value),
             _ => {
                 return Err(TriggerError::UnknownKind { kind: kind.into() });
             }
@@ -211,6 +217,9 @@ impl Trigger {
             | (Trigger::Event(a), Happening::Event(b))
             | (Trigger::Row(a), Happening::Row(b)) => a == b,
             (Trigger::Tool(a), Happening::Tool { plugin, tool }) => owner == *plugin && a == tool,
+            (Trigger::Schedule(a), Happening::Schedule { plugin, job }) => {
+                owner == *plugin && a == job
+            }
             (Trigger::File(glob), Happening::Opened(folder)) => {
                 at_root(folder, glob)
                     || repo_root(folder).is_some_and(|root| root != *folder && at_root(&root, glob))
@@ -231,6 +240,7 @@ impl fmt::Display for Trigger {
             Trigger::Folder(v) => ("folder", v),
             Trigger::Row(v) => ("row", v),
             Trigger::Tool(v) => ("tool", v),
+            Trigger::Schedule(v) => ("schedule", v),
         };
         write!(f, "{kind}:{value}")
     }
@@ -252,6 +262,8 @@ pub enum Happening<'a> {
     /// The agent called `tool` of `plugin` (its name in the manifest,
     /// not the MCP name).
     Tool { plugin: &'a str, tool: &'a str },
+    /// The job `job` of `plugin` came due.
+    Schedule { plugin: &'a str, job: &'a str },
 }
 
 /// Why a plugin loads at start.
@@ -317,20 +329,22 @@ pub fn plan(
 }
 
 /// The `[load] on` of a plugin that writes none (plugin API v3 12): a
-/// trigger for each command, key action and tool it declares, in that
-/// order, as `plan` reads them. Commands and tools are named as in the
-/// manifest; actions are its own, `<owner>.<action>`.
+/// trigger for each command, key action, tool and job it declares, in
+/// that order, as `plan` reads them. Commands, tools and jobs are named
+/// as in the manifest; actions are its own, `<owner>.<action>`.
 pub fn derived<'a>(
     owner: &str,
     commands: impl IntoIterator<Item = &'a str>,
     actions: impl IntoIterator<Item = &'a str>,
     tools: impl IntoIterator<Item = &'a str>,
+    jobs: impl IntoIterator<Item = &'a str>,
 ) -> Vec<String> {
     let mut on: Vec<String> = (commands.into_iter())
         .map(|c| format!("command:{c}"))
         .collect();
     on.extend(actions.into_iter().map(|a| format!("key:{owner}.{a}")));
     on.extend(tools.into_iter().map(|t| format!("tool:{t}")));
+    on.extend(jobs.into_iter().map(|j| format!("schedule:{j}")));
     on
 }
 

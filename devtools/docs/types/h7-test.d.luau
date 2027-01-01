@@ -3838,7 +3838,8 @@ declare extern type H7TestHarness with
 	--- that entry to the thread for Threads.Events and return its seq.
 	--- @since 2.0
 	function Emit(self, service: string, event: string, value: any): number
-	--- Move the clock on by ms, running every Tasks timer that comes due.
+	--- Move the clock on by ms, running every Tasks timer and firing every
+	--- scheduled job that comes due.
 	--- @since 2.0
 	function Advance(self, ms: number): ()
 	--- The clock, in Unix ms (2026-01-01T00:00:00Z unless H7Test.new said).

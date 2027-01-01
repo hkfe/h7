@@ -236,6 +236,7 @@ When it works, [Publishing](publishing.md) puts it in the library.
 | `h7-server plugin pack [dir] [--out <dir>] [--json]` | the registry build of a plugin folder |
 | `h7-server plugin publish [dir] --dry-run [--out <dir>]` | the build and the unsigned marketplace.json CI makes for it; you publish by pull request |
 | `h7-server plugin defaults [--json] \| --reset [--home <dir>] [name...]` | the default plugins this H7 ships, or installs removed ones again |
+| `h7-server plugin fork <name> [dir] [--home <dir>]` | copies an installed plugin into a folder you change and records its upstream in .h7-fork.toml; h7 plugin fork then runs it as h7 plugin dev does |
 
 These H7 0.5 commands are gone:
 

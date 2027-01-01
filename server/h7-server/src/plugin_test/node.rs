@@ -1,8 +1,9 @@
 //! One fake H7 for a spec: a real kernel with the Warden as its gate, the
 //! real plugin host running the plugin under test as a dev plugin (and
 //! any other plugins the spec loads beside it, each with its own grant),
-//! the real `svc/plugins`, and a fake actor at `svc/<key>` for every other
-//! schema service. Time is tokio's paused clock, moved only by `Advance`.
+//! the real `svc/plugins`, the real `svc/schedule` on the spec's clock
+//! ([`SpecJobs`]), and a fake actor at `svc/<key>` for every other schema
+//! service. Time is tokio's paused clock, moved only by `Advance`.
 //!
 //! The fakes answer nothing themselves: each call waits in the inbox
 //! until the harness runs the spec's stub for it, on the spec's thread.
@@ -46,16 +47,21 @@ use h7_plugins_host::host::{PluginHost, PluginHostConfig};
 use h7_plugins_host::packages::Folder;
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::pump::CONSENT_NEEDED;
+use h7_plugins_host::schedule::{PluginJobs, ScheduleSink};
 use h7_plugins_host::ui::{CALLER_GONE, IntentSink, UiSink};
 use h7_plugins_host::workspaces::{WorkspaceFinder, folder_arg};
 use h7_plugins_runtime::rt::{About, Budgets};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::intents as i;
+use h7_services_api::pb::schedule::FiredEvent;
 use h7_services_api::registry;
 use h7_services_api::rt::{self as srt, ServiceError};
 use h7_services_host::subscribe::{SUBSCRIBE, Subscriptions};
-use h7_services_host::{HostClassify, admit_call, admit_subscribe, now_ms, refused};
+use h7_services_host::{HostClassify, HostConfig, admit_call, admit_subscribe, now_ms, refused};
 use h7_statetree::Value as Sv;
+use h7_store::StoreConfig;
+use h7_store::store::Store;
+use h7_svc_schedule::{Clock, FakeClock, Owners, RUN_DEADLINE_MS, Schedule, Wait};
 use h7_warden::{
     Action, AuditEntry, AuditSink, Classify, Decision, MemoryBudgets, Refusal, StaticWorkspaces,
     Warden, WardenConfig, WardenGate,
@@ -93,6 +99,8 @@ pub enum NodeError {
     Keys(#[source] std::io::Error),
     #[error("this H7's version does not parse")]
     Version(#[from] semver::Error),
+    #[error("the test store did not open")]
+    Store(#[from] h7_store::StoreError),
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -143,6 +151,70 @@ impl PluginClock for TestClock {
         *lock(&self.due)
             .entry(self.now().saturating_add(ms))
             .or_default() += 1;
+    }
+}
+
+/// The plugin host as a spec's schedule service sees it (plugin API v3
+/// 23.5): as in production, but each run waits in [`SpecJobs::take`] for
+/// the harness, which starts it while `Advance` moves the clock, so a
+/// lazy plugin's wake is awaited and a run's deadline is a step of time.
+pub(crate) struct SpecJobs {
+    inner: PluginJobs,
+    pub clock: Arc<FakeClock>,
+    queue: Mutex<Vec<(FiredEvent, oneshot::Sender<()>)>>,
+    /// When each run started reaches its deadline.
+    deadlines: Mutex<BTreeSet<u64>>,
+}
+
+impl SpecJobs {
+    fn new(clock: Arc<FakeClock>) -> SpecJobs {
+        SpecJobs {
+            inner: PluginJobs::new(clock.clone()),
+            clock,
+            queue: Mutex::default(),
+            deadlines: Mutex::default(),
+        }
+    }
+
+    /// The runs the service fired since the last take, with where to say
+    /// each ended.
+    pub(crate) fn take(&self) -> Vec<(FiredEvent, oneshot::Sender<()>)> {
+        std::mem::take(&mut *lock(&self.queue))
+    }
+
+    /// A run starts now: its deadline is a time `Advance` stops at.
+    pub(crate) fn started(&self) {
+        let at = self.clock.now_ms().saturating_add(RUN_DEADLINE_MS);
+        lock(&self.deadlines).insert(at);
+    }
+
+    /// The first run deadline after `now`; the past ones are dropped.
+    pub(crate) fn next_deadline(&self, now: u64) -> Option<u64> {
+        let mut d = lock(&self.deadlines);
+        d.retain(|at| *at > now);
+        d.first().copied()
+    }
+}
+
+impl Owners for SpecJobs {
+    fn live(&self, plugin: &str) -> bool {
+        self.inner.live(plugin)
+    }
+
+    fn declares(&self, plugin: &str, name: &str) -> bool {
+        self.inner.declares(plugin, name)
+    }
+
+    fn dev(&self, plugin: &str) -> bool {
+        self.inner.dev(plugin)
+    }
+
+    fn fire(&self, fired: FiredEvent) -> Wait {
+        let (tx, rx) = oneshot::channel();
+        lock(&self.queue).push((fired, tx));
+        Box::pin(async move {
+            let _ = rx.await;
+        })
     }
 }
 
@@ -770,6 +842,9 @@ impl Factory for DriverFactory {
     }
 }
 
+/// The schedule service's key: it is real in a fake H7.
+const SCHEDULE: &str = "schedule";
+
 /// Every schema service key with calls or events, but the real ones.
 fn fake_keys() -> BTreeSet<&'static str> {
     registry::METHODS
@@ -815,6 +890,9 @@ pub(crate) struct Parts {
     /// Where the spec answers asks from, as the prompt desk.
     pub desk: Address,
     pub windows: Arc<Windows>,
+    /// The real schedule service, on [`SpecJobs::clock`].
+    pub schedule: Arc<Schedule>,
+    pub jobs: Arc<SpecJobs>,
     grant: Grant,
     waiters: Waiters,
     log: Arc<MemLog>,
@@ -982,7 +1060,17 @@ impl Node {
             calls: Mutex::default(),
             notify: Notify::new(),
         });
-        for k in fake_keys() {
+        // The schedule is real (plugin API v3 23.5): its store lives in
+        // the test home, its clock moves with the spec's.
+        let store = Arc::new(Store::open(StoreConfig::new(home.path().join("store")))?);
+        let jobs = Arc::new(SpecJobs::new(FakeClock::new(clock.now())));
+        let schedule = Arc::new(Schedule::new(store, &node, jobs.clock.clone())?);
+        let svc_cfg = HostConfig {
+            subs: Arc::clone(&subs),
+            ..HostConfig::new(Arc::clone(&warden), all_tools(&key, "you", GRANT_LIFETIME)?)
+        };
+        h7_services_host::register(&kernel, &node, schedule.clone(), Arc::new(svc_cfg))?;
+        for k in fake_keys().into_iter().filter(|k| *k != SCHEDULE) {
             let at = node.child("svc", k)?;
             kernel.register(
                 AddrPattern::exact(&at),
@@ -1058,6 +1146,14 @@ impl Node {
         let windows = Arc::new(Windows::new(node.clone()));
         windows.open();
         host.set_intent_sink(windows.clone());
+        jobs.inner.set(Some(&host));
+        host.jobs()
+            .set_sink(Some(Arc::new(ScheduleSink(Arc::downgrade(&schedule)))));
+        schedule.attach(jobs.clone());
+        // Folded now, so no step waits on the first read of the logs.
+        if let Err(e) = schedule.load().await {
+            tracing::warn!("the test schedule did not load: {e}");
+        }
         let grant = all_tools(&key, "you", GRANT_LIFETIME)?;
         Ok(Parts {
             kernel,
@@ -1071,6 +1167,8 @@ impl Node {
             driver,
             desk,
             windows,
+            schedule,
+            jobs,
             grant,
             waiters,
             log,

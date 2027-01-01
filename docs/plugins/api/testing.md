@@ -80,7 +80,8 @@ Since 2.0.
 function Advance(self, ms: number): ()
 ```
 
-Move the clock on by ms, running every Tasks timer that comes due.
+Move the clock on by ms, running every Tasks timer and firing every
+scheduled job that comes due.
 
 Since 2.0.
 
