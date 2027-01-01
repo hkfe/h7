@@ -40,6 +40,7 @@ mod reload;
 mod secrets;
 mod service;
 mod settings;
+mod thread_settings;
 mod ui;
 mod warden;
 mod watch;

@@ -287,8 +287,12 @@ impl ThreadActor {
             .unwrap_or_default()
     }
 
-    /// Sends an answer to the CLI that asked (nothing when it is gone).
+    /// Sends an answer to the CLI that asked (nothing when it is gone),
+    /// or to the MCP endpoint when the ask was its call (`tool_gate.rs`).
     async fn answer(&mut self, input: Input) {
+        if self.answer_gated(&input) {
+            return;
+        }
         if let Some(hot) = &self.hot
             && let Err(e) = hot.send(input, None).await
         {
@@ -435,6 +439,7 @@ impl ThreadActor {
                 input,
                 tool_use_id,
             } => {
+                self.note_ask(&request_id, &tool, &input);
                 self.store_flush_before_tool().await;
                 if let Err(refusal) = self.deps.tools.check_tool(
                     &self.me,
@@ -662,6 +667,7 @@ impl ThreadActor {
         }
         self.asks.clear();
         self.decided.clear();
+        self.end_gated();
         for (_, timer) in std::mem::take(&mut self.prompt_timers) {
             timer.cancel();
         }

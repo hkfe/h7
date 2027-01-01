@@ -10,8 +10,8 @@ use h7_backend_contract::{
     Backend, BackendEvent, BackendManifest, EventBody, Lines, ParserOptions, StreamParser, codes,
 };
 use h7_backend_runtime::{
-    CliBackend, CliDriver, DriverError, Input, LaunchSpec, Reaction, RpcOutbox, Sent, SessionStart,
-    TaintPolicy, taint,
+    CliBackend, CliDriver, DriverError, Input, LaunchSpec, MCP_TOKEN_ENV, McpServer, Reaction,
+    RpcOutbox, Sent, SessionStart, TaintPolicy, taint,
 };
 use serde_json::{Value, json};
 
@@ -123,6 +123,11 @@ impl ClaudeDriver {
 
     fn args_with(&self, resume: Option<String>) -> Vec<String> {
         let mut args: Vec<String> = FIXED_ARGS.map(String::from).into();
+        // `--mcp-config` takes every value up to the next flag, so it goes
+        // before the flags, never just before `args`.
+        if let Some(config) = mcp_config(&self.start) {
+            args.extend(["--mcp-config".to_owned(), config]);
+        }
         let not_default = |v: &Option<String>| v.clone().filter(|v| v != "default");
         for (flag, value) in [
             ("--resume", resume.clone()),
@@ -309,6 +314,22 @@ impl ClaudeDriver {
             )),
         }
     }
+}
+
+/// `--mcp-config` for H7's MCP endpoint (plugin API v3 14.1): one HTTP
+/// server named `h7`, so a plugin tool is `mcp__h7__<plugin>_<tool>`. The
+/// token stays out of the command line: Claude reads it from
+/// [`MCP_TOKEN_ENV`] when it expands the header.
+pub fn mcp_config(start: &SessionStart) -> Option<String> {
+    let mcp = start.mcp.as_ref()?;
+    let server = json!({
+        "type": "http",
+        "url": mcp.url,
+        "headers": {"Authorization": format!("Bearer ${{{MCP_TOKEN_ENV}}}")},
+    });
+    let mut servers = serde_json::Map::new();
+    servers.insert(McpServer::NAME.to_owned(), server);
+    Some(json!({"mcpServers": servers}).to_string())
 }
 
 /// The stream parser of a session.

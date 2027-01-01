@@ -83,6 +83,8 @@ fn a_plugin_kept_in_its_own_repo_packs_to_the_same_hash() {
         (".git/objects/ab/cdef", "x"),
         (".github/workflows/ci.yml", "on: push\n"),
         (".h7-types/h7.d.luau", "export type X = {}\n"),
+        ("types/plugin.d.luau", "export type Y = never\n"),
+        ("types/h7.d.luau", "export type X = {}\n"),
     ] {
         fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
         fs::write(dir.join(rel), text).unwrap();

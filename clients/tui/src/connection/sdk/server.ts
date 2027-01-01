@@ -54,7 +54,7 @@ import { boundActions, linkCaps } from "../../input/actions"
 import { filesIn } from "../../input/attach"
 import type { Agent, AgentState, Chat, Chip, Event, IntentOp, KeyBinding, Level, UiPiece, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
 import { entrySeqs } from "../../view/transcript"
-import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, ThreadUsage, UiMessage } from "../port"
+import type { Attached, BackendState, CatalogCommand, CatalogPick, ChipsMessage, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, SettingAt, ThreadUsage, UiMessage } from "../port"
 import { BACKEND_LIST_UI, ServerError } from "../port"
 import { homedir } from "node:os"
 
@@ -322,9 +322,9 @@ export class SdkServer implements LinkedServer {
     return this.ports.select({ thread, ...pick })
   }
 
-  /** catalog.set: a setting's value. */
-  set(id: string, value: string): Promise<void> {
-    return this.ports.set(id, value)
+  /** catalog.set: a setting's value, globally or in the layer `at` names. */
+  set(id: string, value: string, at?: SettingAt): Promise<void> {
+    return this.ports.set(id, value, at)
   }
 
   /** secrets.set_plugin: a plugin's secret setting, write-only. */

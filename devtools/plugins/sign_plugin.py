@@ -570,6 +570,7 @@ TOOL_FILES = (
     ".github",
     ".h7-types",
     ".h7-fork.toml",
+    "types",
 )
 OS_FILES = (".DS_Store", "Thumbs.db", "desktop.ini")
 TEXT_FILES = (".luau", ".toml", ".md", ".txt")

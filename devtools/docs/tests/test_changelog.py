@@ -135,6 +135,10 @@ class Page(unittest.TestCase):
         self.assertLess(p.index('id="v0-6-3"'), p.index('id="v0-6-2"'))
         # Only the newest release is open.
         self.assertEqual(p.count("<details class=\"cl-more\" open>"), 1)
+        # The fold's line says what it holds, with no "+"/"-" marker that
+        # would read as a Markdown bullet.
+        self.assertIn('<summary><span class="cl-sum">', p)
+        self.assertNotRegex(p, r"<summary>\s*[-+*] ")
 
     def test_overall_technical_and_credit(self):
         p = self.page

@@ -239,7 +239,7 @@ h1 { font-size: var(--h1, 64px); line-height: .9; letter-spacing: -.035em; }
   :root { --wrap: 2040px; --t-note: 14px; --t-ui: 16.5px; }
   body { font-size: 18px; line-height: 30px; }
   .hero { --h1: 176px; grid-template-columns: minmax(0, 1fr) 540px; }
-  .lede { font-size: 24px; }
+  .hero .lede { font-size: 24px; }
   .tally-n { font-size: 52px; }
   .hero-act .key { min-height: 64px; font-size: 22px; }
   .key, .link { font-size: 19px; }
@@ -254,14 +254,14 @@ h1 { font-size: var(--h1, 64px); line-height: .9; letter-spacing: -.035em; }
 @media (max-width: 1100px) {
   .hero { grid-template-columns: minmax(0, 1fr); --h1: clamp(46px, 12.6vw, 136px); }
   .hero-side { padding-bottom: 0; }
-  .lede { order: 1; border-top: 0; padding-top: 0; margin-top: 26px; font-size: clamp(19px, 2.4vw, 24px); }
+  .hero .lede { order: 1; border-top: 0; padding-top: 0; margin-top: 26px; font-size: clamp(19px, 2.4vw, 24px); }
   .hero-act { order: 2; margin-top: 26px; }
   .tally { order: 3; align-self: stretch; margin-top: 30px; padding-top: 18px; border-top: 1px solid var(--ink); }
   .app { width: 100%; }
   .foot-grid { grid-template-columns: minmax(0, 1fr); }
   .tally-n { font-size: 34px; }
   .needs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .lede { max-width: 34em; }
+  .hero .lede { max-width: 34em; }
 }
 @media (max-width: 900px) {
   .stack { display: grid; gap: 44px; margin-top: 60px; }
@@ -277,7 +277,7 @@ h1 { font-size: var(--h1, 64px); line-height: .9; letter-spacing: -.035em; }
   .tally-n { font-size: 30px; }
   .tally-l { margin-top: 10px; }
   .hero { padding-bottom: 28px; }
-  .lede { margin-top: 22px; }
+  .hero .lede { margin-top: 22px; }
   .hero-act { margin-top: 20px; }
   .tally { margin-top: 26px; }
   .code pre { font-size: 12px; }
@@ -1430,9 +1430,10 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
 .ww-list b { color: var(--fg); font: 400 clamp(22px, 2.1vw, 40px)/1 var(--display); letter-spacing: -.03em; }
 .ww-list .ww-x b { color: #a3a3a3; }
 .ww-list i { padding: 3px 7px 2px; background: var(--ember); color: var(--ink); font: 400 var(--t-note)/1.2 var(--pixel); font-style: normal; transform: translateY(-.3em); }
-.ww-n { margin: 0 0 0 auto; color: #8c8c8c; font: 400 var(--t-note)/1.4 var(--pixel); }
+/* The note takes the rest of the row and wraps there, right-aligned, instead of dropping alone onto a line of its own. */
+.ww-n { flex: 1 1 16em; max-width: 36em; margin: 0 0 0 auto; color: #8c8c8c; font: 400 var(--t-note)/1.4 var(--pixel); text-align: right; text-wrap: pretty; }
 .ww-n a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; }
-@media (max-width: 1100px) { .ww-n { margin-left: 0; flex-basis: 100%; } }
+@media (max-width: 1100px) { .ww-n { max-width: none; margin-left: 0; flex-basis: 100%; text-align: left; } }
 @media (max-width: 640px) { .ww-l { flex-basis: 100%; } .ww-list b { font-size: 24px; } }
 
 /* ================= Round z9 ================= */
@@ -1785,7 +1786,7 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
 
 /* ================= Round z2. One drawing. Shared: head, the level tag, the note. ================= */
 .bsec { --lift: 10px; padding-block: calc(var(--gap) * .5) calc(var(--gap) * .42 + var(--cell) * 3); }
-.bsec-head { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
+.bsec-head { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); column-gap: clamp(40px, 4.15vw, 80px); }
 .bsec .sub { max-width: 44ch; }
 .bsec .jt { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: 0; font: 400 var(--t-note, 13px)/22px var(--pixel); }
 .bsec .jt b { padding: 0 7px; background: var(--ink); color: var(--fg); font-weight: 400; }
@@ -2144,3 +2145,15 @@ html:not(.js) .inst-box .c-win { border-top-color: #383838; }
 /* The live captures (.dk desktop, .tk terminal) need CSS trig functions to scale; without them the old pictures show. */
 .cap-old { display: none; }
 @supports not (transform: scale(tan(atan2(1px, 1px)))) { .dk, .tk, .dt { display: none !important; } .cap-old { display: block; } }
+
+/* ================= One vertical rhythm for the home bands =================
+   The trust, plugins, "on the way" and install bands keep the same space above their first line and
+   below their last: 0.6 of the page gap. Where the next band's pixel edge is drawn over a band's foot,
+   its three cells come on top of that. The two side-by-side bands (close the window, run many) centre
+   their text on their capture and keep their own spacing. */
+.home { --band-y: calc(var(--gap) * .6); }
+.home .bsec { padding-block: var(--band-y) calc(var(--band-y) + var(--cell) * 3); }
+.home .bplug.bpz { padding-top: var(--band-y); }
+.home .bpz .bplug-edge { margin-top: var(--band-y); }
+.home .going.next { padding-block: var(--band-y) calc(var(--band-y) + var(--cell) * 3); }
+.home .inst.inst { padding-top: var(--band-y); }

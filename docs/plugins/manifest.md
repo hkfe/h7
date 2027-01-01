@@ -102,6 +102,23 @@ mount. See [`api/interfaces.md`](api/interfaces.md).
 picker = "1.0"
 ```
 
+The API backend's engine can offer a plugin's `[tools]` to the agent
+once the server builds its factory, which has not landed yet. It offers
+each one as `<plugin>_<tool>` (the API takes no dot), asks the approval
+gate about each call, runs it, and shows it as `<plugin>.<tool>`. An
+error reaches the model worded by its class. Claude Code, Codex and ACP
+agents get them through H7's MCP endpoint for the thread, over local
+HTTP, with a token for each session. Claude Code and Codex call a tool
+`mcp__h7__<plugin>_<tool>`, and the transcript and the approval card
+show `<plugin>.<tool>`. ACP agents name it their own way: OpenCode's
+`h7_<plugin>_<tool>` shows as `<plugin>.<tool>` too. Gemini names the
+tool only in its permission request, so its card shows `<plugin>.<tool>`
+but its transcript row keeps Gemini's own title. Gemini's request also
+carries no arguments, so the endpoint asks about the call again. An ACP
+agent gets plugin tools only when it declares HTTP MCP; one that takes
+only stdio gets a notice instead. The catalog's `Provider.plugin_tools` says how each backend's agent
+gets plugin tools: `native`, `mcp` or `none`. Clients do not show it yet.
+
 `h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
 schema-3 plugin that passes the check: a command, a key action and a
 setting, plus a status bar segment, a tool the agent can call, or a
@@ -255,7 +272,8 @@ set to `""` reads as unset.
 
 Plugin API 3 adds three layer keys. `folder = true` lets a repo's
 `.h7/config.toml` set the setting for its folder, once the person accepts
-it; `Settings:For(folder)` reads it. `thread = true` lets a chat set it.
+it; `Settings:For(folder)` reads it. `thread = true` lets a chat set it;
+`Settings:For(thread)` and `Settings:Get(key, thread)` read it.
 `loosens = true` marks a setting that widens what the plugin does; a
 folder never sets it, nor a secret or a setting with `hosts`, so `folder`
 cannot go with any of them. See [Settings](../guide/settings.md).

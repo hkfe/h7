@@ -35,8 +35,9 @@ const TOOL_FILES: &[&str] = &[
     crate::host::FORK_FILE,
 ];
 /// Root folders for tools: allowed and not looked into, never packaged.
-/// `.git` may also be a file (a worktree or a submodule).
-const TOOL_DIRS: &[&str] = &[".vscode", ".git"];
+/// `.git` may also be a file (a worktree or a submodule). `types` holds
+/// the editor types `h7 plugin types` writes.
+const TOOL_DIRS: &[&str] = &[".vscode", ".git", "types"];
 /// Empty-folder markers git needs: allowed in `assets/`, never packaged.
 const MARKERS: &[&str] = &[".gitkeep", ".keep"];
 /// Files Finder and Explorer write on their own: skipped in every folder,

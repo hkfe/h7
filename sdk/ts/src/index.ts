@@ -78,7 +78,7 @@ export {
   type Where,
 } from "./client/catalog.js"
 export { decodeCommand, type DecodedOption, decodeOption } from "./client/option.js"
-export { type Action, ActionMode, ArgKind, type Choice, type Command, type CommandArg, type Option, OptionKind } from "./gen/pb/h7/svc/catalog_pb.js"
+export { type Action, ActionMode, ArgKind, type Choice, type Command, type CommandArg, type LayerValue, type Option, OptionKind, SettingLayer } from "./gen/pb/h7/svc/catalog_pb.js"
 // Client parity: the generic Option form and choice list (non-drawing logic shared by every client).
 export {
   type ChangeResult,
@@ -244,6 +244,16 @@ export {
 } from "./model/routes.js"
 export { type QueuedRow, QueueEdits, queueOf } from "./model/queue.js"
 export { type Pack, packAnswer, type PackGroup, type PackItem, packOf } from "./model/pack.js"
+export {
+  type LayerCatalog,
+  layerValue,
+  originOf,
+  resetRequest,
+  saveThreadSettings,
+  setRequest,
+  settingsFor,
+  takesLayer,
+} from "./model/settings.js"
 export { send, type SendOptions, type SendResult, type SendTransport } from "./model/send.js"
 // Pairing (contract spec 6.4): the key store and pairing steps; each platform supplies storage.
 export {
