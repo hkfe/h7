@@ -809,6 +809,29 @@
       },
       "type": "object"
     },
+    "ReservedDef": {
+      "additionalProperties": false,
+      "description": "`[reserved]`: the keys H7 keeps for itself (plugin API v3 spec 10.2).\nOne file has it. `h7 plugin check` warns about a plugin key that starts\nwith one, the catalog refuses a person's `[keys]` chord that does\n(`h7/config_key_reserved`), and `@h7/client`'s keymap drops it.",
+      "properties": {
+        "core": {
+          "default": [],
+          "description": "Keys H7 uses in every mode, written as the keymap writes them\n(`ctrl+c`). No action takes one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "input": {
+          "default": [],
+          "description": "Keys the composer, the cards and the lists answer to (`enter`).\nWith any plain character, only a plugin's own surface takes one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ScopeDef": {
       "additionalProperties": false,
       "description": "`[scopes.<name>]`: a part of the service a plugin may be granted. Its\ntool is `<key>:<name>`, and it holds every call and remote that requires\nthat tool (spec 7.1).",
@@ -1008,6 +1031,16 @@
         "$ref": "#/$defs/RemoteDef"
       },
       "type": "object"
+    },
+    "reserved": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReservedDef"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "scopes": {
       "additionalProperties": {

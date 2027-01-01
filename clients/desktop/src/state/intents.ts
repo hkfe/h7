@@ -37,7 +37,8 @@ export class IntentViews {
     for (const { watch } of [app.pluginUi, app.models, app.session]) watch.on(() => this.look())
   }
 
-  private open(view: WindowView) {
+  /** Also a button of the window's own (src/ui/notice.tsx): no plugin is told when that view closes. */
+  open(view: WindowView) {
     const { app, places } = this
     switch (view.kind) {
       case "mount":

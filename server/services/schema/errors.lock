@@ -103,6 +103,7 @@
 "h7/command_usage" = { since = "0.6.0" }
 "h7/config_bad_settings" = { since = "0.6.0" }
 "h7/config_invalid" = { since = "0.6.0" }
+"h7/config_key_reserved" = { since = "0.6.0" }
 "h7/config_private" = { since = "0.6.0", renamed = "h7/plugin_config_private", alias_until = "0.7.0" }
 "h7/config_stale" = { since = "0.6.0" }
 "h7/conflict" = { since = "0.6.0", renamed = "h7/plugin_conflict", alias_until = "0.7.0" }
