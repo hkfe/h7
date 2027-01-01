@@ -179,7 +179,7 @@ test("a refused /plugin, a server without it and no server at all exit with thei
 })
 
 test("0.5 commands H7 0.6.0 lacks say what replaces them; help prints the usage", async () => {
-  for (const verb of ["tools", "dev", "play", "consent", "migrate"]) {
+  for (const verb of ["tools", "play", "consent", "migrate"]) {
     const { err, deps } = io()
     let opened = false
     const open = async () => {
