@@ -75,7 +75,10 @@ export type SessionInfo = {
   model?: string,
   mode: string,
   effort?: string,
+  /** A turn is open. */
   busy: boolean,
+  /** No turn is open, and a subagent works in the background. */
+  works?: boolean,
   waiting: boolean,
   since_ms?: number,
   attached_clients: number,

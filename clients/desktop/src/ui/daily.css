@@ -160,6 +160,13 @@
   color: var(--color-err);
 }
 
+.plugin-log {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font: var(--text-xs) / 1.5 var(--font-mono);
+  white-space: pre-wrap;
+}
+
 .shortcuts > div {
   display: flex;
   gap: 16px;

@@ -45,6 +45,12 @@ The gates here need no H7 build:
   `scopes`, with what they imply (contract spec 7.3).
   The tools service's parameters are the [tools.<name>] tables and their
   read_only flags, so a new tool or a read_only flip counts;
+- codes: every `[errors.<code>]` of a plugin API 3 manifest (schema 4)
+  has the keys error codes spec 8.1 requires, with words it knows, no key
+  only H7 may use (6.7 rule 8), and a field for every `{hole}` and `once`
+  name. A code the base declares and the head does not needs a `replaces`
+  naming it in the head, or a breaking bump, like a removed export (L9).
+  `plugin check` holds the code to the other rules of 6.7;
 - changelog: CHANGELOG.md has an entry for the version;
 - codeowners: a community plugin has its own /plugins/<name>/ line;
 - scopes: no listed scope that is not grantable, such as Plugins
@@ -125,6 +131,18 @@ SHOT_SUFFIXES = (".png", ".gif")
 NOT_PARAMS = {"version", "why", "scopes"}
 # The generated scope table (contract spec 7.2), committed.
 GRANTS = "server/services/schema/gen/grants.json"
+# The words a plugin's [errors.<code>] keys take (error codes spec 8.1).
+# `h7` is H7's own class, and `fatal` and fixer `h7` are H7's alone (6.7
+# rules 1 and 8).
+CLASSES = {"input", "grant", "config", "setup", "network", "backend", "plugin", "state", "limit", "transient", "info"}
+SEVERITIES = {"info", "warn", "error"}
+FIXERS = {"person", "author", "none"}
+RETRIES = {"no", "yes", "auto"}
+SHOWS = {"message", "title", "log"}
+# Keys a plugin code may not have: only H7 ends a session or the process.
+H7_ONLY = ("caller_fault", "link")
+# A `{name}` hole in a code's texts.
+HOLE = re.compile(r"\{([^{}]*)\}")
 
 
 @dataclass
@@ -400,6 +418,85 @@ def semver_problems(manifest: dict, before: dict | None, table: dict[str, dict])
     return []
 
 
+def declared_codes(manifest: dict) -> dict[str, dict]:
+    """{name: entry} of the manifest's `[errors]`; `x-` keys declare nothing."""
+    found = manifest.get("errors")
+    if not isinstance(found, dict):
+        return {}
+    return {name: e for name, e in found.items() if not name.startswith("x-")}
+
+
+def code_entry_problems(name: str, e) -> list[str]:
+    """Why one plugin API 3 `[errors.<name>]` is incomplete (spec 8.1)."""
+    where = f"codes: [errors.{name}]"
+    if not isinstance(e, dict):
+        return [f"{where} is not a table"]
+    problems = []
+    for key in ("title", "message", "class", "severity"):
+        if not isinstance(e.get(key), str) or not e[key].strip():
+            problems.append(f"{where} needs {key}")
+    for key, words, default in (
+        ("class", CLASSES, None),
+        ("severity", SEVERITIES, None),
+        ("fixer", FIXERS, "author"),
+        ("retry", RETRIES, "no"),
+        ("show", SHOWS, "message"),
+    ):
+        value = e.get(key, default)
+        if value is not None and (not isinstance(value, str) or value not in words):
+            problems.append(f"{where} {key} = {value!r} is not one of {', '.join(sorted(words))}")
+    problems += [f"{where} sets {key}, which only H7's own codes may" for key in H7_ONLY if key in e]
+    fixer = e.get("fixer", "author")
+    if fixer not in ("author", "none") and not str(e.get("next", "")).strip():
+        problems.append(f"{where} needs next: what the person can do now")
+    if fixer == "author" and not str(e.get("fix", "")).strip():
+        problems.append(f"{where} needs fix: fixer is author")
+    fields = e.get("fields", [])
+    fields = set(fields) if isinstance(fields, list) else set()
+    named = [h for key in ("message", "next", "fix") for h in HOLE.findall(str(e.get(key, "")))]
+    once = e.get("once", [])
+    named += once if isinstance(once, list) else []
+    for hole in dict.fromkeys(named):
+        if hole not in fields:
+            problems.append(f"{where} names {{{hole}}} but fields does not list {hole}")
+    return problems
+
+
+def code_problems(manifest: dict, before: dict | None) -> list[str]:
+    """The codes gate (L9): complete `[errors]` entries in a plugin API 3
+    manifest, and a code the base declares kept, replaced or dropped with
+    a breaking bump."""
+    problems = []
+    schema = manifest.get("schema", 1)
+    if isinstance(schema, int) and schema >= 4:
+        for name, e in sorted(declared_codes(manifest).items()):
+            problems += code_entry_problems(name, e)
+    if before is None:
+        return problems
+    plugin = manifest.get("name", "")
+    new = declared_codes(manifest)
+    taken = set()
+    for e in new.values():
+        replaces = e.get("replaces", []) if isinstance(e, dict) else []
+        for old in replaces if isinstance(replaces, list) else []:
+            if isinstance(old, str):
+                taken.add(old.removeprefix(f"{plugin}/"))
+    gone = sorted(set(declared_codes(before)) - set(new) - taken)
+    if not gone:
+        return problems
+    try:
+        head = semver.Version.parse(str(manifest.get("version", "")))
+        base = semver.Version.parse(str(before.get("version", "")))
+    except semver.SemverError:
+        return problems  # the semver gate reports it
+    if not at_least(head, breaking_bump(base)):
+        names = ", ".join(f"{plugin}/{name}" for name in gone)
+        problems.append(
+            f"codes: {names} removed with no replaces naming it: {manifest.get('version')} needs at least {breaking_bump(base)}"
+        )
+    return problems
+
+
 def changelog_problems(folder: Path, manifest: dict) -> list[str]:
     rel = core.changelog_path(manifest.get("changelog"))
     path = folder / rel
@@ -541,6 +638,7 @@ def gate(name: str, root: Path, base: Path) -> Result:
     problems += screenshot_problems(folder, "ui" in services(manifest))
     table = grants(base)
     problems += semver_problems(manifest, before, table)
+    problems += code_problems(manifest, before)
     problems += changelog_problems(folder, manifest)
     problems += codeowners_problems(root, name)
     problems += scope_problems(root, base, name, manifest, table)

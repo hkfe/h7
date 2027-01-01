@@ -82,7 +82,10 @@ fn invalid_values_fall_back_with_a_problem() {
     assert_eq!(e.values["every_s"], Some(toml::Value::Float(4.0)));
     assert_eq!(e.values["client_id"], None);
     let codes: Vec<&str> = e.problems.iter().map(|p| p.code.as_str()).collect();
-    assert_eq!(codes, ["h7/setting_invalid", "h7/setting_invalid"]);
+    assert_eq!(
+        codes,
+        ["h7/plugin_setting_invalid", "h7/plugin_setting_invalid"]
+    );
     assert_eq!(e.problems[0].key, ["plugins", "working", "every_s"]);
 }
 
@@ -91,7 +94,7 @@ fn unknown_keys_suggest_the_right_one() {
     let m = manifest("working", "0.1.0", SETTINGS);
     let e = effective_settings(&m, &config("[plugins.working]\nevery_ss = 2\n"));
     assert_eq!(e.problems.len(), 1);
-    assert_eq!(e.problems[0].code.as_str(), "h7/setting_unknown");
+    assert_eq!(e.problems[0].code.as_str(), "h7/plugin_setting_unknown");
     assert!(
         e.problems[0].message.contains("did you mean every_s?"),
         "{}",
@@ -104,7 +107,7 @@ fn legacy_and_renamed_keys_are_read() {
     let m = manifest("working", "0.1.0", SETTINGS);
     let e = effective_settings(&m, &config("[working]\nevery_s = 7\n"));
     assert_eq!(e.values["every_s"], Some(toml::Value::Float(7.0)));
-    assert_eq!(e.problems[0].code.as_str(), "h7/legacy_setting");
+    assert_eq!(e.problems[0].code.as_str(), "h7/plugin_setting_legacy");
     let e = effective_settings(&m, &config("[plugins.working]\nevery = 9\n"));
     assert_eq!(e.values["count"], Some(toml::Value::Integer(9)));
     assert!(e.problems.is_empty(), "{:?}", e.problems);
@@ -169,9 +172,9 @@ fn missing_and_mismatched_dependencies_block_their_dependents() {
     );
     let o = Origin::Home;
     let check = check_set(&[(&a, &o), (&b, &o), (&c, &o), (&d, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "a"), ["h7/dep_version"]);
-    assert_eq!(codes(&check, "c"), ["h7/dep_blocked"]);
-    assert_eq!(codes(&check, "d"), ["h7/dep_missing"]);
+    assert_eq!(codes(&check, "a"), ["h7/plugin_dep_version"]);
+    assert_eq!(codes(&check, "c"), ["h7/plugin_dep_blocked"]);
+    assert_eq!(codes(&check, "d"), ["h7/plugin_dep_missing"]);
     assert_eq!(check.order, ["b"]);
 }
 
@@ -189,9 +192,9 @@ fn cycles_are_blocked() {
         &h7(),
     );
     for n in ["a", "b", "c"] {
-        assert_eq!(codes(&check, n), ["h7/dep_cycle"], "{n}");
+        assert_eq!(codes(&check, n), ["h7/plugin_dep_cycle"], "{n}");
     }
-    assert_eq!(codes(&check, "d"), ["h7/dep_blocked"]);
+    assert_eq!(codes(&check, "d"), ["h7/plugin_dep_blocked"]);
     assert_eq!(check.order, ["e"]);
 }
 
@@ -224,7 +227,7 @@ fn conflicts_block_the_later_name() {
     let c = manifest("c", "1.0.0", "[conflicts]\nb = \"^2\"\n");
     let o = Origin::Home;
     let check = check_set(&[(&a, &o), (&b, &o), (&c, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "b"), ["h7/conflict"]);
+    assert_eq!(codes(&check, "b"), ["h7/plugin_conflict"]);
     assert!(
         check.blocked["b"][0]
             .message
@@ -234,7 +237,7 @@ fn conflicts_block_the_later_name() {
     // Declared on the later name, the later name still loses.
     let z = manifest("z", "1.0.0", "[conflicts]\na = \"*\"\n");
     let check = check_set(&[(&a, &o), (&z, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "z"), ["h7/conflict"]);
+    assert_eq!(codes(&check, "z"), ["h7/plugin_conflict"]);
 }
 
 #[test]
@@ -248,8 +251,8 @@ fn api_and_h7_versions() {
     d.h7.min = Some(semver::Version::new(0, 4, 0));
     let o = Origin::Home;
     let check = check_set(&[(&a, &o), (&b, &o), (&c, &o), (&d, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "b"), ["h7/api_mismatch"]);
-    assert_eq!(codes(&check, "d"), ["h7/h7_too_old"]);
+    assert_eq!(codes(&check, "b"), ["h7/plugin_api_mismatch"]);
+    assert_eq!(codes(&check, "d"), ["h7/plugin_needs_newer_h7"]);
     assert_eq!(check.order, ["a", "c"]);
 }
 
@@ -273,14 +276,14 @@ fn a_schema_4_plugin_for_another_api_blocks_only_what_requires_it() {
         &api(),
         &h7(),
     );
-    assert_eq!(codes(&check, "newer"), ["h7/api_mismatch"]);
+    assert_eq!(codes(&check, "newer"), ["h7/plugin_api_mismatch"]);
     assert_eq!(check.blocked["newer"][0].key, ["schema"]);
     assert!(
         !check.blocked.contains_key("optional"),
         "{:?}",
         check.blocked
     );
-    assert_eq!(codes(&check, "required"), ["h7/dep_blocked"]);
+    assert_eq!(codes(&check, "required"), ["h7/plugin_dep_blocked"]);
     assert_eq!(check.order, ["optional"]);
 }
 
@@ -406,19 +409,19 @@ fn a_blocked_plugin_neither_wins_nor_loses_a_conflict() {
     let b = manifest("b", "1.0.0", "");
     let o = Origin::Home;
     let check = check_set(&[(&a, &o), (&b, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "a"), ["h7/api_mismatch"]);
+    assert_eq!(codes(&check, "a"), ["h7/plugin_api_mismatch"]);
     assert_eq!(codes(&check, "b"), Vec::<String>::new());
     assert_eq!(check.order, ["b"]);
     // A chain a - b - c: b loses to a, so c no longer conflicts.
     let a = manifest("a", "1.0.0", "[conflicts]\nb = \"*\"\n");
     let c = manifest("c", "1.0.0", "[conflicts]\nb = \"*\"\n");
     let check = check_set(&[(&a, &o), (&b, &o), (&c, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "b"), ["h7/conflict"]);
+    assert_eq!(codes(&check, "b"), ["h7/plugin_conflict"]);
     assert_eq!(check.order, ["a", "c"]);
     // A conflict's loser takes its dependents with it.
     let d = manifest("d", "1.0.0", "[dependencies]\nb = \"*\"\n");
     let check = check_set(&[(&a, &o), (&b, &o), (&d, &o)], &api(), &h7());
-    assert_eq!(codes(&check, "d"), ["h7/dep_blocked"]);
+    assert_eq!(codes(&check, "d"), ["h7/plugin_dep_blocked"]);
 }
 
 #[test]
