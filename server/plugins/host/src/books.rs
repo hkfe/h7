@@ -1,12 +1,14 @@
 //! Fault books outlive incarnations (decision 6): the kernel makes a new
 //! actor on restart, the book stays. `PluginNotices` turns the kernel's
 //! stop notice for a plugin into the one coded notice the person sees.
+//! Hook faults are counted here too, per plugin and point, loud once per
+//! plugin version (plugin API v3 8.3).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use h7_errors::codes;
+use h7_errors::{Code, codes};
 use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::{Address, Kernel, Presence};
 use h7_plugins_runtime::error::PLUGIN_ERROR;
@@ -39,6 +41,27 @@ pub struct Books {
     /// interface: the setting `interfaces/<name>`, or the default when
     /// none is set (plugin API v3 13.2).
     interfaces: Arc<Mutex<BTreeMap<String, String>>>,
+    /// Each plugin's hook faults: the version they are of, and a row per
+    /// point.
+    hook_faults: Arc<Mutex<BTreeMap<String, PluginHookFaults>>>,
+}
+
+/// One plugin's hook faults: the version they are of, and a row per point.
+type PluginHookFaults = (String, BTreeMap<String, HookFaults>);
+
+/// The faults of one plugin version's hook at one point (plugin API v3
+/// 8.3). Each counts as the plugin's `fail` choice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookFaults {
+    /// The point's dotted name.
+    pub point: String,
+    /// The last fault's code: `h7/plugin_hook_fault`,
+    /// `h7/plugin_hook_timeout` or `h7/plugin_hook_bad_verdict`.
+    pub code: String,
+    pub count: u64,
+    /// Wall-clock milliseconds of the first and the last fault.
+    pub first_ms: u64,
+    pub last_ms: u64,
 }
 
 /// A plugin's declared names with no handler, and handlers with no
@@ -121,6 +144,68 @@ impl Books {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         rows.iter().filter(|r| involves(r, name)).cloned().collect()
+    }
+
+    /// Counts a fault of `plugin`'s hook at `point` (dotted) at `now_ms`.
+    /// True for the first of its plugin version and point: its full text,
+    /// `why`, goes to the plugin's log, and the caller raises the notice.
+    /// `why` must be redacted already.
+    pub fn hook_fault(
+        &self,
+        plugin: &str,
+        version: &str,
+        point: &str,
+        code: Code,
+        why: &str,
+        now_ms: u64,
+    ) -> bool {
+        let first = {
+            let mut map = self
+                .hook_faults
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let (of, rows) = map.entry(plugin.to_string()).or_default();
+            // Another version's faults are another version's.
+            if of != version {
+                *of = version.to_string();
+                rows.clear();
+            }
+            match rows.get_mut(point) {
+                Some(row) => {
+                    row.count += 1;
+                    row.code = code.as_str().to_string();
+                    row.last_ms = row.last_ms.max(now_ms);
+                    false
+                }
+                None => {
+                    let row = HookFaults {
+                        point: point.to_string(),
+                        code: code.as_str().to_string(),
+                        count: 1,
+                        first_ms: now_ms,
+                        last_ms: now_ms,
+                    };
+                    rows.insert(point.to_string(), row);
+                    true
+                }
+            }
+        };
+        if first {
+            let line = format!("{code} on {point}: {why}");
+            self.with(plugin, |b| b.write_error(Level::Error, &line));
+        }
+        first
+    }
+
+    /// `plugin`'s hook faults, a row per point.
+    pub fn hook_faults(&self, plugin: &str) -> Vec<HookFaults> {
+        let map = self
+            .hook_faults
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (map.get(plugin).into_iter())
+            .flat_map(|(_, rows)| rows.values().cloned())
+            .collect()
     }
 
     pub fn log(&self, name: &str) -> Vec<LogLine> {
@@ -344,6 +429,42 @@ mod tests {
             winner: winner.into(),
             losers: losers.iter().map(|l| (*l).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn a_hook_fault_is_loud_once_per_version_and_point() {
+        let books = Books::default();
+        let fault = codes::PLUGIN_HOOK_FAULT;
+        let long = "x".repeat(400);
+        assert!(books.hook_fault("guard", "1.0.0", "tool.check", fault, &long, 10));
+        let timeout = codes::PLUGIN_HOOK_TIMEOUT;
+        for at in 11..311 {
+            assert!(!books.hook_fault("guard", "1.0.0", "tool.check", timeout, "slow", at));
+        }
+        assert_eq!(
+            books.hook_faults("guard"),
+            [HookFaults {
+                point: "tool.check".into(),
+                code: timeout.as_str().into(),
+                count: 301,
+                first_ms: 10,
+                last_ms: 310,
+            }]
+        );
+        // One full line in the log.
+        let lines: Vec<String> = (books.log("guard").into_iter())
+            .map(|l| l.text)
+            .filter(|t| t.contains("tool.check"))
+            .collect();
+        assert_eq!(
+            lines,
+            [format!("h7/plugin_hook_fault on tool.check: {long}")]
+        );
+        // Another point, or a new version, is loud again.
+        assert!(books.hook_fault("guard", "1.0.0", "turn.on_stop", fault, "x", 400));
+        assert!(books.hook_fault("guard", "1.1.0", "tool.check", fault, "x", 500));
+        assert_eq!(books.hook_faults("guard").len(), 1);
+        assert!(books.hook_faults("other").is_empty());
     }
 
     #[test]

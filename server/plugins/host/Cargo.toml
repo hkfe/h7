@@ -48,7 +48,7 @@ h7-plugins-host = { path = ".", features = ["testing"] }
 h7-services-gen = { path = "../../services/gen" }
 semver.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 
 [lints]
 workspace = true
