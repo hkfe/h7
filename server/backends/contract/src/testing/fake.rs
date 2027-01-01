@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::rpc::{self, RpcId, RpcMessage, RpcParseError, RpcResponse};
 use crate::{
     AgentId, Backend, BackendEvent, BackendInfo, BackendKind, BackendManifest, Capabilities,
-    EventBody, LineBuffer, LineHandler, Lines, ParserOptions, Question, QuestionOption,
+    EventBody, HooksSpec, LineBuffer, LineHandler, Lines, ParserOptions, Question, QuestionOption,
     StreamParser, SubagentKind, SubagentStatus, TurnStatus, Usage, codes, opens_turn,
 };
 
@@ -36,6 +36,7 @@ fn fake_manifest() -> BackendManifest {
         install: None,
         settings: BTreeMap::new(),
         seed: None,
+        hooks: HooksSpec::default(),
     }
 }
 

@@ -12,6 +12,11 @@
 // it sends it; the server checks it again. A paged ask (one with a source)
 // lists no choices: the window pages them from the plugin with
 // plugin.ask_page, and its answer is checked against the pages it got.
+//
+// The replaceable picker (plugin API v3 9.3, model/picker.ts): when the
+// setting ui/picker names a plugin, a pick or multi a plugin sent is drawn
+// by that plugin's picker mount, fed through plugin.ui_event. It only
+// draws; the window answers, and the SDK checks each id as for any ask.
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 
@@ -49,6 +54,7 @@ import {
   UiEventReplySchema,
   UiEventRequestSchema,
 } from "../gen/pb/h7/svc/plugin_pb.js"
+import { PICKER_MOUNT, type PickerFault, ProvidedPicker, providerDraws } from "../model/picker.js"
 import { Signal } from "../signal.js"
 import type { H7Client } from "./client.js"
 import type { ClientWarning, Warnings } from "./warnings.js"
@@ -195,8 +201,15 @@ export interface IntentSurface {
   /**
    * Ask the person; the SDK answers the prompt with the result. A paged ask
    * (its `source` set) has no choices: `pages` gives them, a page at a time.
+   * With `picker`, the provider's picker mount draws the choices in place
+   * of the window's own rows (it drew once already): the window still
+   * moves and confirms, and tells it what is typed and highlighted
+   * (IntentHandler.query and highlight). For a paged ask, the window
+   * hands it the choices it listed (`picker.listed`), so both show the
+   * same rows. When `picker.fellBack` fires, the window draws its own rows
+   * from then on.
    */
-  ask(ask: Ask, pages?: AskPages): Promise<AskResult> | Declined
+  ask(ask: Ask, pages?: AskPages, picker?: ProvidedPicker): Promise<AskResult> | Declined
   /** Text for whoever ran a command or pressed a key, in this window. */
   reply(reply: Reply): Done
   /** A note was queued (see IntentHandler.toasts); the client draws the queue. */
@@ -315,13 +328,25 @@ export class ToastQueue {
 /** How many intent ids a window remembers, to act on each once. */
 export const SEEN_INTENTS = 1024
 
+/** Who draws pick and multi asks in this window (plugin API v3 9.3). */
+export interface PickerHost {
+  /** The plugin the setting ui/picker names (see pickerPlugin); undefined for the window's own picker. */
+  provider(): string | undefined
+  /** Calls `drew` each time `plugin`'s mount `mount` draws in the replica; returns its stop. */
+  watch(plugin: string, mount: string, drew: () => void): () => void
+  /** Whether `plugin`'s mount `mount` has a tree in the replica now. */
+  drawn(plugin: string, mount: string): boolean
+}
+
 export interface IntentHandlerOptions {
   /** How this window names itself in a decline line ("tui"). Default: the client address's id. */
   name?: string
   /** Where declines and unknown kinds are raised, as well as the client's own sink (H7Client.warnings). */
   warnings?: Warnings
-  /** The notes' clock (default realClock; tests pass fakeClock()). */
+  /** The notes' clock, and the picker provider's draw wait (default realClock; tests pass fakeClock()). */
   clock?: Clock
+  /** Lets a picker provider draw pick and multi asks; without it, the window draws every ask. */
+  picker?: PickerHost
 }
 
 /**
@@ -336,6 +361,9 @@ export class IntentHandler {
   private readonly asking = new Map<string, Ask>()
   /** The ids each paged ask's pages gave, by prompt, while it is shown. */
   private readonly paged = new Map<string, Set<string>>()
+  /** Asks a picker provider draws, by prompt. */
+  private readonly pickers = new Map<string, ProvidedPicker>()
+  private readonly clock: Clock
   private readonly stop: () => void
   private readonly name: string
 
@@ -344,7 +372,8 @@ export class IntentHandler {
     private readonly surface: IntentSurface,
     private readonly opts: IntentHandlerOptions = {},
   ) {
-    this.toasts = new ToastQueue(opts.clock)
+    this.clock = opts.clock ?? realClock
+    this.toasts = new ToastQueue(this.clock)
     this.name = opts.name ?? client.address.id ?? "this window"
     this.stop = client.intents.connect((i) => this.act(i))
   }
@@ -390,26 +419,39 @@ export class IntentHandler {
   }
 
   /**
-   * The highlight of the ask for `prompt` moved to choice `id`: its preview
-   * mount, if it has one, is sent it as a select at its root (PREVIEW_EVENT)
-   * through plugin.ui_event. True when the plugin handled it. A preview
-   * that answers no select, an ask gone or an id not among its choices
-   * sends nothing more and is false. The event shape is provisional (see
-   * PREVIEW_EVENT): most previews do not hear it yet.
+   * The highlight of the ask for `prompt` moved to choice `id`: a picker
+   * provider that draws it hears ask_highlight, and its preview mount, if
+   * it has one, is sent it as a select at its root (PREVIEW_EVENT) through
+   * plugin.ui_event. True when the preview handled it. A preview that
+   * answers no select, an ask gone or an id not among its choices sends
+   * nothing more and is false. The preview's event shape is provisional
+   * (see PREVIEW_EVENT): most previews do not hear it yet.
    */
   async highlight(prompt: string, id: string): Promise<boolean> {
     const ask = this.asking.get(prompt)
-    const preview = ask?.preview
     const known = ask?.source ? this.paged.get(prompt)?.has(id) === true : ask?.choices.some((c) => c.id === id) === true
-    if (!ask || !preview?.plugin || !preview.mount || !known) return false
-    const req = create(UiEventRequestSchema, { mount: preview.mount, path: PREVIEW_EVENT.path, kind: PREVIEW_EVENT.kind, value: id })
-    const at = this.client.node.child("plugin", preview.plugin).toString()
+    if (!ask || !known) return false
+    this.pickers.get(prompt)?.highlight(id)
+    const preview = ask.preview
+    if (!preview?.plugin || !preview.mount) return false
     try {
-      return fromBinary(UiEventReplySchema, await this.client.transport.call(at, "ui_event", toBinary(UiEventRequestSchema, req))).handled
+      return await this.uiEvent(preview.plugin, preview.mount, PREVIEW_EVENT.path, PREVIEW_EVENT.kind, id)
     } catch (e) {
       if (!(e instanceof H7Error && e.code === Codes.PLUGIN_UI_UNKNOWN)) Signal.onError(e)
       return false
     }
+  }
+
+  /** The person typed `text` in the filter of the ask for `prompt`: a picker provider that draws it hears ask_query. */
+  query(prompt: string, text: string): void {
+    this.pickers.get(prompt)?.query(text)
+  }
+
+  /** plugin.ui_event at `plugin`'s mount; true when it handled it. */
+  private async uiEvent(plugin: string, mount: string, path: string, kind: string, value: string): Promise<boolean> {
+    const req = create(UiEventRequestSchema, { mount, path, kind, value })
+    const at = this.client.node.child("plugin", plugin).toString()
+    return fromBinary(UiEventReplySchema, await this.client.transport.call(at, "ui_event", toBinary(UiEventRequestSchema, req))).handled
   }
 
   /**
@@ -474,13 +516,12 @@ export class IntentHandler {
         this.asking.set(ask.prompt, ask)
         if (ask.source) this.paged.set(ask.prompt, new Set())
         const pages: AskPages | undefined = ask.source ? { page: (query, page) => this.askPage(ask.prompt, query, page) } : undefined
-        const r = this.surface.ask(ask, pages)
-        if (isDeclined(r)) {
-          this.forget(ask)
-          return this.decline(i, r)
+        const provider = this.opts.picker?.provider()
+        if (provider !== undefined && providerDraws(ask, i.from)) {
+          void this.provided(i, ask, pages, provider)
+          return
         }
-        void this.answer(i.ask, r)
-        return
+        return this.present(i, ask, pages)
       }
       case IntentKind.REPLY:
         if (!i.reply) return missing("reply")
@@ -492,6 +533,54 @@ export class IntentHandler {
         this.surface.notify(i.note)
         return
     }
+  }
+
+  /** Shows an ask in the window, drawn by `picker` when given, and answers it. */
+  private present(i: Intent, ask: Ask, pages?: AskPages, picker?: ProvidedPicker): void {
+    const r = this.surface.ask(ask, pages, picker)
+    if (isDeclined(r)) {
+      this.forget(ask)
+      return this.decline(i, r)
+    }
+    void this.answer(ask, r)
+  }
+
+  /**
+   * A pick or multi the picker provider `plugin` draws: it gets ask_shown,
+   * and the window shows the ask once it drew. A fault, or no draw within
+   * PICKER_DRAW_MS, and the window draws its own picker, and the fault is
+   * reported against the provider.
+   */
+  private async provided(i: Intent, ask: Ask, pages: AskPages | undefined, plugin: string): Promise<void> {
+    const host = this.opts.picker!
+    const picker = new ProvidedPicker(
+      plugin,
+      ask,
+      {
+        send: (kind, event) => this.uiEvent(plugin, PICKER_MOUNT, "", kind, JSON.stringify(event)),
+        watch: (drew) => host.watch(plugin, PICKER_MOUNT, drew),
+        drawn: () => host.drawn(plugin, PICKER_MOUNT),
+      },
+      this.clock,
+    )
+    const drew = await picker.start()
+    // Answered or gone while the provider drew: nothing to show.
+    if (this.asking.get(ask.prompt) !== ask) return picker.stop()
+    if (drew !== true) {
+      this.pickerFault(plugin, ask, drew)
+      return this.present(i, ask, pages)
+    }
+    this.pickers.set(ask.prompt, picker)
+    picker.fellBack.connect((why) => {
+      if (this.pickers.get(ask.prompt) === picker) this.pickers.delete(ask.prompt)
+      this.pickerFault(plugin, ask, why)
+    })
+    this.present(i, ask, pages, picker)
+  }
+
+  /** The window drew its own picker in place of `plugin`'s: the server counts it as the plugin's fault. */
+  private pickerFault(plugin: string, ask: Ask, why: PickerFault): void {
+    this.warn({ kind: "picker_fault", plugin, address: ask.prompt, detail: why })
   }
 
   private async answer(ask: Ask, result: Promise<AskResult>): Promise<void> {
@@ -513,11 +602,13 @@ export class IntentHandler {
     }
   }
 
-  /** The ask ended here: its preview and its pages go. */
+  /** The ask ended here: its preview, its pages and its provider go. */
   private forget(ask: Ask): void {
     if (this.asking.get(ask.prompt) !== ask) return
     this.asking.delete(ask.prompt)
     this.paged.delete(ask.prompt)
+    this.pickers.get(ask.prompt)?.stop()
+    this.pickers.delete(ask.prompt)
   }
 
   /** Raises `w` in the handler's warnings and in the client's one sink. */

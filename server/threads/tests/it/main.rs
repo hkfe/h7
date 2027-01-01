@@ -16,6 +16,7 @@ mod calls;
 mod children;
 mod codes;
 mod context;
+mod coverage;
 mod derive;
 mod grants;
 mod hooks;

@@ -576,6 +576,16 @@ mode = "string?"
 route = "thread.Route"
 thread = "address"
 
+[messages."h7.svc.catalog.HookCoverage".live]
+point = 1
+reach = 2
+
+[messages."h7.svc.catalog.HookCoverage".retired]
+
+[messages."h7.svc.catalog.HookCoverage".types]
+point = "string"
+reach = "HookReach"
+
 [messages."h7.svc.catalog.ModelEntry".live]
 context_window = 8
 default = 5
@@ -710,6 +720,7 @@ plugin = "string"
 accounts = 7
 default = 6
 enabled = 2
+hook_coverage = 8
 label = 1
 order = 4
 reason = 3
@@ -721,6 +732,7 @@ takes_over = 5
 accounts = "list<Account>"
 default = "bool?"
 enabled = "bool"
+hook_coverage = "list<HookCoverage>"
 label = "string"
 order = "u32"
 reason = "string?"
@@ -739,6 +751,7 @@ accounts = 10
 commands = 7
 default = 9
 enabled = 3
+hook_coverage = 11
 id = 1
 label = 2
 models = 6
@@ -753,6 +766,7 @@ accounts = "list<Account>"
 commands = "list<Command>"
 default = "bool?"
 enabled = "bool"
+hook_coverage = "list<HookCoverage>"
 id = "string"
 label = "string"
 models = "list<ModelEntry>"
@@ -764,6 +778,7 @@ takes_over = "bool?"
 accounts = 7
 default = 6
 enabled = 2
+hook_coverage = 8
 label = 1
 order = 4
 reason = 3
@@ -775,6 +790,7 @@ takes_over = 5
 accounts = "list<Account>"
 default = "bool?"
 enabled = "bool"
+hook_coverage = "list<HookCoverage>"
 label = "string"
 order = "u32"
 reason = "string?"
@@ -6711,6 +6727,12 @@ key = 4
 setting = 2
 
 [enums."h7.svc.catalog.ConflictKind".retired]
+
+[enums."h7.svc.catalog.HookReach".live]
+all = 1
+asked = 2
+
+[enums."h7.svc.catalog.HookReach".retired]
 
 [enums."h7.svc.catalog.OptionKind".live]
 choice = 1
