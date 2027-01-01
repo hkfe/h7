@@ -97,7 +97,10 @@ fi
 
 # Overlay the reviewed design (site-next/, #1841); the installers, signed
 # index and other generated pages remain in place. A temporary bridge until
-# devtools/docs/build.py and library.py produce the new design.
+# devtools/docs/build.py produces the new design. The plugin library is
+# already in it (library.py) and is not overlaid; its pages use the design's
+# stylesheets and pages that the overlay puts in site/, so the link check
+# runs once, after it.
 "$py" devtools/scripts/site-next-overlay.py
 
 # The changelog page (site/changelog/, from CHANGELOG.md:

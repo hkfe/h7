@@ -133,6 +133,10 @@ jobs:
           test -s site/dist/install.sh && test -s site/dist/install.ps1
           test -s site/dist/next-site.js && test -s site/dist/next-release-note.css
           test ! -e site/dist/lab && test ! -e site/dist/_shots
+          # The plugin library is library.py's own pages, not the snapshot's,
+          # with the design's stylesheets beside them.
+          grep -q 'class="pl-grid"' site/dist/plugins/index.html && grep -q 'class="wrap pl-page"' site/dist/plugins/git.html
+          test -s site/dist/home.css && test -s site/dist/pages.css && test -s site/dist/plugins.css
           test ! -e site/dist/api && test ! -e site/dist/tests && test ! -e site/dist/vercel.json
       - name: The functions' tests (h7.adam.lol/api/tokens)
         run: node --test site/tests/*.test.mjs
