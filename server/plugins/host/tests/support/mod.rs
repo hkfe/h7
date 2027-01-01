@@ -639,6 +639,8 @@ pub struct Host {
     pub host: h7_plugins_host::host::PluginHost,
     pub store: Arc<MemStore>,
     pub notices: Arc<Notices>,
+    /// The plugins' fault books, the host's own.
+    pub books: Books,
     /// H7's home: a plugin's saved settings are
     /// `<home>/plugins/<name>/settings.toml`.
     pub home: PathBuf,
@@ -754,7 +756,7 @@ pub async fn start_host_dirs_ui(
         plugin_agents: 3,
         workers: 1,
         budgets: Budgets::default(),
-        books,
+        books: books.clone(),
         notices: plugin_notices,
         appended: Arc::new(|_| {}),
         source: Arc::new(Folder::new(reg.path())),
@@ -781,6 +783,7 @@ pub async fn start_host_dirs_ui(
         host,
         store,
         notices,
+        books,
         home: home.path().to_path_buf(),
         subs,
         _dirs: vec![home, reg],
