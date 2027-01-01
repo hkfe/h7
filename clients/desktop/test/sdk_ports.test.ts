@@ -518,7 +518,7 @@ describe("log decoders", () => {
   })
 
   test("enums by name, nested messages, renamed kinds and thinking ids", () => {
-    expect(ev("notice", th.NoticeEventSchema, { level: th.Level.WARN, text: "careful", code: "h7/x" })).toEqual([{ kind: "notice", level: "warn", text: "careful", code: "h7/x" }])
+    expect(ev("notice", th.NoticeEventSchema, { level: th.Level.WARN, text: "careful" })).toEqual([{ kind: "notice", level: "warn", text: "careful" }])
     // v8 notice.level is required: an unset level is info.
     expect(ev("notice", th.NoticeEventSchema, { text: "plain" })).toEqual([{ kind: "notice", level: "info", text: "plain" }])
     const q = ev("question", th.QuestionEventSchema, {

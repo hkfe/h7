@@ -4,9 +4,11 @@
 // the page shows pass; agents, status, title and chips come from tree nodes.
 
 import { type DescField, type DescMessage, fromBinary, type Message } from "@bufbuild/protobuf"
+import { problemOf } from "@h7/client"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Event, Todo } from "../../model"
+import { shownProblem } from "../problem"
 import type { Decoders, LogRecord } from "./types"
 
 type Model = Record<string, unknown>
@@ -130,6 +132,13 @@ function todosOf(call: Model): Todo[] | undefined {
   })
 }
 
+/** A notice with a code; none when it has no code, and its words are all there is. */
+function codedNotice({ text, next, cause, problem, ...n }: th.NoticeEvent): Event | undefined {
+  const code = n.code || problem?.code
+  if (!code) return undefined
+  return { kind: "notice", ...shownProblem(problemOf({ code, message: text, problem, ...(next === undefined ? {} : { next }), ...(cause === undefined ? {} : { cause }) })) }
+}
+
 export function logDecoders(): Decoders {
   return {
     decode: (entry) => {
@@ -139,6 +148,8 @@ export function logDecoders(): Decoders {
       const desc = schemas[`${pascal(k)}EventSchema`]
       if (desc?.kind !== "message") return []
       try {
+        const coded = k === "notice" ? codedNotice(fromBinary(th.NoticeEventSchema, entry.payload)) : undefined
+        if (coded) return [coded]
         const model = { ...messageToModel(fromBinary(desc, entry.payload), desc), kind: KIND_NAMES[k] ?? k }
         const adapt = ADAPT[k]
         const event = (adapt ? adapt(model, entry) : model) as Event

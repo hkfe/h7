@@ -60,7 +60,7 @@ Since 3.1.
 function Emit(self, service: string, event: string, value: any): number
 ```
 
-Send a service event to every subscriber: how many it reached. An event with one field is that field's value.
+Send a service event to every subscriber: how many it reached. An event with one field is that field's value. Given a thread (`thread/<id>`) and a log kind (`text` or `thread.text`) instead, append that entry to the thread for `Threads.Events` and return its seq.
 
 Since 2.0.
 

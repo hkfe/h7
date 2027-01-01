@@ -2,13 +2,14 @@
 //! then one layer per `H7_LIMITS_*` / `H7_ISOLATION_*` variable. Later
 //! layers win key by key.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use crate::{
-    ConfigError, Host, Isolation, Limits, Origins, Partial, PartialIsolation, PartialLimits,
+    ConfigError, Host, Isolation, Keys, Limits, Origins, Partial, PartialIsolation, PartialLimits,
     PartialPlugins, Source,
 };
 
@@ -178,6 +179,8 @@ pub struct Config {
     limits: Limits,
     isolation: Isolation,
     dev: Vec<PathBuf>,
+    keys: Keys,
+    aliases: BTreeMap<String, String>,
     origins: Origins,
 }
 
@@ -191,11 +194,15 @@ impl Config {
             merged.merge(partial, &layer.at, &mut origins);
         }
         let dev = merged.plugins.dev.take().unwrap_or_default();
+        let keys = std::mem::take(&mut merged.keys);
+        let aliases = std::mem::take(&mut merged.aliases);
         let (limits, isolation) = merged.resolve(&origins, host)?;
         Ok(Config {
             limits,
             isolation,
             dev,
+            keys,
+            aliases,
             origins,
         })
     }
@@ -232,6 +239,17 @@ impl Config {
     /// the plugin host's to report.
     pub fn dev_plugins(&self) -> &[PathBuf] {
         &self.dev
+    }
+
+    /// `[keys]`: the leader and the person's own bindings, by action id.
+    /// Which keys H7 keeps is the catalog's to check.
+    pub fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
+    /// `[aliases]`: each command alias, to the command it runs.
+    pub fn aliases(&self) -> &BTreeMap<String, String> {
+        &self.aliases
     }
 
     /// The layer that set `key` (`"limits.mailbox"`).

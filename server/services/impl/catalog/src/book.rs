@@ -10,6 +10,7 @@ use h7_services_api::registry;
 use h7_store::frame::StoredEntry;
 use prost::Message;
 
+use crate::service::KeyBindings;
 use crate::settings::setting_id;
 
 /// Everything the catalog log says, folded. Derived state (spec 6): kept in
@@ -272,6 +273,44 @@ pub(crate) fn merged_actions(builtin: &[c::Action], book: &Book) -> Vec<c::Actio
         .collect()
 }
 
+/// One chord of the person's `[keys]` left out because it starts with a
+/// key H7 keeps: (action id, chord, the reserved key).
+pub(crate) type Refused = (String, String, String);
+
+/// `actions` with the person's own keys applied (plugin API v3 spec 10.2):
+/// an id a folder's `.h7/config.toml` unbinds gets no keys and
+/// `keys_from = folder`; else an id in `config.toml` `[keys]` gets those
+/// chords and `keys_from = user`. A chord that starts with a key H7 keeps
+/// (the schema's `[reserved]`) is left out and returned.
+pub(crate) fn bound_actions(
+    actions: Vec<c::Action>,
+    keys: &KeyBindings,
+) -> (Vec<c::Action>, Vec<Refused>) {
+    let mut refused = Vec::new();
+    let actions = actions
+        .into_iter()
+        .map(|mut a| {
+            if keys.folder.contains(&a.id) {
+                a.keys.clear();
+                a.keys_from = Some("folder".to_owned());
+            } else if let Some(chords) = keys.user.get(&a.id) {
+                let surface = a.mode == c::ActionMode::Surface as i32;
+                let mut kept = Vec::new();
+                for chord in chords {
+                    match registry::reserved_start(chord, surface) {
+                        Some(key) => refused.push((a.id.clone(), chord.clone(), key)),
+                        None => kept.push(chord.clone()),
+                    }
+                }
+                a.keys = kept;
+                a.keys_from = Some("user".to_owned());
+            }
+            a
+        })
+        .collect();
+    (actions, refused)
+}
+
 /// `o` with `value`, when the value is one it takes; else with none.
 fn with_value(mut o: CatOption, value: Option<&String>) -> CatOption {
     // A secret's value is never in the catalog.
@@ -475,7 +514,8 @@ fn overlap(a: &c::Action, b: &c::Action) -> bool {
 /// - a setting id offered twice: the second is left out;
 /// - an action id offered twice: the second is left out;
 /// - a default key two actions want where both act: the first in the
-///   actions list keeps it, as the keymap does;
+///   actions list keeps it, as the keymap does. A key the person bound
+///   comes before every default;
 /// - a named interface two plugins provide: the setting
 ///   `interfaces/<name>` picks the one used, so it is listed under that
 ///   setting's id, with the plugins as winner and losers (plugin API v3
@@ -486,6 +526,7 @@ pub(crate) fn conflicts(
     settings: &[CatOption],
     book: &Book,
     providers: &Providers,
+    keys: &KeyBindings,
 ) -> Vec<c::Conflict> {
     let mut rows = Vec::new();
     // Commands: who keeps each name; none for a client or builtin name,
@@ -565,9 +606,12 @@ pub(crate) fn conflicts(
             );
         }
     }
-    // Keys: the first action in the list keeps a key where both act.
+    // Keys: the first action in the list keeps a key where both act, with
+    // the person's own keys applied and first, as the keymap does.
+    let (mut kept, _) = bound_actions(kept.into_iter().cloned().collect(), keys);
+    kept.sort_by_key(|a| a.keys_from.is_none());
     let mut bound: Vec<(String, &c::Action)> = Vec::new();
-    for a in kept {
+    for a in &kept {
         let mut own: BTreeSet<String> = BTreeSet::new();
         for raw in &a.keys {
             let key = norm_key(raw);

@@ -1253,8 +1253,9 @@ export class SdkServer implements LinkedServer {
    * the plan (the TUI's own actions, contract spec 5.7), then the plugins'
    * key actions (catalog/main.actions, source plugin:<name>). All go
    * through `keymap` after the TUI's other keys: a plugin key one of those
-   * has loses it (a key_conflict warning). Keys for the transcript or a
-   * plugin's own surface are not bound yet.
+   * has loses it (a key_conflict warning), even one the person bound in
+   * config.toml [keys] (keysFrom), which keymap would put first. Keys for
+   * the transcript or a plugin's own surface are not bound yet.
    */
   private pluginKeysChanged(): void {
     const builtin = (id: string, keys: readonly string[]) => create(ActionSchema, { id, keys: [...keys], mode: ActionMode.GLOBAL, source: "builtin" })
@@ -1265,22 +1266,41 @@ export class SdkServer implements LinkedServer {
       a.doc = ACTIONS[id as keyof typeof LIST_KEYS].doc
       return a
     })
-    const plugins = this.catalog.actions().filter((a) => a.source.startsWith("plugin:") && (a.mode === ActionMode.GLOBAL || a.mode === ActionMode.COMPOSER))
+    // keymap puts a person's own binding first, so a plugin key from
+    // [keys] on one of the TUI's keys is taken out here: the TUI keeps it.
+    const tuiKeys = new Map<string, string>()
+    for (const a of [...own, ...lists]) for (const k of a.keys) if (!tuiKeys.has(k)) tuiKeys.set(k, a.id)
+    const taken: { key: string; kept: string; dropped: string }[] = []
+    const plugins = this.catalog
+      .actions()
+      .filter((a) => a.source.startsWith("plugin:") && (a.mode === ActionMode.GLOBAL || a.mode === ActionMode.COMPOSER))
+      .map((a) => {
+        if (a.keysFrom === undefined) return a
+        const keys = a.keys.filter((raw) => {
+          const key = raw.trim().split(/\s+/).join(" ")
+          const kept = tuiKeys.get(key)
+          if (kept !== undefined) taken.push({ key, kept, dropped: a.id })
+          return kept === undefined
+        })
+        return keys.length === a.keys.length ? a : create(ActionSchema, { ...a, keys })
+      })
     const map = keymap([...own, ...lists, ...plugins])
     // Each key a plugin lost is a warning, shown once (intentWarned). The
     // TUI's own keys all go in as global here, so two of them on one key
     // (esc: deny a card, stop a turn) act in different places and are no conflict.
     const fromPlugin = new Set(plugins.map((a) => a.id))
-    this.keyConflicts = map.conflicts.filter((c) => fromPlugin.has(c.dropped)).map((c) => ({ key: c.key, kept: c.kept, dropped: c.dropped }))
+    this.keyConflicts = [...taken, ...map.conflicts.filter((c) => fromPlugin.has(c.dropped)).map((c) => ({ key: c.key, kept: c.kept, dropped: c.dropped }))]
     for (const c of this.keyConflicts) this.intentWarnings.warn({ kind: "key_conflict", detail: c.key })
     const ownIds = new Set(own.map((a) => a.id))
     const keys = new Map<string, CatalogAction>()
     const bindings: KeyBinding[] = []
     for (const { action, keys: bound } of map.actions) {
       if (ownIds.has(action.id)) continue
+      // which-key and help mark a key that came from the person's config.
+      const description = `${action.doc || action.label}${action.keysFrom === undefined ? "" : " (yours)"}`
       for (const key of bound) {
         keys.set(key, action)
-        bindings.push({ key, action: action.id, description: action.doc || action.label })
+        bindings.push({ key, action: action.id, description })
       }
     }
     this.boundKeys = keys
