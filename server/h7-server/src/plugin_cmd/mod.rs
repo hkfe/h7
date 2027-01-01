@@ -24,8 +24,9 @@
 //! (`schema = 3`) to plugin API 3. `types` writes the plugin's own Luau
 //! types for editors (`types/plugin.d.luau`). `fork` copies an installed
 //! plugin into a folder you change (`fork.rs`). Installing, updating,
-//! pinning and removing are the `plugins` service's (`/plugin` in a
-//! client, or `h7 plugin pin <name>`), not commands here.
+//! pinning, rolling back and removing are the `plugins` service's
+//! (`/plugin` in a client, or `h7 plugin pin <name>` and
+//! `h7 plugin rollback <name>`), not commands here.
 
 mod check;
 pub mod dry_run;

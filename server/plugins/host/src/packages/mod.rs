@@ -2,6 +2,7 @@
 //! builds, the lockfile. Install and consent: `install`. The signed
 //! revocation feed: `revoked`.
 
+pub mod builds;
 pub mod fetch;
 pub mod index;
 pub mod install;

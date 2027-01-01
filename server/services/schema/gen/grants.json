@@ -783,7 +783,7 @@
           "consent": "none",
           "eager": false,
           "tiers": [],
-          "methods": ["plugins.install", "plugins.pin", "plugins.read_only", "plugins.reload", "plugins.remove", "plugins.unpin", "plugins.update"]
+          "methods": ["plugins.install", "plugins.pin", "plugins.read_only", "plugins.reload", "plugins.remove", "plugins.rollback", "plugins.unpin", "plugins.update"]
         },
         "read": {
           "doc": "See the plugins and their logs.",
@@ -1789,6 +1789,12 @@
       "tool": "prompt:reply",
       "workspace": "none",
       "isolation": "I0",
+      "status": "served"
+    },
+    "plugins.rollback": {
+      "tool": "plugins:manage",
+      "workspace": "none",
+      "isolation": "I1",
       "status": "served"
     },
     "plugins.run_hook": {

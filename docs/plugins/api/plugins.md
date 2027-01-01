@@ -2,7 +2,7 @@
 
 # Plugins
 
-The plugin host (spec 12): list, log, reload, install, update, pin and remove plugins, read their health, and add dev folders.
+The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health, and add dev folders.
 
 Version 1.13.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.13"`, then get it with `local Plugins = h7:GetService("Plugins")`.
 
@@ -16,7 +16,7 @@ A plugin that declares this service gets its basic scopes, and any other it list
 |---|---|---|---|---|---|
 | `plugins:dev` | Load plugins from folders for the life of the server (h7 plugin dev). Only the command line of your own computer holds it. | never | none | - | `plugins.dev_add`, `plugins.dev_remove` |
 | `plugins:hooks` | Run plugins' hook chains. Only the thread actor holds it. | never | none | - | `plugins.run_hook` |
-| `plugins:manage` | Reload, install, update and remove plugins. Only your own windows hold it. | never | none | - | `plugins.install`, `plugins.pin`, `plugins.read_only`, `plugins.reload`, `plugins.remove`, `plugins.unpin`, `plugins.update` |
+| `plugins:manage` | Reload, install, update and remove plugins. Only your own windows hold it. | never | none | - | `plugins.install`, `plugins.pin`, `plugins.read_only`, `plugins.reload`, `plugins.remove`, `plugins.rollback`, `plugins.unpin`, `plugins.update` |
 | `plugins:read` | See the plugins and their logs. | basic | none | - | `plugins.health`, `plugins.list`, `plugins.log` |
 
 ## Calls
@@ -36,6 +36,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 | `Reload(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown` |
 | `Remove(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown` |
 | `Reply(prompt: string, answer: string?, by: string?, timed_out: boolean)` | `Future<nil>` | `prompt:reply`, isolation up to I0 | - |
+| `Rollback(name: string)` | `Future<string>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown`, `h7/plugin_install` |
 | `RunHook(point: string, input: buffer, deadline_ms: number)` | `Future<PluginsRunHookReply>` | `plugins:hooks`, isolation up to I0 | - |
 | `Unpin(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown`, `h7/plugin_install` |
 | `Update(name: string?)` | `Future<{ string }>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown`, `h7/plugin_install`, `h7/plugin_declined`, `h7/plugin_incompatible` |
@@ -83,6 +84,10 @@ Stops and removes an installed plugin.
 ### Reply
 
 The prompt desk's answer to an install prompt (prompt.reply): the first answer settles it.
+
+### Rollback
+
+Moves an installed plugin back to its previous kept build (plugin API v3 17.1). The host keeps the last three builds of each plugin; only a rollback or an install by version moves a plugin to an older version. A pinned plugin is held at the version it moves to.
 
 ### RunHook
 
@@ -144,5 +149,6 @@ Besides the built-in ones on the error codes page, `docs/errors.md` in the repo.
 | `h7/plugin_hook_timeout` | {plugin} took longer than {ms} ms on {point} | A plugin's hook did not answer before the chain's deadline. It counts as the plugin's fail choice for the point (plugin API v3 8.3). | update the plugin, or tell its author: /plugin log shows what it did | `plugin: string`, `ms: u64`, `point: string` |
 | `h7/plugin_incompatible` | {name} does not start on this H7: {why} | The registry marks the plugin as not starting on this H7 (contract spec 9.3), or none of its builds starts on it. Search and listings leave it out; installing or updating it by name fails with the registry's reason. | nothing was changed; /plugin remove {name} removes an installed copy | `name: string`, `why: string` |
 | `h7/plugin_install` | cannot install {name}: {why} | A plugin could not be installed or updated. | check the name and your connection, then try again | `name: string`, `why: string` |
+| `h7/plugin_rolled_back` | {name} {from} was rolled back to {to}: {why} | A plugin's new version failed to load, or its health() timed out or reported an error of class plugin or h7, within 10 minutes of the update (plugin API v3 17.1). The host moved it back to the build it had before, once. A second failure of the same version also pins the old version until the person unpins it. | the old version runs; /plugin log {name} shows what failed | `name: string`, `from: string`, `to: string`, `why: string` |
 | `h7/plugin_unknown` | no plugin is named {name} | No plugin has that name. | /plugin list shows the plugins | `name: string` |
 

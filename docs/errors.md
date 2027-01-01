@@ -3422,6 +3422,21 @@ The registry's signed revocation feed lists the installed version (plugin API v3
 - Next: update it when /plugin offers a safe version, or remove it with /plugin remove
 - Since: 0.6.0
 
+<a id="h7-plugin_rolled_back"></a>
+
+### `h7/plugin_rolled_back`
+
+plugin · warn · plugin author · do not retry
+
+**A plugin update was rolled back**
+
+A plugin's new version failed to load, or its health() timed out or reported an error of class plugin or h7, within 10 minutes of the update (plugin API v3 17.1). The host moved it back to the build it had before, once. A second failure of the same version also pins the old version until the person unpins it.
+
+- Message: `{name} {from} was rolled back to {to}: {why}`
+- Next: the old version runs; /plugin log {name} shows what failed
+- Fix: make the new version load, and its health() answer within 1 s without an error of class plugin
+- Since: 0.6.0
+
 <a id="h7-plugin_runs_parked"></a>
 
 ### `h7/plugin_runs_parked`

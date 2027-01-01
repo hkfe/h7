@@ -5101,6 +5101,26 @@
       "deprecated": null,
       "replaces": []
     },
+    "h7/plugin_rolled_back": {
+      "area": "plugin",
+      "title": "A plugin update was rolled back",
+      "message": "{name} {from} was rolled back to {to}: {why}",
+      "next": "the old version runs; /plugin log {name} shows what failed",
+      "fix": "make the new version load, and its health() answer within 1 s without an error of class plugin",
+      "doc": "A plugin's new version failed to load, or its health() timed out or reported an error of class plugin or h7, within 10 minutes of the update (plugin API v3 17.1). The host moved it back to the build it had before, once. A second failure of the same version also pins the old version until the person unpins it.",
+      "class": "plugin",
+      "severity": "warn",
+      "fixer": "author",
+      "retry": "no",
+      "show": "message",
+      "caller_fault": false,
+      "link": null,
+      "once": [],
+      "fields": ["name", "from", "to", "why"],
+      "since": "0.6.0",
+      "deprecated": null,
+      "replaces": []
+    },
     "h7/plugin_runs_parked": {
       "area": "plugin",
       "title": "runs = \"with-thread\" is not built yet: the plugin runs at home",

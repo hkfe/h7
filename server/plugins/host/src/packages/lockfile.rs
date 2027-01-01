@@ -55,6 +55,12 @@ const OF_THE_FILES: &[&str] = &["commit", "registry", "dependencies", "api"];
 /// is held at, `pinned = "1.2.0"`. `update` passes over it.
 pub const PINNED: &str = "pinned";
 
+/// The entry key of the versions the host rolled back once after an
+/// update (plugin API v3 17.1), `rolled_back = ["2.0.0"]`: a second failure
+/// of one of them pins the old version. Like the pin, it is not the files':
+/// it stays when they are replaced.
+pub const ROLLED_BACK: &str = "rolled_back";
+
 impl Lock {
     /// An older lock, as version 3.
     fn upgrade(&mut self) {
@@ -146,6 +152,25 @@ impl Entry {
             Some(v) => self.other.insert(PINNED.into(), v.into()),
             None => self.other.remove(PINNED),
         };
+    }
+
+    /// The hash of the build its files came from, when the registry gave one.
+    pub fn sha256(&self) -> Option<&str> {
+        (self.other.get("sha256"))
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+    }
+
+    /// The versions rolled back once after an update.
+    pub fn rolled_back(&self) -> BTreeSet<String> {
+        self.other.get(ROLLED_BACK).map(strings).unwrap_or_default()
+    }
+
+    /// Records that `version` was rolled back once.
+    pub fn note_rolled_back(&mut self, version: &str) {
+        let mut versions = self.rolled_back();
+        versions.insert(version.to_string());
+        self.other.insert(ROLLED_BACK.into(), array(&versions));
     }
 
     /// What the person agreed to: each scope's tool with its calls.
@@ -500,6 +525,23 @@ mod tests {
         git.set_pin(None);
         assert_eq!(git.pinned(), None);
         assert!(!git.other.contains_key("pinned"));
+    }
+
+    #[test]
+    fn a_rolled_back_version_survives_a_file_replace() {
+        let mut lock = Lock {
+            version: LOCK_VERSION,
+            ..Lock::default()
+        };
+        let mut old = entry("1.0.0");
+        old.other.insert("sha256".into(), "ab".into());
+        old.note_rolled_back("1.1.0");
+        old.note_rolled_back("1.1.0");
+        lock.plugins.insert("git".into(), old);
+        assert_eq!(lock.plugins["git"].sha256(), Some("ab"));
+        lock.record("git".into(), entry("1.0.1"));
+        let git = &lock.plugins["git"];
+        assert_eq!(git.rolled_back(), BTreeSet::from(["1.1.0".to_string()]));
     }
 
     #[test]

@@ -734,10 +734,6 @@ pub async fn start_host_dirs_ui(
     policy: RestartPolicy,
     ui: Arc<dyn h7_plugins_host::ui::UiSink>,
 ) -> Host {
-    use h7_plugins_host::host::{PluginHost, PluginHostConfig};
-    use h7_plugins_host::packages::Folder;
-    use h7_services_host::subscribe::Subscriptions;
-
     let reg = tempfile::tempdir().unwrap();
     let later = std::fs::read_to_string(fixture("later").join("plugin.toml")).unwrap();
     // One key for every test host, so a feed one host kept verifies on the
@@ -748,6 +744,33 @@ pub async fn start_host_dirs_ui(
         &[],
         &[("plugin.toml", later), ("src/init.luau", String::new())],
     );
+    start_host_full(home, dev, policy, ui, reg, registry).await
+}
+
+/// A host over `home` and `registry`, whose folder is `reg`, with no dev
+/// folders: a test installs and updates plugins through it.
+pub async fn start_host_reg(
+    home: tempfile::TempDir,
+    reg: tempfile::TempDir,
+    registry: crate::registry::Registry,
+    policy: RestartPolicy,
+) -> Host {
+    let ui = Arc::new(h7_plugins_host::ui::NoUi);
+    start_host_full(home, Vec::new(), policy, ui, reg, registry).await
+}
+
+async fn start_host_full(
+    home: tempfile::TempDir,
+    dev: Vec<PathBuf>,
+    policy: RestartPolicy,
+    ui: Arc<dyn h7_plugins_host::ui::UiSink>,
+    reg: tempfile::TempDir,
+    registry: crate::registry::Registry,
+) -> Host {
+    use h7_plugins_host::host::{PluginHost, PluginHostConfig};
+    use h7_plugins_host::packages::Folder;
+    use h7_services_host::subscribe::Subscriptions;
+
     let keys = registry.write();
     let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
     let store = Arc::new(MemStore::default());

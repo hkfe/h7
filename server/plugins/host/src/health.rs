@@ -13,9 +13,14 @@
 //! through `plugin.health`. Each answer is kept here before the run
 //! returns; when it changed it also goes to the incarnation, which writes
 //! it to the plugin's node.
+//!
+//! A run that timed out or gave an `error` item of class `plugin` or `h7`
+//! ([`rolls_back`]), and a load that failed, go to the host's
+//! [`Failures`]: within 10 minutes of an update they roll the plugin back
+//! (plugin API v3 17.1).
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_errors::{Class, codes};
@@ -63,10 +68,20 @@ struct Inner {
     last: BTreeMap<String, Checked>,
 }
 
+/// Who hears that a plugin failed in a way that rolls a fresh update
+/// back (plugin API v3 17.1): the plugin host.
+pub trait Failures: Send + Sync {
+    /// `plugin` failed; `why` says how, with codes only: it goes in a
+    /// notice.
+    fn failed(&self, plugin: &str, why: String);
+}
+
 /// The host's health registry. One per plugin host, shared by its actors.
 #[derive(Default)]
 pub struct HealthRegistry {
     inner: Mutex<Inner>,
+    /// None until the host sets it (and in tests that need none).
+    failures: Mutex<Option<Arc<dyn Failures>>>,
 }
 
 fn now_ms() -> u64 {
@@ -78,6 +93,26 @@ fn now_ms() -> u64 {
 impl HealthRegistry {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Failures that may roll a plugin back go to `to` from now on.
+    pub fn set_failures(&self, to: Arc<dyn Failures>) {
+        *self.failures.lock().unwrap_or_else(PoisonError::into_inner) = Some(to);
+    }
+
+    /// Tells the host that `plugin` failed.
+    fn fail(&self, plugin: &str, why: String) {
+        let to = (self.failures.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(to) = to {
+            to.failed(plugin, why);
+        }
+    }
+
+    /// `plugin` failed to load: `why` says how, with codes only.
+    pub fn load_failed(&self, plugin: &str, why: String) {
+        self.fail(plugin, why);
     }
 
     /// Incarnation `inc` of the plugin `m` names started, and has a
@@ -161,6 +196,10 @@ impl HealthRegistry {
                 vec![timeout_item(plugin)]
             }
         };
+        // Only the code: the text is the plugin's, and the node has it.
+        if let Some(code) = rolls_back(&items).and_then(|i| i.code.clone()) {
+            self.fail(plugin, format!("its health() reported {code}"));
+        }
         let checked = Checked {
             items,
             at_ms: now_ms(),
@@ -248,6 +287,17 @@ pub fn timeout_item(plugin: &str) -> HealthItem {
         code: Some(code.to_string()),
         class: Some(Class::Plugin.as_str().to_string()),
     }
+}
+
+/// The first item that rolls a fresh update back (plugin API v3 16.3,
+/// 17.1): an `error` whose class is `plugin` (the author's) or `h7`. The
+/// timeout item is one. An `error` of another class, or with no code, is
+/// the world's, and never rolls back.
+pub fn rolls_back(items: &[HealthItem]) -> Option<&HealthItem> {
+    let author = [Class::Plugin.as_str(), Class::H7.as_str()];
+    items
+        .iter()
+        .find(|i| i.level == "error" && i.class.as_deref().is_some_and(|c| author.contains(&c)))
 }
 
 /// True when any item is `warn` or `error`: the plugin shows red.

@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use h7_errors::{Code, Coded, INTERNAL, codes};
 use h7_identity::Keypair;
@@ -55,9 +55,11 @@ use crate::books::{Books, PluginNotices};
 use crate::catalog;
 use crate::consent::Scope;
 use crate::folders::{self, PACK_WAIT};
+use crate::health::Failures;
 use crate::listing::{Listing, listing};
 use crate::manifest::{self, Manifest, Setting};
-use crate::packages::install::{InstallError, Installer, consents_of};
+use crate::packages::builds::Fresh;
+use crate::packages::install::{InstallError, Installer, Rolled, consents_of};
 use crate::packages::keys::Keys;
 use crate::packages::revoked::{Action, Entry, Offered, Refused, Revocations};
 use crate::packages::{Source, fetch, lockfile};
@@ -78,6 +80,8 @@ const MIGRATE_NEXT: &str =
     "move it to schema 3 with H7 0.5's h7 plugin migrate, then run h7-server plugin migrate";
 /// `Notice::next` of a plugin API 2 plugin (`h7/plugin_api_old`).
 const API_OLD_NEXT: &str = "run h7-server plugin migrate on its folder, then /plugin reload";
+/// `Notice::next` of a plugin rolled back after its update failed.
+const ROLLED_BACK_NEXT: &str = "the old version runs; /plugin log shows what failed";
 /// `Notice::next` of a plugin whose handlers and declarations differ.
 pub const UNHANDLED_NEXT: &str = "tell the plugin's author; /plugin log names each command and key";
 
@@ -272,6 +276,9 @@ pub(crate) struct HostState {
     pub listings: watch::Sender<Listings>,
     /// The folders `plugins.dev_add` loaded, by the path it was given.
     pub added: Mutex<BTreeMap<PathBuf, Added>>,
+    /// The plugins an update just moved, watched for a failure that rolls
+    /// one back (plugin API v3 17.1).
+    pub fresh: Fresh,
     /// The revocation feed in force (plugin API v3 spec 17.4).
     pub revoked: Mutex<Revocations>,
     /// Where the feed comes from: the index's source.
@@ -729,12 +736,17 @@ impl PluginHost {
             ready: AtomicBool::new(false),
             listings: watch::Sender::new(Arc::default()),
             added: Mutex::default(),
+            fresh: Fresh::default(),
             revoked: Mutex::new(revoked),
             feed_source,
             feed_keys,
             revoke_seen: Mutex::default(),
         });
         first_use.attach(&state);
+        // A failed load or red health of a fresh update rolls it back.
+        shared
+            .health
+            .set_failures(Arc::new(Rollbacks(Arc::downgrade(&state))));
         // What the kept feed disables does not start.
         for spec in state.disabled_specs() {
             let name = spec.name.clone();
@@ -1621,6 +1633,104 @@ impl PluginHost {
         }
     }
 
+    /// After an update moved `updated` (name and version): watches each
+    /// one that has an older build kept, for [`WINDOW`]: a failed load, a
+    /// health() timeout or an `error` item of class `plugin` or `h7` rolls
+    /// it back once (plugin API v3 17.1). Then adopts them; one whose new
+    /// folder cannot be read failed to load.
+    ///
+    /// [`WINDOW`]: crate::packages::builds::WINDOW
+    pub(crate) async fn adopt_updated(&self, updated: &[(String, String)]) {
+        let s = &self.0;
+        let state = Arc::clone(s);
+        let names: Vec<String> = updated.iter().map(|(n, _)| n.clone()).collect();
+        let asked = names.clone();
+        let watched: Vec<String> = tokio::task::spawn_blocking(move || {
+            (asked.into_iter())
+                .filter(|n| state.installer.can_roll_back(n))
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
+        let now = Instant::now();
+        for (name, version) in updated.iter().filter(|(n, _)| watched.contains(n)) {
+            s.fresh.watch(name, version, now);
+        }
+        self.adopt(&names).await;
+        for name in &watched {
+            let code = read(&s.broken).get(name).map(|b| b.code);
+            if let Some(code) = code {
+                let why = format!("it failed to load ({code})");
+                Rollbacks(Arc::downgrade(s)).failed(name, why);
+            }
+        }
+    }
+
+    /// Moves `name` back to its previous kept build and starts it
+    /// (`plugins.rollback`, plugin API v3 17.1). It is no longer watched
+    /// as a fresh update.
+    pub(crate) async fn rollback(&self, name: &str) -> Result<Rolled, InstallError> {
+        let s = &self.0;
+        s.fresh.forget(name);
+        let (state, who) = (Arc::clone(s), name.to_string());
+        let rolled = tokio::task::spawn_blocking(move || state.installer.rollback(&who))
+            .await
+            .unwrap_or_else(|e| {
+                Err(InstallError::Failed {
+                    name: name.to_string(),
+                    why: e.to_string(),
+                })
+            })?;
+        self.adopt(&[name.to_string()]).await;
+        let line = format!("rolled back from {} to {}", rolled.from, rolled.to);
+        self.note(name, Level::Info, &line);
+        Ok(rolled)
+    }
+
+    /// Rolls `name` back after its update to `version` failed, says so in
+    /// its log and raises `h7/plugin_rolled_back` (plugin API v3 17.1).
+    async fn roll_back_failed(&self, name: String, version: String, why: String) {
+        let s = &self.0;
+        let (state, who, at) = (Arc::clone(s), name.clone(), version.clone());
+        let rolled =
+            tokio::task::spawn_blocking(move || state.installer.roll_back_failed(&who, &at)).await;
+        let rolled = match rolled {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                let line = format!("{version} failed ({why}), and could not be rolled back: {e}");
+                self.note(&name, Level::Error, &line);
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(plugin = %name, error = %e, "rolling a plugin back failed");
+                return;
+            }
+        };
+        self.adopt(std::slice::from_ref(&name)).await;
+        let mut line = format!(
+            "{name} {} was rolled back to {}: {why}",
+            rolled.from, rolled.to
+        );
+        if rolled.pinned {
+            line.push_str(&format!(
+                "; it failed before, so {name} is pinned at {} until /plugin unpin {name}",
+                rolled.to
+            ));
+        }
+        self.note(&name, Level::Error, &line);
+        // After the start, which clears what the notices said of it.
+        let addr = s
+            .node
+            .child("plugin", &name)
+            .unwrap_or_else(|_| s.node.clone());
+        s.notices.notice(Notice::new(
+            codes::PLUGIN_ROLLED_BACK.as_str(),
+            addr,
+            line,
+            ROLLED_BACK_NEXT,
+        ));
+    }
+
     /// Loads the plugin in `dir` for the life of the server
     /// (`plugins.dev_add`, plugin API v3 16.1), in front of an installed
     /// plugin of the same name, which stops. It starts now if it is eager,
@@ -1787,6 +1897,8 @@ impl PluginHost {
     pub(crate) async fn forget(&self, name: &str) -> Result<(), InstallError> {
         let s = &self.0;
         let _manage = s.manage.lock().await;
+        // Removed, it has nothing to roll back to.
+        s.fresh.forget(name);
         let registry = |o: Origin| o == Origin::Registry;
         let spec = {
             let mut specs = write(&s.shared.specs);
@@ -2004,6 +2116,22 @@ async fn let_go(kernel: &Kernel, addr: &Address, halted: bool) {
     while waited < LET_GO && kernel.presence(addr) == Presence::Live {
         tokio::time::sleep(LET_GO_POLL).await;
         waited += LET_GO_POLL;
+    }
+}
+
+/// The host's ear for failures that roll a fresh update back (plugin API
+/// v3 17.1): a failure of a plugin an update moved less than
+/// [`crate::packages::builds::WINDOW`] ago rolls it back, once.
+struct Rollbacks(Weak<HostState>);
+
+impl Failures for Rollbacks {
+    fn failed(&self, plugin: &str, why: String) {
+        let Some(s) = self.0.upgrade() else { return };
+        let Some(version) = s.fresh.take(plugin, Instant::now()) else {
+            return;
+        };
+        let (host, name) = (PluginHost(s), plugin.to_string());
+        tokio::spawn(async move { host.roll_back_failed(name, version, why).await });
     }
 }
 
