@@ -395,7 +395,8 @@ fn fork_copies_the_installed_build_and_records_its_upstream() {
     use h7_server::plugin_cmd::{FORK_FILE, Upstream, fork, upstream};
     let home = installed("hello", Some("1.4.0"));
     let work = tempfile::tempdir().unwrap();
-    let target = work.path().join("my-hello");
+    // The check wants the folder named as the plugin.
+    let target = work.path().join("hello");
     let done = fork(home.path(), "hello", &target).unwrap();
     let want = Upstream {
         name: "hello".into(),
