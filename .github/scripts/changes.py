@@ -341,6 +341,8 @@ NO_JOB = [
     # With the site's Vercel settings (site/vercel.json) and its Vercel
     # Functions (site/api/, /api/tokens), deployed with the site.
     "site/*",
+    # The draft of the new site (#1841): nothing builds or serves it yet.
+    "site-next/*",
     "packaging/*",
     # Read by Anthropic's OSS Scanner, which builds it; no CI job runs it.
     ".github/oss-scanner/*",
