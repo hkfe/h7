@@ -404,6 +404,22 @@ fn actions(ir: &Ir) -> String {
         );
     }
     o.push_str("} as const satisfies Record<string, { service: string; label: string; doc: string; action: ActionId }>;\n\nexport type ClientCommand = keyof typeof CLIENT_COMMANDS;\n");
+    let (core, input) = ir.reserved().map_or((Vec::new(), Vec::new()), |(_, r)| {
+        (r.core.clone(), r.input.clone())
+    });
+    let list = |keys: &[String]| {
+        keys.iter()
+            .map(String::as_str)
+            .map(js)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let _ = write!(
+        o,
+        "\n/**\n * The keys H7 keeps for itself (`[reserved]`): `core` in every mode, `input`\n * (with any plain character) outside a plugin's own surface. No action takes one.\n */\nexport const RESERVED_KEYS = {{\n  core: [{}],\n  input: [{}],\n}} as const satisfies {{ core: readonly string[]; input: readonly string[] }};\n",
+        list(&core),
+        list(&input)
+    );
     o
 }
 

@@ -283,6 +283,9 @@ pub const CONFIG_BAD_SETTINGS: Code = Code::new("h7/config_bad_settings");
 /// `h7/config_invalid`
 pub const CONFIG_INVALID: Code = Code::new("h7/config_invalid");
 
+/// `h7/config_key_reserved`
+pub const CONFIG_KEY_RESERVED: Code = Code::new("h7/config_key_reserved");
+
 /// `h7/config_stale`
 pub const CONFIG_STALE: Code = Code::new("h7/config_stale");
 
@@ -677,6 +680,15 @@ pub const PLUGIN_FOLDER: Code = Code::new("h7/plugin_folder");
 /// `h7/plugin_header_mismatch`
 pub const PLUGIN_HEADER_MISMATCH: Code = Code::new("h7/plugin_header_mismatch");
 
+/// `h7/plugin_hook_bad_verdict`
+pub const PLUGIN_HOOK_BAD_VERDICT: Code = Code::new("h7/plugin_hook_bad_verdict");
+
+/// `h7/plugin_hook_fault`
+pub const PLUGIN_HOOK_FAULT: Code = Code::new("h7/plugin_hook_fault");
+
+/// `h7/plugin_hook_timeout`
+pub const PLUGIN_HOOK_TIMEOUT: Code = Code::new("h7/plugin_hook_timeout");
+
 /// `h7/plugin_incompatible`
 pub const PLUGIN_INCOMPATIBLE: Code = Code::new("h7/plugin_incompatible");
 
@@ -937,6 +949,9 @@ pub const THREAD_EXISTS: Code = Code::new("h7/thread_exists");
 
 /// `h7/thread_grant_failed`
 pub const THREAD_GRANT_FAILED: Code = Code::new("h7/thread_grant_failed");
+
+/// `h7/thread_hook_coverage`
+pub const THREAD_HOOK_COVERAGE: Code = Code::new("h7/thread_hook_coverage");
 
 /// `h7/thread_no_reply`
 pub const THREAD_NO_REPLY: Code = Code::new("h7/thread_no_reply");

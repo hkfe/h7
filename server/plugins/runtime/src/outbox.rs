@@ -71,6 +71,17 @@ pub enum Outgoing {
         service: &'static str,
         event: &'static str,
     },
+    /// `Threads.Events:Connect` (plugin API v3 8.5): deliver the thread
+    /// events that match to connection `id`, through `events::deliver`.
+    /// `kinds` are log kinds (empty: every kind); `thread` is one thread's
+    /// address (None: every thread).
+    ThreadEvents {
+        id: CallId,
+        kinds: Vec<String>,
+        thread: Option<String>,
+    },
+    /// Stop delivering to thread event connection `id`.
+    ThreadEventsOff { id: CallId },
     /// Call another plugin's exported function; `args` is a JSON array.
     Invoke {
         id: CallId,

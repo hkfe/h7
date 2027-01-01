@@ -10,3 +10,12 @@ class = "config"
 severity = "error"
 fixer = "person"
 retry = "no"
+
+[errors.config_key_reserved]
+title = "A key in [keys] is one H7 keeps for itself"
+next = "bind the action to another key in config.toml [keys]; the guide lists the keys H7 keeps"
+doc = "A chord in config.toml [keys] starts with a key H7 keeps for itself (the [reserved] list of actions.toml, such as ctrl+c or enter), so the binding is left out and the action keeps its other keys."
+class = "config"
+severity = "warn"
+fixer = "person"
+retry = "no"

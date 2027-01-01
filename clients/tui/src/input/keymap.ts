@@ -3,36 +3,19 @@
 // comes from the server's action registry. Plugin bindings still come from the
 // 0.5 server (each an action id and a key or a chord, `ctrl+space t`, keys
 // split by a space) until the TUI reads them from the `@h7/client` replica.
-// Here: the keys H7 keeps, matching a chord key by key, which-key, and the
-// help rows.
+// Here: matching a chord key by key, which-key, and the help rows. The keys
+// H7 keeps are the schema's one `[reserved]` list, from `@h7/client`.
 
-import { actionInfo, type CapabilitySet } from "@h7/client"
+import { actionInfo, type CapabilitySet, keyReserved as reserved } from "@h7/client"
 
 import type { KeyBinding } from "../model"
-import { BINDINGS, boundActions, LIST_KEYS, UNBOUND_KEYS } from "./actions"
+import { boundActions } from "./actions"
 
 /** How long after a leader or a chord prefix which-key shows the next keys. */
 export const WHICH_KEY_MS = 400
 
-/** Every named key the TUI answers to itself, in any mode: its defaults, the list keys and the unbound ones. */
-const OWN_KEYS = new Set(
-  [...Object.values(BINDINGS).flatMap((b) => [...b.byKey.keys()]), ...LIST_KEYS, ...UNBOUND_KEYS].filter((key) => [...key].length > 1),
-)
-
-/** A key with ctrl or alt held. */
-const modified = (key: string) => key.startsWith("ctrl+") || key.startsWith("alt+")
-
-/** Keys H7 uses in every mode, which no binding takes: its own keys with ctrl or alt held, but for the enter keys. */
-export const CORE_KEYS: ReadonlySet<string> = new Set([...OWN_KEYS].filter((key) => modified(key) && !key.endsWith("+enter")))
-
-/**
- * Keys the cards, the lists and the composer answer to, and any plain
- * character: a binding for one would take it from them, so it never fires.
- */
-export const INPUT_KEYS: ReadonlySet<string> = new Set([...OWN_KEYS].filter((key) => !CORE_KEYS.has(key)))
-
-/** True for a key H7 uses itself, which starts no binding. */
-export const keyReserved = (name: string) => CORE_KEYS.has(name) || INPUT_KEYS.has(name) || [...name].length === 1
+/** True for a key H7 keeps outside a plugin's own surface, which starts no binding: the generated `[reserved]` list and any plain character. */
+export const keyReserved = (name: string) => reserved(name)
 
 /** H7's own keys for `/help`, for the actions the server listed: the keys, then the server's help. */
 export const h7Help = (caps: CapabilitySet): [string, string][] =>
