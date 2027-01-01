@@ -64,3 +64,25 @@ Hand-built in the recorded line format (no recording), for H7's own tests:
 | `limit_rejected.jsonl` | a turn the plan's limit refuses: a `rate_limit_event` with status `rejected`, then its `result` with `is_error: true`. No rejected event has been recorded yet; replace this with a real capture when one exists |
 | `initialize_catalog.jsonl` | synthetic answer to `initialize` (field names from the Agent SDK's `ModelInfo` and `SlashCommand`): a `default` model, models that list their effort levels, only say they take an effort, and take none; commands with an `argumentHint`, a blank one and none; a placeholder `account` field the parser must not read |
 | `initialize_only_default.jsonl` | synthetic answer to `initialize` whose only model is `default` and whose command list is empty. A real answer also holds account details: never paste one here |
+
+## Session files (`seedfile/`)
+
+Not streams: the chat files Claude Code keeps in
+`<config dir>/projects/<project key>/<session id>.jsonl`, for the session
+file trial (routes spec 7.8, `tests/it/seedfile.rs`). Not in the contract
+suite's list.
+
+| File | Recorded with | What it shows |
+|---|---|---|
+| `seedfile/2.1.337.jsonl` | 2.1.337 | a message, a tool call, its result, a reply |
+| `seedfile/2.1.358.jsonl` | 2.1.358 | a message and a reply, a message, a tool call, its result, a reply |
+
+Taken from real chats, then scrubbed: only user and assistant lines (no
+thinking, sidechain or meta lines), every key kept, every string value
+replaced by `x` except `type`, `role`, `userType`, `entrypoint`,
+`version` and `stop_reason`, numbers set to 0, `cwd` set to `/work/demo`,
+the model to `claude-model`, times to one fixed time, and every id
+(line, prompt, session, message, request, tool call) mapped to a fixed
+one with its links kept. Lines left out are relinked, so each line's
+`parentUuid` is the line before it. The writer's lines may only use keys
+these files have.
