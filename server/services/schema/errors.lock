@@ -347,6 +347,7 @@
 "h7/search_failed" = { since = "0.6.0" }
 "h7/secrets_bad_name" = { since = "0.6.0" }
 "h7/secrets_failed" = { since = "0.6.0" }
+"h7/server_mcp_bad_reply" = { since = "0.6.0" }
 "h7/server_old_home" = { since = "0.6.0" }
 "h7/server_start" = { since = "0.6.0" }
 "h7/server_unencodable" = { since = "0.6.0" }

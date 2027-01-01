@@ -1833,6 +1833,7 @@ dependencies = [
  "blake3",
  "bytes",
  "futures-util",
+ "getrandom 0.4.4",
  "h7-backend-acp",
  "h7-backend-claude",
  "h7-backend-codex",
