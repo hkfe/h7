@@ -65,6 +65,11 @@ The gates here need no H7 build:
   needs Verified or Official). The tier comes from the base's
   plugins/registry.toml when it has the plugin (a community entry with
   `verified = true` is Verified), else the head's, else community.
+- levels: no call in src/ whose level is `proposed`, and no `internal`
+  one whose `internal_for` does not name the plugin (plugin API v3 16.5).
+  A call is seen on a local from `h7:GetService("<Name>")` or straight
+  off it; a handle passed elsewhere is not followed (`plugin check` and
+  the host check every call again).
 
 Warnings name what a plugin should fix but do not fail the gates:
 
@@ -73,8 +78,8 @@ Warnings name what a plugin should fix but do not fail the gates:
   A schema 3 manifest is told to move to schema 4 first: only schema 4
   has `eager_why`.
 
-Scopes, their sensitivity and tiers, and the params' token tiers come
-from the generated server/services/schema/gen/grants.json of the base,
+Scopes, their sensitivity and tiers, the params' token tiers and the
+calls' levels come from the generated server/services/schema/gen/grants.json of the base,
 so a change cannot lower them for itself. A base without one (from
 before the file) uses this checkout's.
 
@@ -148,6 +153,14 @@ SHOWS = {"message", "title", "log"}
 H7_ONLY = ("caller_fault", "link")
 # A `{name}` hole in a code's texts.
 HOLE = re.compile(r"\{([^{}]*)\}")
+# A Luau comment: a long one (`--[[ .. ]]`, `--[==[ .. ]==]`) or one to the
+# end of the line.
+LONG_COMMENT = re.compile(r"--\[(=*)\[.*?\]\1\]", re.S)
+LINE_COMMENT = re.compile(r"--[^\n]*")
+# A service handle held in a local: `local Threads = h7:GetService("Threads")`.
+HANDLE = re.compile(r"\blocal\s+(\w+)\s*(?::[^=\n]*)?=\s*h7\s*:\s*GetService\(\s*[\"'](\w+)[\"']\s*\)")
+# A call straight off `h7:GetService("<Name>")`, or on a local.
+CALL = re.compile(r"(?:h7\s*:\s*GetService\(\s*[\"'](\w+)[\"']\s*\)|\b(\w+))\s*:\s*(\w+)\s*\(")
 
 
 @dataclass
@@ -230,6 +243,56 @@ def grants(root: Path) -> dict[str, dict]:
         path = ROOT / GRANTS
     found = json.loads(path.read_text(encoding="utf-8")).get("services")
     return found if isinstance(found, dict) else {}
+
+
+def methods(root: Path) -> dict[str, dict]:
+    """{`<key>.<call>`: its grants.json entry}, from the base tree as
+    `grants` reads it."""
+    path = root / GRANTS
+    if not path.is_file():
+        path = ROOT / GRANTS
+    found = json.loads(path.read_text(encoding="utf-8")).get("methods")
+    return found if isinstance(found, dict) else {}
+
+
+def snake(name: str) -> str:
+    """`ListPage` as the schema names it: `list_page`."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
+
+def luau_code(text: str) -> str:
+    """`text` without its comments; line breaks stay, so lines count as
+    before."""
+    text = LONG_COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    return LINE_COMMENT.sub("", text)
+
+
+def level_problems(folder: Path, name: str, table: dict[str, dict]) -> list[str]:
+    """The calls in the plugin's src/ the registry refuses for their level
+    (plugin API v3 16.5): a `proposed` one, or an `internal` one whose
+    `internal_for` does not name the plugin. `table` is `methods`."""
+    src = folder / "src"
+    files = sorted(src.rglob("*.luau")) if src.is_dir() else []
+    problems = []
+    for path in files:
+        text = luau_code(path.read_text(encoding="utf-8", errors="replace"))
+        handles = dict(HANDLE.findall(text))
+        for m in CALL.finditer(text):
+            service = m.group(1) or handles.get(m.group(2))
+            if not service:
+                continue
+            entry = table.get(f"{snake(service)}.{snake(m.group(3))}")
+            if not isinstance(entry, dict):
+                continue
+            level = entry.get("level")
+            listed = [str(p) for p in entry.get("internal_for") or []]
+            where = f"{path.relative_to(folder).as_posix()}:{text.count(chr(10), 0, m.start()) + 1}"
+            call = f"{service}:{m.group(3)}"
+            if level == "proposed":
+                problems.append(f"levels: {where}: {call} is proposed, and the registry takes only stable calls")
+            elif level == "internal" and name not in listed:
+                problems.append(f"levels: {where}: {call} is internal, for {', '.join(listed)} only")
+    return problems
 
 
 def scopes_of(service: dict) -> dict[str, dict]:
@@ -714,6 +777,7 @@ def gate(name: str, root: Path, base: Path) -> Result:
     problems += codeowners_problems(root, name)
     problems += scope_problems(root, base, name, manifest, table)
     problems += token_problems(manifest, publish_tier(root, base, name), token_tiers(table))
+    problems += level_problems(folder, name, methods(base))
     result.problems = [f"{name}: {p}" for p in problems]
     result.warnings = [f"{name}: warning: {w}" for w in load_warnings(manifest)]
     if before is None:

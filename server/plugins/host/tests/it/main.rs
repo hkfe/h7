@@ -10,6 +10,7 @@ mod registry;
 mod support;
 
 mod actor;
+mod api_levels;
 mod catalog;
 mod derive;
 mod first_use;

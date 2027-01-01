@@ -86,9 +86,10 @@ class Tree:
         else:
             path.write_text(data, encoding="utf-8")
 
-    def grants(self, services):
+    def grants(self, services, methods=None):
         """Writes grants.json with `services`: {key: {scope: {flags}}}, and
-        params as {key: {"params": {...}}} under the "params" scope name."""
+        params as {key: {"params": {...}}} under the "params" scope name.
+        `methods` is grants.json's own `methods` table."""
         table = {}
         for key, scopes in services.items():
             scopes = dict(scopes)
@@ -104,7 +105,7 @@ class Tree:
             }
         path = self.root / gates.GRANTS
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"services": table}), encoding="utf-8")
+        path.write_text(json.dumps({"services": table, "methods": methods or {}}), encoding="utf-8")
 
     def good(self, name, version="1.0.0", services=""):
         self.write(f"{name}/plugin.toml", GOOD_MANIFEST.format(name=name, version=version, services=services))
@@ -749,6 +750,61 @@ class CodeownersTest(Base):
         self.assertEqual(gates.maintainers(self.head.root), {"hkfe", "other"})
         self.head.codeowners("/plugins/ @first\n/plugins/registry.toml @hkfe\n")
         self.assertEqual(gates.maintainers(self.head.root), {"hkfe"})
+
+
+class LevelsTest(Base):
+    METHODS = {
+        "threads.fork": {"tool": "threads:fork", "level": "proposed"},
+        "threads.list_page": {"tool": "threads:read", "level": "internal", "internal_for": ["chats"]},
+        "threads.list": {"tool": "threads:read"},
+    }
+    CODE = """\
+--!strict
+local Threads = h7:GetService("Threads")
+-- Threads:Fork(1) in a comment is no call
+--[[ Threads:Fork(2)
+]]
+Threads:List({})
+Threads:Fork({})
+h7:GetService("Threads"):ListPage({})
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.base.grants({}, self.METHODS)
+
+    def test_a_proposed_call_is_refused(self):
+        self.head.good("hello")
+        self.head.write("hello/src/init.luau", self.CODE)
+        self.assertEqual(
+            self.problems("hello"),
+            [
+                "hello: levels: src/init.luau:7: Threads:Fork is proposed, and the registry takes only stable calls",
+                "hello: levels: src/init.luau:8: Threads:ListPage is internal, for chats only",
+            ],
+        )
+
+    def test_an_internal_call_is_taken_from_the_plugin_it_is_for(self):
+        self.head.good("chats")
+        self.head.write("chats/src/init.luau", self.CODE)
+        self.assertEqual(
+            self.problems("chats"),
+            ["chats: levels: src/init.luau:7: Threads:Fork is proposed, and the registry takes only stable calls"],
+        )
+
+    def test_stable_calls_pass(self):
+        self.head.good("hello")
+        self.head.write("hello/src/init.luau", '--!strict\nlocal T = h7:GetService("Threads")\nT:List({})\n')
+        self.assertEqual(self.problems("hello"), [])
+
+    def test_the_levels_come_from_the_base_grants(self):
+        self.head.grants({}, {"threads.fork": {"tool": "threads:fork"}})
+        self.head.good("hello")
+        self.head.write("hello/src/init.luau", '--!strict\nlocal T = h7:GetService("Threads")\nT:Fork({})\n')
+        self.assertEqual(
+            self.problems("hello"),
+            ["hello: levels: src/init.luau:3: Threads:Fork is proposed, and the registry takes only stable calls"],
+        )
 
 
 class TokensTest(Base):
