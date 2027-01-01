@@ -526,6 +526,14 @@ impl System for ThreadsSystem {
                 Some(s) => deps.with_follower(Arc::new(CatalogFollower::start(Arc::downgrade(s)))),
                 None => deps,
             };
+            // The session file trial (routes spec 7.8): only with
+            // `claude_session_file = true`, and never over fake engines.
+            let deps = if self.engines.is_none() && crate::session_files::enabled(&core.home) {
+                tracing::info!("the Claude session file trial is on");
+                deps.with_session_files(Arc::new(crate::session_files::ClaudeFiles))
+            } else {
+                deps
+            };
             // G8: the gate applies the approvals service's deny and ask
             // rules, then plugins' `tool.check` (plugin API v3 8.6).
             let rules: Arc<dyn ApprovalHooks> = match service_address(&core.node, "approvals") {

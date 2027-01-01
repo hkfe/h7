@@ -91,6 +91,9 @@ pub struct ThreadDeps {
     /// How long a summary turn may run before it is stopped and the next
     /// maker is asked (`SUMMARY_WAIT`).
     pub summary_wait: Duration,
+    /// The session file trial (routes spec 7.8): set only while the
+    /// config-only setting `claude_session_file` is on.
+    pub session_files: Option<Arc<dyn seed::file::SessionFiles>>,
 }
 
 impl ThreadDeps {
@@ -127,6 +130,7 @@ impl ThreadDeps {
             follower: Arc::new(NoFollower),
             helpers: Arc::new(NoHelpers),
             summary_wait: SUMMARY_WAIT,
+            session_files: None,
         }
     }
     pub fn with_facts(mut self, facts: Arc<dyn RecordFacts>) -> Self {
@@ -191,6 +195,10 @@ impl ThreadDeps {
     }
     pub fn with_summary_wait(mut self, wait: Duration) -> Self {
         self.summary_wait = wait;
+        self
+    }
+    pub fn with_session_files(mut self, files: Arc<dyn seed::file::SessionFiles>) -> Self {
+        self.session_files = Some(files);
         self
     }
 }
@@ -345,6 +353,9 @@ pub struct ThreadActor {
     /// The hot session went on from an earlier one (a resume or a fork),
     /// so it holds part of the history.
     pub(crate) went_on: bool,
+    /// A session file written for the next heat to resume (routes spec
+    /// 7.8).
+    filed: Option<String>,
     pub(crate) ticker: Option<Timer>,
     /// Open approvals and questions: prompt id to backend request (Task 14).
     pub(crate) asks: BTreeMap<String, crate::approve::OpenAsk>,
@@ -539,6 +550,7 @@ impl ThreadActor {
             tap: None,
             early: VecDeque::new(),
             went_on: false,
+            filed: None,
             ticker: None,
             asks: BTreeMap::new(),
             prompt_timers: BTreeMap::new(),
@@ -768,7 +780,7 @@ impl ThreadActor {
         {
             self.warm = None;
         }
-        let (mut start, fresh) = match (&self.warm, &resume) {
+        let (mut start, mut fresh) = match (&self.warm, &resume) {
             (Some(w), _) => (w.resume_start(), false),
             (None, Some(id)) => {
                 let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
@@ -796,6 +808,13 @@ impl ThreadActor {
             start.mode = Some(mode);
         }
         start.effort = self.state.effort.clone();
+        // A session file written for this start: the CLI opens it as its
+        // own chat (routes spec 7.8).
+        if let Some(id) = self.filed.take() {
+            start.resume = Some(id);
+            start.fork = false;
+            fresh = false;
+        }
         let went_on = start.resume.is_some();
         let (tx, rx) = mpsc::channel(TAP_CAPACITY);
         // A clone: a failed heat must not lose the warm state.
@@ -1207,12 +1226,25 @@ impl ThreadActor {
             self.cool(ctx, "seed").await?;
         }
         let heated = self.hot.is_none();
-        if let Err(e) = self.heat(ctx, resume).await {
+        // The session file trial (routes spec 7.8): a full seed to a new
+        // session may go as a chat file the CLI resumes.
+        let delta = seeding.is_some() && resume && self.state.handoff_since().is_some();
+        let mut filed = match &seeding {
+            Some((_, target, _)) if heated && !delta => self.seed_file(target).await?,
+            _ => None,
+        };
+        self.filed = filed.as_ref().map(|(id, _)| id.clone());
+        let heat = self.heat(ctx, resume).await;
+        self.filed = None;
+        if let Err(e) = heat {
+            if let Some((id, _)) = &filed {
+                self.discard_file(id).await;
+            }
             return Ok(ThreadReply::failed(&e));
         }
-        // Step 2: whether the session opened the chat a delta needs.
-        let delta = seeding.is_some() && resume && self.state.handoff_since().is_some();
-        let opened = if heated && delta && self.went_on {
+        // Step 2: whether the session opened the chat a delta or a
+        // session file needs.
+        let opened = if heated && (delta || filed.is_some()) && self.went_on {
             self.opened().await
         } else {
             None
@@ -1228,7 +1260,18 @@ impl ThreadActor {
             self.sync_state().await?;
             let resumed = resume && opened != Some(false);
             let since = self.state.handoff_since().filter(|_| resumed);
-            let built = self.build_seed(ctx, &known, &target, since).await?;
+            let built = match filed.take() {
+                // The CLI opened the file, or has not said it could not:
+                // the history is in its chat. One that says so later
+                // leaves the seed due (`Carries::File`).
+                Some((_, file)) if opened != Some(false) => Some((file, Vec::new())),
+                Some((id, _)) => {
+                    // H7 wrote it and the CLI did not open it: it goes.
+                    self.discard_file(&id).await;
+                    self.build_seed(ctx, &known, &target, since).await?
+                }
+                None => self.build_seed(ctx, &known, &target, since).await?,
+            };
             let Some((history, images)) = built else {
                 return Ok(self.unreadable());
             };
@@ -1321,6 +1364,66 @@ impl ThreadActor {
             addr: self.me.clone(),
             what: "the conversation before this message cannot be read",
         })
+    }
+
+    /// The session file trial (routes spec 7.8): the whole history
+    /// written as a new chat of `target`'s CLI, when the setting is on,
+    /// the backend takes one and the history fits uncut. The chat's id and
+    /// the seed to log (`kind = session_file`, no text). `None` on any
+    /// error: the text seed goes.
+    async fn seed_file(
+        &self,
+        target: &seed::Target,
+    ) -> Result<Option<(String, seed::Seed)>, ActorFault> {
+        let Some(files) = self.deps.session_files.clone() else {
+            return Ok(None);
+        };
+        let route = target.route.clone();
+        let Some(created) = &self.state.created else {
+            return Ok(None);
+        };
+        if !files.takes(&route.backend) {
+            return Ok(None);
+        }
+        let Some(entries) = self.history().await? else {
+            return Ok(None);
+        };
+        if seed::plan(&entries, target, &[]) != seed::Plan::Fits {
+            return Ok(None);
+        }
+        let items = seed::file::items(&entries, &route.backend);
+        if !items.iter().any(|i| matches!(i, seed::file::Item::User(_))) {
+            return Ok(None);
+        }
+        let sent = seed::file::sent(&entries, target, &items);
+        let cwd = created.cwd.clone();
+        let written = tokio::task::spawn_blocking(move || files.write(&route, &cwd, &items)).await;
+        let why = match written {
+            Ok(Ok(id)) => {
+                let seed = seed::Seed {
+                    text: String::new(),
+                    images: Vec::new(),
+                    sent,
+                };
+                return Ok(Some((id, seed)));
+            }
+            Ok(Err(why)) => why.to_string(),
+            Err(e) => e.to_string(),
+        };
+        tracing::warn!(thread = %self.me, "a text seed goes: the session file was not written: {why}");
+        Ok(None)
+    }
+
+    /// Removes the session file `id` this thread wrote and its CLI did
+    /// not use, so it does not show as an empty chat in the CLI's list.
+    async fn discard_file(&self, id: &str) {
+        let (Some(files), Some(created)) = (self.deps.session_files.clone(), &self.state.created)
+        else {
+            return;
+        };
+        let cwd = created.cwd.clone();
+        let id = id.to_owned();
+        let _ = tokio::task::spawn_blocking(move || files.discard(&cwd, &id)).await;
     }
 
     /// The seed for the next message on `target` (routes spec 7.3): a

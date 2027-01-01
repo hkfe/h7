@@ -411,6 +411,25 @@ fn tool_lines(t: &Tool, caps: Option<&Caps>) -> Vec<String> {
     out
 }
 
+/// A tool call as text, uncut, with no result: its lines of 7.4. The
+/// session file trial (`seed::file`) writes another backend's calls so.
+pub(super) fn call_text(name: &str, input_json: &str, view: &ToolView) -> String {
+    let tool = Tool {
+        id: String::new(),
+        name: name.to_owned(),
+        input_json: input_json.to_owned(),
+        view: view.clone(),
+        result: None,
+        diffs: Vec::new(),
+    };
+    tool_lines(&tool, None).join("\n")
+}
+
+/// A tool result as text, uncut: `ok:` or `failed:` and the output.
+pub(super) fn result_text(ok: bool, output: &str) -> String {
+    result_line(ok, output, None)
+}
+
 fn result_line(ok: bool, output: &str, caps: Option<&Caps>) -> String {
     let how = if ok { "ok:" } else { "failed:" };
     if output.is_empty() {
