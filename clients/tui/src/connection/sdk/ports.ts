@@ -31,7 +31,7 @@ import { type BackendState, ServerError } from "../port"
 import type { Ports } from "./types"
 
 /** The ServerError details code of a port that is not bound yet. */
-export const UNBOUND = "h7/tui_unbound"
+export const UNBOUND = Codes.CLIENT_UNBOUND
 
 /** How many threads listChats reads, and how many of their first entries at once. */
 export const LIST_MAX = 200
@@ -65,7 +65,7 @@ export function servicePorts(client: H7Client): Ports {
   }
   if (routed !== probe) {
     throw new ServerError("internal", "the H7 client was connected without addressOf: tuiAddressOf(node), so thread calls cannot reach a thread", false, undefined, {
-      code: "h7/tui_no_address_of",
+      code: Codes.CLIENT_NO_ADDRESS,
     })
   }
   return portsOver(client.transport)
@@ -311,8 +311,8 @@ export function portsOver(t: Transport): Ports {
         .useAccount({ account: req.account, accepted: [...req.accepted] })
         .catch((e) => {
           // The Warden speaks of a grant; the user needs to know who can give it.
-          if ((e as { code?: string }).code !== "h7/tool_not_granted") throw e
-          throw new H7Error("h7/tool_not_granted", "This device may not change accounts.", { next: "the owner can pair it again with --tools '*,accounts:use'" })
+          if ((e as { code?: string }).code !== Codes.TOOL_NOT_GRANTED) throw e
+          throw new H7Error(Codes.TOOL_NOT_GRANTED, "This device may not change accounts.", { next: "the owner can pair it again with --tools '*,accounts:use'" })
         })
       return { moved: r.moved, needsOk: r.needsOk, ...(r.pending ? { pending: true } : {}) }
     },

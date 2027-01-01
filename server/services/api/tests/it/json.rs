@@ -66,7 +66,7 @@ fn unknown_names_and_bad_bytes_are_errors() {
     let real = Json::services().unwrap();
     assert_eq!(
         real.message("h7.svc.common.ServiceError", &[]).unwrap(),
-        r#"{"code":"","message":"","next":"","cause":"","details":""}"#
+        r#"{"code":"","message":"","next":"","cause":"","details":"","problem":null}"#
     );
 }
 

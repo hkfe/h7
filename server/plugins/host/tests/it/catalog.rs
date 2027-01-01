@@ -391,7 +391,7 @@ fn a_local_service_at_a_0_5_range_is_refused_at_start() {
     // One version space (contract spec 7.5): `ui = "^2.0"` asked for the
     // 0.5 UI. Schema 3 still reads it; the grant calculator refuses it.
     let err = catalog::uses(&manifest_at(3, "ui = \"^2.0\"\n"), GRANTS).unwrap_err();
-    assert_eq!(err.code(), "h7/service_version");
+    assert_eq!(err.code(), "h7/plugin_service_version");
 }
 
 #[test]
@@ -427,11 +427,11 @@ fn an_unknown_key_and_a_wrong_version_are_refused_with_codes() {
             key: "clipboard".into()
         }
     );
-    assert_eq!(err.code(), "h7/service_unknown");
+    assert_eq!(err.code(), "h7/plugin_service_unknown");
     assert!(err.next_step().is_some());
     let err =
         catalog::uses(&manifest_at(3, "plugins = { version = \"^9\" }\n"), GRANTS).unwrap_err();
-    assert_eq!(err.code(), "h7/service_version");
+    assert_eq!(err.code(), "h7/plugin_service_version");
 }
 
 #[test]
@@ -476,7 +476,7 @@ fn a_0_5_range_on_a_shared_key_keeps_the_0_5_vocabulary_in_schema_3() {
             .contains(&"narrow".to_string())
     );
     let err = catalog::uses(&m, GRANTS).unwrap_err();
-    assert_eq!(err.code(), "h7/service_version");
+    assert_eq!(err.code(), "h7/plugin_service_version");
 }
 
 /// Which login pays is the person's choice: a plugin sees the accounts when

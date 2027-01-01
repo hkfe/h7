@@ -403,7 +403,7 @@ pub fn check_dir(dir: &Path) -> Vec<Problem> {
         for (line, call) in lazy_lasting(&code) {
             let mut p = Problem::core(
                 &m.name,
-                codes::legacy::LAZY_LASTING,
+                codes::PLUGIN_LAZY_LASTING,
                 format!("a lazy plugin calls {call} when it loads"),
             );
             p.at = Some((init.to_string_lossy().into_owned(), line, 1));

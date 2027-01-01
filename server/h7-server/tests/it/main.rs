@@ -22,6 +22,7 @@ mod clients;
 mod debug;
 mod default_plugins;
 mod defaults;
+mod exit;
 mod explain;
 mod helper_logins;
 mod helpers;

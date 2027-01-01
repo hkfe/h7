@@ -299,7 +299,7 @@ describe("the picker", () => {
     type(world.app, "/account wrok")
     press(world.app, "enter")
     await waitFor(() => notices(world).length > 0, "the refusal")
-    expect(notices(world)).toEqual([`/account: ${said} (/account shows them)`])
+    expect(notices(world)).toEqual([`/account: ${said} [h7/account_unknown]\n/account shows them`])
     expect(world.app.composer.text()).toBe("/account wrok")
   })
 })

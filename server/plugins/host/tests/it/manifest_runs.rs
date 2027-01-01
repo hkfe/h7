@@ -10,7 +10,7 @@ const HEAD: &str = "schema = 3\nname = \"manager\"\nversion = \"1.0.0\"\ndescrip
 fn parked(m: &h7_plugins_host::manifest::Manifest) -> bool {
     m.warnings
         .iter()
-        .any(|w| w.code.as_str() == "h7/runs_parked")
+        .any(|w| w.code.as_str() == "h7/plugin_runs_parked")
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn runs_with_thread_parses_and_warns_it_runs_at_home() {
     let w = m
         .warnings
         .iter()
-        .find(|w| w.code.as_str() == "h7/runs_parked")
+        .find(|w| w.code.as_str() == "h7/plugin_runs_parked")
         .unwrap();
     assert!(w.message.contains("runs at home"), "{}", w.message);
 }

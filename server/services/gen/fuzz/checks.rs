@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 use h7_services_gen::emit::OutFile;
+use h7_services_gen::emit::proto;
 use h7_services_gen::emit::rust::RustOptions;
 use h7_services_gen::ir::{self, Ir};
 use h7_services_gen::lock::{self, Lock};
@@ -162,8 +163,11 @@ pub fn lock_text(data: &[u8]) {
     };
     if let Ok(next) = lock::check(&empty, &l) {
         lock_invariants(&l, &next);
+        // `common.ServiceError` is written by hand, so it stays live.
         for (full, n) in next.messages.iter().chain(&next.enums) {
-            assert!(n.live.is_empty(), "{full} is live with no schema");
+            if full != proto::SERVICE_ERROR {
+                assert!(n.live.is_empty(), "{full} is live with no schema");
+            }
         }
     }
     if let Ok(next) = lock::check(sample_ir(), &l) {

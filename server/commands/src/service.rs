@@ -245,6 +245,7 @@ impl Commands {
                     .map(builtin::show)
             }
             Line::Log(q) => crate::log::run(&q, caller).await.map(builtin::show),
+            Line::Explain(code) => crate::explain::run(&code, caller).await.map(builtin::show),
             Line::Catalog(line) => {
                 let helpers = Helpers {
                     facts: self.catalog.as_deref(),

@@ -26,6 +26,7 @@ export * as notices from "./notices.js";
 export * as notify from "./notify.js";
 export * as plugin from "./plugin.js";
 export * as plugins from "./plugins.js";
+export * as problems from "./problems.js";
 export * as prompt from "./prompt.js";
 export * as search from "./search.js";
 export * as secrets from "./secrets.js";

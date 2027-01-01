@@ -567,6 +567,7 @@ fn confirm_in_picker(label: &str) -> RunReply {
             tone: Tone::Warn as i32,
             code: None,
             next: None,
+            problem: None,
         }),
         ..builtin::intent(IntentKind::Reply)
     };
