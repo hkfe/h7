@@ -116,6 +116,9 @@ pub struct ThreadState {
     /// conversation from here on.
     #[serde(default)]
     pub turn_seq: u64,
+    /// The seq of the last turn start: the turn `turn.on_stop` names.
+    #[serde(default)]
+    pub turn_start: u64,
     /// The send queue, as the last `thread.queue` left it.
     #[serde(default)]
     pub queue: Queue,
@@ -306,6 +309,7 @@ impl ThreadState {
             bad_entries: 0,
             pinned: false,
             turn_seq: 0,
+            turn_start: 0,
             queue: Queue::default(),
             mode: None,
             effort: None,
@@ -822,6 +826,7 @@ impl ThreadState {
                 self.answering = self.waiting.pop_front();
                 self.turn_open = true;
                 self.turn_seq = self.head_seq;
+                self.turn_start = self.head_seq;
                 self.status = Status::Running;
             }
             Fact::TurnEnded { status, tokens, .. } => {

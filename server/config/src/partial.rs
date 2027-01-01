@@ -1,5 +1,6 @@
-//! One layer's `[limits]`, `[isolation]`, `[plugins] dev`, `[keys]` and
-//! `[aliases]`, merging layers, and turning the result into checked values.
+//! One layer's `[limits]`, `[isolation]`, `[plugins] dev`, `[hooks]`,
+//! `[keys]` and `[aliases]`, merging layers, and turning the result into
+//! checked values.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -48,14 +49,62 @@ pub struct PartialPlugins {
     pub dev: Option<Vec<PathBuf>>,
 }
 
-/// The `[limits]`, `[isolation]`, `[plugins]`, `[keys]` and `[aliases]`
-/// parts of one layer. Other tables in the file belong to other parts of
-/// H7 and are ignored here.
+/// `[hooks]`: what plugins' hook points may do (plugin API v3 8.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartialHooks {
+    pub max_continues: Option<u32>,
+}
+
+/// `[hooks]`, checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hooks {
+    /// How many times `turn.on_stop` may keep the agent going after one
+    /// message of the person's. 0 turns continues off.
+    pub max_continues: u32,
+}
+
+impl Hooks {
+    /// The built-in `hooks.max_continues`.
+    pub const MAX_CONTINUES: u32 = 3;
+    /// The most `hooks.max_continues` may be.
+    pub const MAX_CONTINUES_MAX: u32 = 100;
+}
+
+impl Default for Hooks {
+    fn default() -> Hooks {
+        Hooks {
+            max_continues: Hooks::MAX_CONTINUES,
+        }
+    }
+}
+
+impl PartialHooks {
+    /// Fills defaults and checks every value.
+    pub fn resolve(&self, origins: &Origins) -> Result<Hooks, ConfigError> {
+        let max_continues = self.max_continues.unwrap_or(Hooks::MAX_CONTINUES);
+        if max_continues > Hooks::MAX_CONTINUES_MAX {
+            return Err(ConfigError::HooksRange {
+                at: origins.of("hooks.max_continues"),
+                key: "max_continues",
+                value: u64::from(max_continues),
+                min: 0,
+                max: u64::from(Hooks::MAX_CONTINUES_MAX),
+            });
+        }
+        Ok(Hooks { max_continues })
+    }
+}
+
+/// The `[limits]`, `[isolation]`, `[plugins]`, `[hooks]`, `[keys]` and
+/// `[aliases]` parts of one layer. Other tables in the file belong to
+/// other parts of H7 and are ignored here.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Partial {
     pub limits: PartialLimits,
     pub isolation: PartialIsolation,
     pub plugins: PartialPlugins,
+    pub hooks: PartialHooks,
     pub keys: Keys,
     /// Each command alias, to the command it runs.
     pub aliases: BTreeMap<String, String>,
@@ -119,6 +168,7 @@ impl Partial {
         let limits = section(root, "limits", at)?;
         let isolation = section(root, "isolation", at)?;
         let mut plugins: PartialPlugins = section(root, "plugins", at)?;
+        let hooks = section(root, "hooks", at)?;
         if let Some(dev) = plugins.dev.as_mut() {
             let base = match at {
                 Source::File(file) => file.parent(),
@@ -141,6 +191,7 @@ impl Partial {
             limits,
             isolation,
             plugins,
+            hooks,
             keys,
             aliases,
         })
@@ -187,6 +238,8 @@ impl Partial {
         );
         let p = top.plugins;
         lay!(self.plugins, p, origins, at, "plugins", [dev]);
+        let h = top.hooks;
+        lay!(self.hooks, h, origins, at, "hooks", [max_continues]);
         self.keys.merge(top.keys);
         self.aliases.extend(top.aliases);
     }
