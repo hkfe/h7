@@ -188,7 +188,7 @@ const SETTLED: Record<string, (app: App) => Promise<void>> = {
     expect(app.composer.said!.text).toContain("is it installed?")
     expect(app.composer.draft.chips).toHaveLength(2)
   },
-  terminal: isWritten("/effort high"),
+  terminal: isWritten("/effort huge"),
   starting: async (app) => {
     await waitFor(() => app.session.starting !== undefined, "the start")
     await isWritten("The first message")(app)

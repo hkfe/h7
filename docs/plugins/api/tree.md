@@ -12,7 +12,7 @@ Its types are in `devtools/docs/types/services/Tree.d.luau` in the repo.
 
 | Signal | Carries |
 |---|---|
-| `Notice` | `id: string`, `level: string`, `code: string`, `message: string`, `next: string` |
+| `Notice` | `id: string`, `level: string`, `code: string`, `message: string`, `next: string`, `problem: ProblemsProblem?` |
 | `NoticeCleared` | `id: string` |
 | `PromptClosed` | `id: string`, `outcome: string`, `answer: string?`, `by: string?` |
 | `PromptOpen` | `id: string`, `question: string`, `choices: { string }`, `timeout_ms: number?` |

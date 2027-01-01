@@ -16,7 +16,7 @@ import { renames } from "../src/state/rename"
 import type { Group } from "../src/state/threads"
 import { sessionInfo, waitFor } from "./helpers"
 import { Clock, openSdkWindow } from "./page"
-import { say } from "./sdk_fakes"
+import { say, setStatus } from "./sdk_fakes"
 
 let end = () => {}
 afterEach(() => {
@@ -25,6 +25,8 @@ afterEach(() => {
 })
 
 const FOLDER = "/work"
+/** Labels come from ids then. */
+const NO_CATALOG = { providers: () => [], models: () => [] }
 const DONE = [{ kind: "user", text: "hi" }] as Event[]
 
 async function world() {
@@ -141,10 +143,10 @@ test("a fork of a fork has all of it; what still waits there is not asked here, 
   }
   const ports = { entries: async (thread: string) => logs[thread] ?? Promise.reject(new Error("no thread")) } as unknown as Ports
   const decoders = { decode: (e: LogRecord) => (e.kind === "test.event" ? [JSON.parse(new TextDecoder().decode(e.payload)) as Event] : logDecoders().decode(e)) }
-  const before = async (from: string) => (await saidBefore(createdBy({ forkedFrom: from, fromSeq: 2n }), ports, decoders)).map((e) => ("text" in e ? e.text : e.kind))
+  const before = async (from: string) => (await saidBefore(createdBy({ forkedFrom: from, fromSeq: 2n }), ports, decoders, NO_CATALOG)).map((e) => ("text" in e ? e.text : e.kind))
   expect(await before(b)).toEqual(["first", "approval_needed", "approval_resolved", "The chat was forked here.", "second", "The chat was forked here."])
   expect(await before("h7://you/laptop/thread/gone")).toEqual(["Could not read what was said before the fork: no thread"])
-  expect(await saidBefore(createdBy({}), ports, decoders)).toEqual([])
+  expect(await saidBefore(createdBy({}), ports, decoders, NO_CATALOG)).toEqual([])
 })
 
 test("a closed chat goes under the archived ones, and is among the threads again once it is opened or works", async () => {
@@ -162,7 +164,7 @@ test("a closed chat goes under the archived ones, and is among the threads again
   expect(w.app.session.info?.session_id).toBe(w.one)
   expect([w.listed(), w.archived()]).toEqual([[w.one, w.two, w.three], []])
   await w.does(w.one, "close")
-  w.gw.set(w.one, "Thread", "status", "running", w.one)
+  setStatus(w.gw, w.one, "running")
   await waitFor(() => w.listed().includes(w.one), "the thread at work")
 })
 
@@ -203,7 +205,7 @@ test("the menu of a row: only the chat shown can be closed, and one at work says
   const items = (id: string) => actionsOf(w.app, w.row(id)).map((item) => item.id)
   expect(items(w.one)).toEqual(["rename", "pin", "fork", "close"])
   expect(items(w.two)).toEqual(["rename", "pin", "fork"])
-  w.gw.set(w.one, "Thread", "status", "running", w.one)
+  setStatus(w.gw, w.one, "running")
   await waitFor(() => w.row(w.one).mark === "working", "the work")
   expect(actionsOf(w.app, w.row(w.one)).at(-1)!.note).toContain("Stops what it is doing")
 })

@@ -15,9 +15,13 @@
 
 use std::path::{Path, PathBuf};
 
-use h7_errors::{ErrorSpec, Fixer, H7Error, Retired, Retry, codes};
+use h7_errors::{Class, ErrorSpec, Fixer, H7Error, Retired, Retry, Severity, Show, codes};
 use h7_plugins_host::manifest::{self, ErrorDoc};
 use h7_plugins_host::packages::lockfile;
+use h7_services_api::pb::problems as p;
+use h7_services_api::problem::{
+    class_to_wire, fixer_to_wire, retry_to_wire, severity_to_wire, show_to_wire,
+};
 use serde::Serialize;
 
 use crate::error::ServerError;
@@ -394,12 +398,8 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// Where a part's text starts: two spaces, the label, then padding.
-const LABEL: usize = 10;
-/// The widest line, so the output reads in an 80-column terminal.
-const WIDTH: usize = 80;
-
-/// The text form (error codes spec 12):
+/// The text form (error codes spec 12), as `/explain` shows it too
+/// ([`h7_commands::explain::render`]):
 ///
 /// ```text
 /// h7/limited was renamed to h7/backend_limited in 0.6.0.
@@ -412,40 +412,38 @@ const WIDTH: usize = 80;
 ///   since:  0.6.0
 /// ```
 pub fn render(found: &Explained) -> String {
-    let info = &found.info;
-    if let Some(release) = &info.retired {
-        let mut out = format!("{} was retired in {release}.", info.code);
-        part(&mut out, "next", &info.next);
-        part(&mut out, "doc", &info.doc);
-        return out;
+    h7_commands::explain::render(&found.asked, &wire_info(&found.info))
+}
+
+/// The `problems.CodeInfo` of an answer: the shape the `problems`
+/// service sends and `/explain` renders.
+pub fn wire_info(info: &CodeInfo) -> p::CodeInfo {
+    p::CodeInfo {
+        code: info.code.clone(),
+        area: info.area.clone(),
+        title: info.title.clone(),
+        message: info.message.clone(),
+        next: info.next.clone(),
+        fix: info.fix.clone(),
+        doc: info.doc.clone(),
+        class: (info.class.as_deref().and_then(Class::parse))
+            .map_or(0, |c| class_to_wire(c) as i32),
+        severity: (info.severity.as_deref().and_then(Severity::parse))
+            .map_or(0, |s| severity_to_wire(s) as i32),
+        fixer: (info.fixer.as_deref().and_then(Fixer::parse))
+            .map_or(0, |f| fixer_to_wire(f) as i32),
+        retry: (info.retry.as_deref().and_then(Retry::parse))
+            .map_or(0, |r| retry_to_wire(r) as i32),
+        show: (info.show.as_deref().and_then(Show::parse)).map_or(0, |s| show_to_wire(s) as i32),
+        fields: info.fields.clone(),
+        since: info.since.clone(),
+        deprecated: info.deprecated.clone(),
+        replaces: info.replaces.clone(),
+        renamed_to: info.renamed_to.clone(),
+        link: info.link.clone(),
+        caller_fault: info.caller_fault,
+        retired: info.retired.clone(),
     }
-    let mut out = String::new();
-    if let Some(new) = &info.renamed_to {
-        let since = h7_errors::renamed(&found.asked).map_or(info.since.as_str(), |r| r.since);
-        out.push_str(&format!(
-            "{} was renamed to {new} in {since}.\n\n",
-            found.asked
-        ));
-    }
-    out.push_str(&format!("{}: {}", info.code, info.title));
-    part(&mut out, "class", &badges(info));
-    part(&mut out, "text", &info.message);
-    part(&mut out, "next", &info.next);
-    if info.fix != info.next {
-        part(&mut out, "fix", &info.fix);
-    }
-    if info.doc != info.title {
-        part(&mut out, "doc", &info.doc);
-    }
-    part(&mut out, "fields", &info.fields.join(", "));
-    part(&mut out, "was", &info.replaces.join(", "));
-    let since = match &info.deprecated {
-        Some(gone) if info.since.is_empty() => format!("removed in {gone}"),
-        Some(gone) => format!("{}; removed in {gone}", info.since),
-        None => info.since.clone(),
-    };
-    part(&mut out, "since", &since);
-    out
 }
 
 /// One line per code: the code, its class and its title.
@@ -462,64 +460,6 @@ pub fn render_list(infos: &[CodeInfo]) -> String {
         .join("\n")
 }
 
-/// The class line: class, severity, who fixes it, and whether to retry.
-fn badges(info: &CodeInfo) -> String {
-    let fixer = match info.fixer.as_deref().and_then(Fixer::parse) {
-        Some(Fixer::Person) => "you can fix it",
-        Some(Fixer::Author) => "its plugin's author fixes it",
-        Some(Fixer::H7) => "a bug in H7: h7 bug reports it",
-        Some(Fixer::Nobody) | None => "it heals itself",
-    };
-    let retry = match info.retry.as_deref().and_then(Retry::parse) {
-        Some(Retry::Yes) => "try again later",
-        Some(Retry::Auto) => "H7 retries it",
-        Some(Retry::No) | None => "trying again fails the same way",
-    };
-    let class = info.class.as_deref().unwrap_or_default();
-    let severity = info.severity.as_deref().unwrap_or_default();
-    format!("{class} · {severity} · {fixer} · {retry}")
-}
-
-/// Adds `  label:  text` to `out`, the text wrapped under itself. Blank
-/// text adds nothing, and no line ends in whitespace.
-fn part(out: &mut String, label: &str, text: &str) {
-    if text.trim().is_empty() {
-        return;
-    }
-    let head = format!("  {label}:");
-    let mut first = true;
-    for line in wrap(text, WIDTH - LABEL) {
-        out.push('\n');
-        if first {
-            out.push_str(format!("{head:LABEL$}{line}").trim_end());
-            first = false;
-        } else {
-            out.push_str(format!("{:LABEL$}{line}", "").trim_end());
-        }
-    }
-}
-
-/// `text` in lines of at most `width` characters, broken between words;
-/// a longer word has a line of its own. Its own line breaks are kept.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    for para in text.lines() {
-        let mut line = String::new();
-        for word in para.split_whitespace() {
-            let fits = line.chars().count() + 1 + word.chars().count() <= width;
-            if !line.is_empty() && !fits {
-                lines.push(std::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
-        }
-        lines.push(line);
-    }
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,21 +469,5 @@ mod tests {
         assert_eq!(distance("kitten", "sitting"), 3);
         assert_eq!(distance("", "abc"), 3);
         assert_eq!(distance("same", "same"), 0);
-    }
-
-    #[test]
-    fn wrap_breaks_between_words() {
-        assert_eq!(wrap("aa bb cc", 5), vec!["aa bb", "cc"]);
-        assert_eq!(wrap("one\ntwo", 80), vec!["one", "two"]);
-    }
-
-    #[test]
-    fn a_blank_line_in_a_text_has_no_trailing_spaces() {
-        assert_eq!(wrap("a\n\nb", 80), vec!["a", "", "b"]);
-        let mut out = String::new();
-        part(&mut out, "help", "a\n\nb");
-        assert_eq!(out.lines().count(), 4, "{out:?}");
-        assert!(out.lines().all(|l| l == l.trim_end()), "{out:?}");
-        assert!(out.lines().nth(2) == Some(""), "{out:?}");
     }
 }

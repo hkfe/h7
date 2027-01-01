@@ -15,7 +15,7 @@ import { SdkServer } from "../src/connection/sdk/server"
 import { App } from "../src/state/app"
 import type { Picture } from "../src/state/attachments"
 import { waitFor } from "./helpers"
-import { NODE, noNative, T1 } from "./sdk_fakes"
+import { NODE, noNative, T1, setStatus } from "./sdk_fakes"
 
 const T2 = `${NODE}/thread/2`
 const RED: Picture = { media_type: "image/png", data: "cmVk" }
@@ -106,7 +106,7 @@ async function world() {
   gw.handle("threads", "get", () => new Uint8Array([0x0a, 0]))
   for (const [thread, status] of [[T1, "running"], [T2, "idle"]] as const) {
     gw.set(thread, "Thread", "title", thread.slice(-1), thread)
-    gw.set(thread, "Thread", "status", status, thread)
+    setStatus(gw, thread, status)
   }
   const client = await H7Client.connect({
     endpoint: "mem:",

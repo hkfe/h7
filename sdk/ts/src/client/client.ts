@@ -30,14 +30,16 @@ import { type Mark, markFromPb, markToPb, Replica } from "../replica/replica.js"
 import { generatedNodeTypes, type NodeTypes } from "../replica/types.js"
 import { Signal } from "../signal.js"
 import { type WireConfig, wireConfig } from "../wire/config.js"
-import { Dialer, type DialFn, FATAL_CODES, type LinkStatus } from "../wire/dialer.js"
+import { Dialer, type DialFn, type LinkStatus } from "../wire/dialer.js"
 import type { ExpectedServer } from "../wire/handshake.js"
 import type { Signer } from "../wire/keys.js"
 import { dialWs } from "../wire/ws.js"
 import { Capabilities } from "./caps.js"
+import { ATTACH_FATAL } from "./problems.js"
 import { Rpc, type StreamHandle } from "./rpc.js"
 import { LogSub, SummarySub, TreeSub } from "./streams.js"
 import { type ClientWarning, Warnings } from "./warnings.js"
+import { Codes } from "../gen/errors.js"
 
 export const SDK_VERSION = "0.6.0-dev"
 /** setTimeout fires at once for a longer delay (Bun and Node). */
@@ -57,8 +59,6 @@ const DIAGNOSTICS = "diagnostics.v1"
 const REPORTS_PER_MINUTE = 30
 /** The (plugin, kind, detail) reports kept to send each once. Past it, they start again. */
 const REPORTS_KEPT = 1000
-/** Attach refusals that no retry fixes: the client closes and fires gone. */
-const ATTACH_FATAL: ReadonlySet<string> = new Set([...FATAL_CODES, "h7/denied", "h7/client_unpaired"])
 
 /** @internal The client's timers; tests shorten them. */
 export interface ClientTiming {
@@ -66,14 +66,20 @@ export interface ClientTiming {
   renewBeforeMs: number
   /** Renewals at least this far apart, so a server clock behind ours cannot make them spin. */
   renewMinMs: number
-  /** First wait after a failed renewal, doubling up to retryMaxMs. */
+  /** First wait after a failed renewal the server says may succeed later, when it names none; doubling up to retryMaxMs. */
   renewRetryMs: number
   /** First wait before a refused or ended attach is tried again, doubling up to retryMaxMs. */
   attachRetryMs: number
+  /** First wait before a sub whose stream failed with retry yes is opened again, when the failure names none; doubling up to retryMaxMs. */
+  subRetryMs: number
   retryMaxMs: number
 }
 
-const TIMING: ClientTiming = { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 5_000, attachRetryMs: 1_000, retryMaxMs: 60_000 }
+const TIMING: ClientTiming = { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 1_000, attachRetryMs: 1_000, subRetryMs: 1_000, retryMaxMs: 60_000 }
+/** A failed renewal is tried again at most this many times (error codes spec 6.5). */
+const RENEW_RETRIES = 3
+/** A sub's failed stream is opened again at most this many times in a row (error codes spec 6.5). */
+const SUB_RETRIES = 3
 
 export interface ConnectOptions {
   endpoint: string
@@ -106,7 +112,7 @@ function failureOf(e: H7Error): Failure {
 }
 
 /** Gateway codes for a prompt that is closed for every client: the answer lost, it is not an error. */
-const PROMPT_CLOSED: ReadonlySet<string> = new Set(["h7/prompt_answered", "h7/prompt_expired", "h7/prompt_unknown"])
+const PROMPT_CLOSED: ReadonlySet<string> = new Set([Codes.PROMPT_ANSWERED, Codes.PROMPT_EXPIRED, Codes.PROMPT_UNKNOWN])
 
 /**
  * The outcome of answerPrompt. `won: false` carries the gateway's own code,
@@ -147,14 +153,17 @@ export class H7Client {
   private readonly dialer: Dialer
   private readonly subs = new Set<Sub>()
   private readonly handles = new Map<Sub, StreamHandle>()
+  // A sub's retries since its stream last sent data, and the timer of the next one.
+  private readonly subRetries = new Map<Sub, { tries: number; wait: number; timer?: Timer }>()
   private attachInfo: AttachInfo | undefined
   private grantBytes: Uint8Array = new Uint8Array()
   private renewTimer: Timer | undefined
   private grantExpiresAt = 0
   private renewRetry: number
+  private renewRetries = 0
   private readonly timing: ClientTiming
   private readonly clock: Clock
-  // The renewal's timer: unref'd on the real clock, so a forgotten client cannot park the process.
+  // The renewal's and the sub retries' timers: unref'd on the real clock, so a forgotten client cannot park the process.
   private readonly renewClock: Clock
   private closing = false
   // Counts connections, so an attach loop of an old one stops.
@@ -191,6 +200,7 @@ export class H7Client {
       node: opts.client.nodeAddress(),
       gen: this.dialer.gen,
       clock: this.clock,
+      warnings: this.warnings,
       ...(opts.addressOf ? { addressOf: opts.addressOf } : {}),
     })
     this.transport = rpc
@@ -236,7 +246,7 @@ export class H7Client {
   }
 
   get info(): AttachInfo {
-    if (!this.attachInfo) throw H7Error.sdk("h7/sdk_not_attached")
+    if (!this.attachInfo) throw H7Error.sdk(Codes.SDK_NOT_ATTACHED)
     return this.attachInfo
   }
 
@@ -302,7 +312,7 @@ export class H7Client {
       const reply = await this.transport.invoke("gateway", "answer_prompt", body)
       if (fromBinary(AnswerPromptRemoteReplySchema, reply).won) return { won: true }
       // A reply that says lost without a reason: the server sent no words to show.
-      return { won: false, code: "h7/prompt_answered", message: "", next: "" }
+      return { won: false, code: Codes.PROMPT_ANSWERED, message: "", next: "" }
     } catch (e) {
       if (e instanceof H7Error && PROMPT_CLOSED.has(e.code)) return { won: false, code: e.code, message: e.message, next: e.next }
       throw e
@@ -346,7 +356,7 @@ export class H7Client {
   }
 
   async close(): Promise<void> {
-    await this.stop(H7Error.sdk("h7/sdk_closed"))
+    await this.stop(H7Error.sdk(Codes.SDK_CLOSED))
   }
 
   /** Stops everything: no more renewals, attaches or streams; subs close and a pending TreeSub.ready rejects with `why`. */
@@ -356,10 +366,11 @@ export class H7Client {
     this.renewTimer = undefined
     this.wakeAttach?.()
     for (const s of [...this.subs]) {
+      this.endSubRetry(s)
       if (s.kind === "tree") s.sub.markFailed(why)
       s.sub.close()
     }
-    this.transport.close(why.code === "h7/sdk_closed" ? undefined : why)
+    this.transport.close(why.code === Codes.SDK_CLOSED ? undefined : why)
     await this.dialer.close()
   }
 
@@ -380,7 +391,7 @@ export class H7Client {
     while (!this.closing && epoch === this.epoch) {
       const end = await this.attachOnce()
       if (!end || this.closing || epoch !== this.epoch) return
-      const why = end.error ?? H7Error.sdk("h7/sdk_not_attached", "the gateway ended the attach stream")
+      const why = end.error ?? H7Error.sdk(Codes.SDK_NOT_ATTACHED, "the gateway ended the attach stream")
       if (this.firstAttach) {
         // connect() rejects with it and closes the client.
         this.firstAttach.reject(why)
@@ -425,7 +436,11 @@ export class H7Client {
         this.attached.fire(ev.attach)
         this.firstAttach?.resolve()
         this.firstAttach = undefined
-        for (const s of this.subs) this.openSub(s)
+        for (const s of this.subs) {
+          // A new attach starts each sub's retries again.
+          this.endSubRetry(s)
+          this.openSub(s)
+        }
       } else if (ev?.failure) {
         this.failures.fire(ev.failure)
       } else if (ev?.intent) {
@@ -434,7 +449,7 @@ export class H7Client {
     }
     const err = await attach.ended
     // A drop (the next connection attaches again) or our own close.
-    if (err?.code === "h7/sdk_reconnected" || err?.code === "h7/sdk_closed") return undefined
+    if (err?.code === Codes.SDK_RECONNECTED || err?.code === Codes.SDK_CLOSED) return undefined
     // The link is up but this attach is over: no remotes on it, no new subs until the next one.
     this.attachedNow = false
     this.transport.setAttach(undefined)
@@ -472,6 +487,7 @@ export class H7Client {
 
   private drop(s: Sub): void {
     this.subs.delete(s)
+    this.endSubRetry(s)
     this.handles.get(s)?.cancel()
     this.handles.delete(s)
   }
@@ -501,6 +517,8 @@ export class H7Client {
     for await (const item of h.items) {
       const ev = this.event(item)
       if (!ev) continue
+      // Data on the stream starts the sub's retries again.
+      if (ev.tree || ev.summary || ev.log) this.endSubRetry(s)
       if (s.kind === "tree" && ev.tree) {
         s.sub.replica.apply(ev.tree)
         if (ev.tree.live) s.sub.markReady()
@@ -520,22 +538,57 @@ export class H7Client {
         if (ev.log.live) s.sub.isLive = true
         s.sub.batches.fire({ reset: ev.log.reset, live: ev.log.live, entries, ...(s.sub.headMark ? { head: s.sub.headMark } : {}) })
       } else if (ev.failure) {
-        this.subFailed(s, new H7Error(ev.failure.code, ev.failure.message, { next: ev.failure.next, retryAfterMs: Number(ev.failure.retryAfterMs) }))
+        const f = ev.failure
+        this.subFailed(s, new H7Error(f.code, f.message, { next: f.next, retryAfterMs: Number(f.retryAfterMs), problem: f.problem, from: "server", warnings: this.warnings }))
       }
     }
     const err = await h.ended
     // Not current: this client replaced or dropped the stream itself.
     const current = this.handles.get(s) === h
     if (current) this.handles.delete(s)
-    if (s.sub.closed || err?.code === "h7/sdk_reconnected" || err?.code === "h7/sdk_closed") return
+    if (s.sub.closed || err?.code === Codes.SDK_RECONNECTED || err?.code === Codes.SDK_CLOSED) return
     if (!err && !current) return
-    this.subFailed(s, err ?? H7Error.sdk("h7/sdk_closed", `the gateway ended the ${s.kind} stream; the next attach opens it again`))
+    this.subFailed(s, err ?? H7Error.sdk(Codes.SDK_CLOSED, `the gateway ended the ${s.kind} stream; the next attach opens it again`))
   }
 
-  /** A refusal or end of a sub's stream, with the server's code and message, on the sub's failed signal. */
+  /**
+   * A refusal or end of a sub's stream, with the server's code and message,
+   * on the sub's failed signal. A tree's ready rejects only when no retry
+   * follows.
+   */
   private subFailed(s: Sub, e: H7Error): void {
     s.sub.failed.fire(e)
+    if (this.retrySub(s, e)) return
     if (s.kind === "tree") s.sub.markFailed(e)
+  }
+
+  /**
+   * Opens a sub's stream again after a failure with retry yes (error codes
+   * spec 6.5): at most 3 times in a row, waits doubling from its
+   * retry_after_ms or subRetryMs. False when no retry follows.
+   */
+  private retrySub(s: Sub, e: H7Error): boolean {
+    if (e.retry !== "yes" || this.closing || s.sub.closed) return false
+    const r = this.subRetries.get(s) ?? { tries: 0, wait: this.timing.subRetryMs }
+    // One failure can come as a Failure event and then as the stream's end: one retry for both.
+    if (r.timer) return true
+    if (r.tries >= SUB_RETRIES) return false
+    r.tries++
+    const wait = r.tries === 1 && e.retryAfterMs ? e.retryAfterMs : r.wait
+    r.wait = Math.min(wait * 2, this.timing.retryMaxMs)
+    r.timer = this.renewClock.setTimer(() => {
+      r.timer = undefined
+      // Off the attach, the next attach opens it.
+      if (this.attachedNow && this.subs.has(s) && !s.sub.closed) this.openSub(s)
+    }, Math.min(wait, MAX_TIMEOUT_MS))
+    this.subRetries.set(s, r)
+    return true
+  }
+
+  /** Cancels a sub's pending retry and forgets its count. */
+  private endSubRetry(s: Sub): void {
+    this.subRetries.get(s)?.timer?.cancel()
+    this.subRetries.delete(s)
   }
 
   private scheduleRenew(expiresMs: bigint): void {
@@ -543,6 +596,7 @@ export class H7Client {
     if (expiresMs === 0n || this.closing) return
     this.grantExpiresAt = Number(expiresMs)
     this.renewRetry = this.timing.renewRetryMs
+    this.renewRetries = 0
     // At least renewMinMs apart, so a server clock behind ours cannot make it spin.
     this.armRenew(Math.max(this.timing.renewMinMs, this.grantExpiresAt - this.clock.now() - this.timing.renewBeforeMs))
   }
@@ -553,16 +607,25 @@ export class H7Client {
     this.renewTimer = this.renewClock.setTimer(() => void this.renewNow(), Math.min(wait, MAX_TIMEOUT_MS))
   }
 
-  /** A scheduled renewal; a failure fires failures and tries again with backoff, kept before the expiry. */
+  /**
+   * A scheduled renewal; a failure fires failures. Only a failure with retry
+   * yes is tried again (error codes spec 6.5): at most 3 times, waits
+   * doubling from its retry_after_ms or renewRetryMs, kept before the expiry.
+   * A dropped link (h7/sdk_closed) is not tried again here: the next attach
+   * brings a new grant.
+   */
   private async renewNow(): Promise<void> {
     if (this.closing) return
     try {
       await this.renewGrant()
     } catch (e) {
       if (this.closing) return
-      this.failures.fire(failureOf(asH7(e)))
-      let wait = this.renewRetry
-      this.renewRetry = Math.min(this.renewRetry * 2, this.timing.retryMaxMs)
+      const err = asH7(e)
+      this.failures.fire(failureOf(err))
+      if (err.retry !== "yes" || err.code === Codes.SDK_CLOSED || this.renewRetries >= RENEW_RETRIES) return
+      this.renewRetries++
+      let wait = this.renewRetries === 1 && err.retryAfterMs ? err.retryAfterMs : this.renewRetry
+      this.renewRetry = Math.min(wait * 2, this.timing.retryMaxMs)
       const left = this.grantExpiresAt - this.clock.now()
       if (left > 0) wait = Math.max(1, Math.min(wait, Math.floor(left / 2)))
       this.armRenew(wait)

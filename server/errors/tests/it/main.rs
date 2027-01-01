@@ -10,6 +10,7 @@ mod hook;
 mod kernel_codes;
 mod once;
 mod plugin_code;
+mod problem;
 mod registry;
 mod registry_install;
 mod render;

@@ -13,7 +13,7 @@ import { NODE } from "./sdk_fakes"
 let w: Awaited<ReturnType<typeof openSdkWindow>>
 afterEach(() => w.end())
 
-type Answer = { handled: boolean; text?: string } | Error
+type Answer = { handled: boolean; text?: string; send?: string } | Error
 
 /** A window on thread 1, or on the home screen, whose server lists `/usage` of a plugin and its own `/version`. */
 async function world({ home = false } = {}) {
@@ -53,6 +53,29 @@ test("a plugin's command runs for the thread, and never goes to the agent as wor
   expect(one.app.composer.said!.text).toContain("has no /usage any more")
   expect(one.app.composer.draft.text).toBe("/usage")
   expect(one.sent).toEqual([])
+})
+
+test("what a command has for the agent goes in its place, and is the row shown", async () => {
+  const one = await world()
+  one.answer = { handled: false, send: "Look at the usage of this week." }
+  await one.enter("/usage 7d")
+  await waitFor(() => one.sent.length === 1, "the words sent")
+  expect(one.sent).toEqual(["Look at the usage of this week."])
+  expect(one.app.sends.all.map(({ message }) => message.text)).toEqual(["Look at the usage of this week."])
+  expect(one.app.composer.draft.text).toBe("")
+})
+
+test("/quit closes the window, in a chat and without one", async () => {
+  for (const home of [false, true]) {
+    const one = await world({ home })
+    let closed = 0
+    one.app.native.closeWindow = async () => void closed++
+    await one.enter("/quit")
+    await waitFor(() => closed === 1, "the window closed")
+    expect([one.ran, one.sent]).toEqual([[], []])
+    delete one.app.native.closeWindow
+    if (!home) w.end()
+  }
 })
 
 test("what a command of H7's says shows in the chat it was asked in", async () => {

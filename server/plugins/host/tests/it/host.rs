@@ -101,6 +101,12 @@ async fn a_stopped_plugin_lists_its_hold_and_next_step() {
     );
     assert!(p.next.starts_with("it restarts in 30 s"), "{}", p.next);
     assert_eq!((p.code.as_str(), p.restarts), ("h7/plugin_error", 1));
+    // The envelope beside the old strings, from the plugin.
+    let problem = p.problem.expect("a stopped plugin carries problem");
+    assert_eq!(
+        (problem.code.as_str(), problem.from.as_str()),
+        ("h7/plugin_error", "plugin:crash")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -224,6 +230,12 @@ async fn a_plugin_its_set_refuses_is_listed_broken_with_dep_missing() {
     assert_eq!(
         (user.status.as_str(), user.code.as_str()),
         ("broken", "h7/dep_missing")
+    );
+    // A renamed code: the old name in `code`, the new in `problem.code`.
+    let problem = user.problem.expect("a broken plugin carries problem");
+    assert_eq!(
+        (problem.code.as_str(), problem.from.as_str()),
+        ("h7/plugin_dep_missing", "plugin:user")
     );
     assert!(h.store.last(&addr("user"), "plugins.started").is_none());
 }

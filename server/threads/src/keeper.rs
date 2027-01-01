@@ -19,7 +19,7 @@ use h7_kernel::{
     Address, Body, ChainHead, Envelope, Grant, Kernel, Kind, LogEntry, SendError, verify_chain,
 };
 use h7_placement::{NodeAdvert, PlacementMsg, placement_address};
-use h7_services_api::pb;
+use h7_services_api::{pb, problem};
 use h7_statetree::replicator::{NoticeSink as TreeNoticeSink, supervise};
 use prost::Message;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
@@ -144,6 +144,16 @@ pub struct OpenNotice {
 /// A notice's words: whom it is about, then what happened.
 fn message_of(about: &Address, detail: &str) -> String {
     format!("{about}: {detail}")
+}
+
+/// Writes a notice kept from windows to server.log at its severity's
+/// level (error codes spec 6.3).
+fn log_at(level: &str, code: &str, addr: &Address, detail: &str) {
+    match level {
+        "info" => tracing::info!(code, addr = %addr, "a notice for the log only: {detail}"),
+        "warn" => tracing::warn!(code, addr = %addr, "a notice for the log only: {detail}"),
+        _ => tracing::error!(code, addr = %addr, "a notice for the log only: {detail}"),
+    }
 }
 
 /// Whom the words `message_of` made are about.
@@ -606,13 +616,25 @@ impl Keeper {
         self.seen.insert(key, now_ms);
         self.notices += 1;
         let next = next.unwrap_or_else(|| registry().by_text(code).map_or("", |s| s.next));
+        let raised = message_of(addr, &detail);
+        let envelope = problem::notice_problem(code, &raised, next, None, problem::FROM_SERVER);
+        // A `log` code never becomes a notice (error codes spec 6.6).
+        if problem::log_only(&envelope) {
+            return log_at(problem::level_of(envelope.severity), code, addr, &detail);
+        }
         tracing::warn!(code, addr = %addr, detail = %detail, "notice");
         let ev = pb::tree::NoticeEvent {
             id: id.unwrap_or_else(|| format!("n{}-{}", now_ms, self.notices)),
-            level: "warn".into(),
-            code: code.into(),
-            message: message_of(addr, &detail),
+            level: problem::level_of(envelope.severity).into(),
+            code: problem::legacy_code(&envelope.code).into(),
+            // The shown text, with the address `about` reads back.
+            message: if envelope.message == raised {
+                raised
+            } else {
+                message_of(addr, &envelope.message)
+            },
             next: next.into(),
+            problem: Some(envelope),
         };
         let (id, about) = (ev.id.clone(), addr.to_string());
         if let Err(e) = self.actions.record(tree::NOTICE, ev.encode_to_vec()).await {
