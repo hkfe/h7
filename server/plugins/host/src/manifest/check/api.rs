@@ -34,6 +34,7 @@ pub(crate) const RUNTIME_MEMBERS: &[(&str, &[&str])] = &[
     ("net", &["Get", "Post"]),
     ("plugins", &["Export", "Get", "Interface", "Stale"]),
     ("secrets", &["Get"]),
+    ("tools", &["Handle"]),
 ];
 
 /// The scope `Session:SetMode` needs for this mode.

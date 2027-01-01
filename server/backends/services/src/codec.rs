@@ -91,7 +91,8 @@ fn natural_kind(body: &RecordBody) -> Option<&'static str> {
             | EventBody::ToolOutput { .. }
             | EventBody::ModelsOffered { .. }
             | EventBody::CommandsOffered { .. }
-            | EventBody::SelectionReported { .. } => return None,
+            | EventBody::SelectionReported { .. }
+            | EventBody::ToolPrecheck { .. } => return None,
         },
         RecordBody::AgentStarted { .. } => kinds::AGENT_STARTED,
         RecordBody::AgentReopened { .. } => kinds::AGENT_REOPENED,
@@ -469,6 +470,7 @@ fn event(
         EventBody::ModelsOffered { .. } => return Err(live_only("models_offered")),
         EventBody::CommandsOffered { .. } => return Err(live_only("commands_offered")),
         EventBody::SelectionReported { .. } => return Err(live_only("selection_reported")),
+        EventBody::ToolPrecheck { .. } => return Err(live_only("tool_precheck")),
     })
 }
 

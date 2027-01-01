@@ -641,6 +641,13 @@ impl PluginsServiceActor {
             .ok()
             .and_then(|a| a.id().map(String::from))
             .unwrap_or_else(|| req.prompt.clone());
+        // A pack view (plugin API v3 spec 11.3): the answer is the ids
+        // the person accepted; its node is the host's, not a log entry.
+        let host = crate::host::PluginHost(Arc::clone(&self.state));
+        let answer = (!req.timed_out).then_some(req.answer.as_deref().unwrap_or("[]"));
+        if host.pack_answered(&key, answer).await {
+            return Ok(Vec::new());
+        }
         let Some((yes_word, tx)) = lock(&self.state.asks).remove(&key) else {
             return Ok(Vec::new());
         };
@@ -869,8 +876,16 @@ async fn update(
     let r: UpdateRequest = decode(args)?;
     let consent = consent(ctx, state);
     match state.installer.update(r.name.as_deref(), &consent).await {
-        Ok(updated) => {
+        Ok(done) => {
+            let updated: Vec<String> = done.iter().map(|u| u.name.clone()).collect();
             host.adopt(&updated).await;
+            // The update notice: what each grant gained and lost, in the
+            // plugin's log, after the new build's start.
+            for u in &done {
+                if let Some(line) = u.notice() {
+                    (state.shared.books).with(&u.name, |b| b.write(Level::Info, &line));
+                }
+            }
             Ok(UpdateReply { updated }.encode_to_vec())
         }
         Err(e) => {

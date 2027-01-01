@@ -2,7 +2,7 @@
 [service]
 name = "Plugin"
 key = "plugin"
-version = "1.3.0"
+version = "1.4.0"
 doc = """What every plugin actor answers (spec 12), at h7://<owner>/<node>/plugin/<name>.
 Clients run commands and keys through it; plugins call each other's exports through it.
 Plugins never get this service from h7:GetService."""
@@ -37,7 +37,7 @@ errors = ["h7/plugin_stopped"]
 
 [calls.ui_event]
 doc = "A person used an input of one of the plugin's UI mounts (spec 9.6): runs the node's handler or sets its value. Sent to the mount owner's address, so a plugin only gets events for its own UI."
-args = { mount = { n = 1, type = "string" }, path = { n = 2, type = "string" }, kind = { n = 3, type = "string", doc = "press, toggle, select, change or submit." }, value = { n = 4, type = "string", doc = "toggle: true or false; select: the entry id; change: the new text; press and submit: empty." }, thread = { n = 5, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 6, type = "intents.Caller?", doc = "The window that used the input, stamped by the gateway; the handler's UI defaults to it." } }
+args = { mount = { n = 1, type = "string" }, path = { n = 2, type = "string" }, kind = { n = 3, type = "string", doc = "press, toggle, select, change or submit; or, to a picker provider's mount (plugin API v3 9.3), ask_shown, ask_query or ask_highlight." }, value = { n = 4, type = "string", doc = "toggle: true or false; select: the entry id; change: the new text; press and submit: empty; ask_shown, ask_query and ask_highlight: the event as a JSON object." }, thread = { n = 5, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 6, type = "intents.Caller?", doc = "The window that used the input, stamped by the gateway; the handler's UI defaults to it." } }
 returns = { handled = { n = 1, type = "bool" } }
 requires = { tool = "plugin:ui" }
 errors = ["h7/plugin_stopped", "h7/plugin_ui_unknown"]
@@ -48,6 +48,13 @@ args = { prompt = { n = 1, type = "address", doc = "The ask's Prompt node." }, q
 returns = { choices = { n = 1, type = "list<intents.AskChoice>", doc = "At most 200." }, more = { n = 2, type = "bool", doc = "A next page has more." } }
 requires = { tool = "plugin:ui" }
 errors = ["h7/plugin_stopped", "h7/prompt_unknown"]
+
+[calls.complete]
+doc = "Completes one argument of one of the plugin's commands (plugin API v3 10.1): the plugin's completer runs with what is typed so far. A client calls it for an argument whose complete is true."
+args = { name = { n = 1, type = "string", doc = "The command, as the plugin knows it: no slash, no <plugin>: prefix, not an alias." }, arg = { n = 2, type = "string", doc = "The argument's name." }, partial = { n = 3, type = "string", doc = "What the person typed of it so far; empty for all." }, thread = { n = 4, type = "address?", doc = "The thread the client shows, if any." }, caller = { n = 5, type = "intents.Caller?", doc = "The window that completes, stamped by the gateway." } }
+returns = { choices = { n = 1, type = "list<intents.AskChoice>", doc = "At most 200; empty when the plugin completes nothing for it." } }
+requires = { tool = "plugin:command" }
+errors = ["h7/plugin_stopped"]
 
 [calls.reply]
 doc = "The prompt desk's answer to one of the plugin's asks (prompt.reply, contract spec 5.4): the first answer settles it, and its live Prompt node goes."

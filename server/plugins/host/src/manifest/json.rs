@@ -114,6 +114,10 @@ fn setting_json(s: &Setting, schema: u32) -> J {
     }
     if schema >= 3 {
         out.insert("folder".into(), J::Bool(s.folder));
+        out.insert("thread".into(), J::Bool(s.thread));
+        if let Some(l) = s.loosens {
+            out.insert("loosens".into(), J::Bool(l));
+        }
     }
     J::Object(out)
 }
@@ -184,6 +188,28 @@ pub fn to_json(m: &Manifest) -> J {
                 ("description", Some(J::from(c.description.clone()))),
                 ("usage", c.usage.clone().map(J::from)),
                 ("needs_thread", c.needs_thread.map(J::from)),
+                ("category", c.category.clone().map(J::from)),
+                ("aliases", (!c.aliases.is_empty()).then(|| json!(c.aliases))),
+                ("hidden", c.hidden.map(J::from)),
+                (
+                    "args",
+                    (!c.args.is_empty()).then(|| {
+                        J::Array(
+                            c.args
+                                .iter()
+                                .map(|a| {
+                                    object(vec![
+                                        ("name", Some(J::from(a.name.clone()))),
+                                        ("kind", Some(J::from(a.kind.clone()))),
+                                        ("required", a.required.then_some(J::Bool(true))),
+                                        ("complete", a.complete.then_some(J::Bool(true))),
+                                        ("doc", a.doc.clone().map(J::from)),
+                                    ])
+                                })
+                                .collect(),
+                        )
+                    }),
+                ),
             ]);
             (k.clone(), v)
         })
@@ -238,10 +264,13 @@ pub fn to_json(m: &Manifest) -> J {
         .collect();
     let tools: Map<String, J> = (m.tools.iter())
         .map(|(k, t)| {
-            (
-                k.clone(),
-                json!({"description": t.description, "read_only": t.read_only, "timeout_ms": t.timeout_ms, "input": t.input}),
-            )
+            let mut out = json!({"description": t.description, "read_only": t.read_only, "timeout_ms": t.timeout_ms, "input": t.input});
+            for (key, text) in [("model_doc", &t.model_doc), ("confirm", &t.confirm)] {
+                if let (Some(text), Some(o)) = (text, out.as_object_mut()) {
+                    o.insert(key.to_string(), J::from(text.clone()));
+                }
+            }
+            (k.clone(), out)
         })
         .collect();
     let hooks: Map<String, J> = (m.hooks.iter())

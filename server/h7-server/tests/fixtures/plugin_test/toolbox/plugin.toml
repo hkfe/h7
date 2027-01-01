@@ -1,0 +1,49 @@
+schema = 4
+name = "toolbox"
+version = "1.0.0"
+description = "The plugin test harness's fixture for model tools"
+
+[services]
+tools = { version = "^1" }
+
+[load]
+eager = true
+
+[tools.echo]
+description = "Says the text back"
+model_doc = "Returns the text it is given."
+confirm = "Echo {text}"
+input = { type = "object", properties = { text = { type = "string" } } }
+
+[tools.count]
+description = "Counts the words"
+input = { type = "object", properties = { text = { type = "string" } } }
+
+[tools.nope]
+description = "Always says no"
+
+[tools.busy]
+description = "Never answers in time"
+timeout_ms = 50
+
+[tools.broken]
+description = "Raises an error with no code"
+
+[tools.limited]
+description = "Raises the plugin's own coded error"
+
+[tools.odd]
+description = "Returns what is not a tool's output"
+
+[tools.lost]
+description = "Has no handler"
+
+[errors.rate_limited]
+title = "Slow down"
+message = "wait {seconds} s"
+next = "try again in a minute"
+class = "network"
+severity = "warn"
+fixer = "person"
+retry = "yes"
+fields = ["seconds"]

@@ -121,11 +121,11 @@ export const SERVER_VERBS: readonly string[] = ["list", "install", "update", "re
 /** `h7 plugin` commands the Python handler runs: registry reads, no server. */
 export const PKG_VERBS: readonly string[] = ["search", "info"]
 /** `h7 plugin` commands the h7-server binary runs itself (`h7-server plugin <command>`), with no server running. */
-export const CLI_VERBS: readonly string[] = ["test", "new", "check", "pack", "publish", "defaults"]
+export const CLI_VERBS: readonly string[] = ["test", "dry-run", "new", "check", "pack", "publish", "defaults"]
 
 export const PLUGIN_USAGE = `usage: h7 plugin list | install <name> [version] | update [name] | remove <name> | reload <name> | log <name> [lines]
        h7 plugin search <words> | info <name>
-       h7 plugin test [dir] [--json] [-k <text>]
+       h7 plugin test [dir] [--json] [-k <text>] | dry-run [dir] [--json]
        h7 plugin new <name> [--dir <parent>] | check [--json] [--strict] [dir...]
        h7 plugin pack [dir] [--out <dir>] [--json] | publish [dir] --dry-run [--out <dir>]
        h7 plugin defaults [--json] | reset-defaults [name...]`

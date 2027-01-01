@@ -45,9 +45,9 @@ class LibraryError(Exception):
 
 #: How each tier is shown (spec 9.2).
 TIERS = {
-    "official": ("◆ official", "Made by H7's maintainers, signed with H7's release key."),
-    "verified": ("✓ verified", "A maintainer checked the publisher and reviewed the plugin."),
-    "community": ("community", "Passed the registry's automated checks and a first review."),
+    "official": ("Official", "Made by H7's maintainers, signed with H7's release key."),
+    "verified": ("Verified", "A maintainer checked the publisher and reviewed the plugin."),
+    "community": ("Community", "Passed the registry's automated checks and a first review."),
 }
 
 #: What each service lets a plugin do, in plain words (spec 5.1).
@@ -196,15 +196,64 @@ def old_h7(plugin: dict) -> Optional[str]:
     return h7 if isinstance(h7, str) and h7.strip() else None
 
 
+def status(plugin: dict) -> str:
+    """Where a plugin stands: "old" (built for an older H7), "default"
+    (ships with H7) or "library" (one install away)."""
+    if old_h7(plugin):
+        return "old"
+    return "default" if plugin.get("default") else "library"
+
+
+#: Each status's words, on cards, filters and the detail page.
+STATUS = {"default": "Ships with H7", "library": "In the library", "old": "For an older H7"}
+
+
+def status_label(plugin: dict) -> str:
+    h7 = old_h7(plugin)
+    return f"For {built_for(h7)}" if h7 else STATUS[status(plugin)]
+
+
 def badge(plugin: dict) -> str:
+    """The tier badge, then a chip for a default plugin or one built for an
+    older H7."""
     t = tier(plugin)
-    out = f'<span class="badge {esc(t)}" title="{esc(TIERS[t][1])}">{esc(TIERS[t][0])}</span>'
+    out = f'<span class="pl-tier {esc(t)}" title="{esc(TIERS[t][1])}">{esc(TIERS[t][0])}</span>'
     if plugin.get("default"):
-        out += ' <span class="tag">default</span>'
+        out += ' <span class="pl-chip on"><i></i>Ships with H7</span>'
     h7 = old_h7(plugin)
     if h7:
-        out += f' <span class="tag old" title="Runs on H7 {esc(h7)} only">for {esc(built_for(h7))}</span>'
+        out += f' <span class="pl-chip old" title="Runs on H7 {esc(h7)} only"><i></i>for {esc(built_for(h7))}</span>'
     return out
+
+
+def publisher(plugin: dict) -> str:
+    version = latest(plugin)
+    names = [a for a in version.get("authors") or [] if isinstance(a, str) and a.strip()]
+    if names == ["h7"]:
+        return "H7"
+    return ", ".join(names) or "Unknown"
+
+
+def monogram(name: str, big: bool = False) -> str:
+    """The plugin's icon: its first letter on a tile. The registry carries
+    no icons yet, so every plugin gets one drawn from its name."""
+    cls = "pl-icon big" if big else "pl-icon"
+    # A stable shade per name, from the site's greys, so neighbours differ.
+    shade = sum(ord(c) for c in name) % 4
+    return f'<span class="{cls} s{shade}" aria-hidden="true">{esc(name[:1].upper())}</span>'
+
+
+def install_command(name: str, plugin: dict) -> str:
+    return f"h7 plugin reset-defaults {name}" if plugin.get("default") and not old_h7(plugin) else f"h7 plugin install {name}"
+
+
+def copy_line(command: str) -> str:
+    """A command on one line with a copy button (site/plugins.js shows the
+    button where the clipboard works)."""
+    return (
+        f'<div class="pl-cmd"><code><span class="pr" aria-hidden="true">$ </span>{esc(command)}</code>'
+        f'<button type="button" class="pl-copy" data-copy="{esc(command)}" hidden>Copy</button></div>'
+    )
 
 
 def _words(items) -> str:
@@ -314,29 +363,13 @@ def readme_html(name: str, text: str, shots: List[str]) -> str:
     """The README in the docs' Markdown subset. An image becomes a link to
     the screenshot (they are shown above it); links go through
     link_fixer."""
+    lines = text.lstrip("\ufeff").split("\n")
+    if lines and lines[0].strip().lower() in (f"# {name}", f"# h7-{name}"):
+        text = "\n".join(lines[1:])
     body, _ = markdown.render(unimage(text), link_fixer(name, shots))
     body = scope_ids(body, "readme--")
     # The page has its own h1; the README's headings start at h2.
     return re.sub(r"<(/?)h1([ >])", r"<\1h2\2", body)
-
-
-def install_html(name: str, plugin: dict) -> str:
-    h7 = old_h7(plugin)
-    if h7:
-        return (
-            f"<p><b>For {esc(built_for(h7))}.</b> Built on that H7's services, it does not start on"
-            f" other H7s, and they do not install it. On {esc(built_for(h7))}:</p>"
-            f"<pre><code>h7 plugin install {esc(name)}</code></pre>"
-        )
-    if plugin.get("default"):
-        return (
-            "<p>Installed with H7. To bring it back after removing it:</p>"
-            f"<pre><code>h7 plugin reset-defaults {esc(name)}</code></pre>"
-        )
-    return (
-        f"<pre><code>h7 plugin install {esc(name)}</code></pre>"
-        "<p>Or press <code>i</code> on it in <code>/plugins</code>, Browse.</p>"
-    )
 
 
 def versions_html(name: str, plugin: dict, shots: List[str]) -> str:
@@ -369,102 +402,131 @@ def versions_html(name: str, plugin: dict, shots: List[str]) -> str:
     return "\n".join(rows)
 
 
-def facts_html(name: str, plugin: dict, names: set) -> str:
-    version = latest(plugin)
-    h7 = version.get("h7") if isinstance(version.get("h7"), dict) else {}
-    deps = version.get("dependencies") if isinstance(version.get("dependencies"), dict) else {}
-    rows = [
-        ["version", f"<code>{esc(plugin['latest'])}</code>"],
-        ["by", esc(", ".join(a for a in version.get("authors") or [] if isinstance(a, str)) or "?")],
-        ["needs H7", f"<code>{esc(h7['min'])}</code> or newer" if h7.get("min") else "any"],
-        ["license", esc(version.get("license") or "?")],
-        [
-            "categories",
-            ", ".join(f'<a href="/plugins/category/{esc(slug(c))}">{esc(c)}</a>' for c in categories(version)),
-        ],
-    ]
-    if deps:
-        rows.append(
-            [
-                "requires",
-                ", ".join(
-                    f'<a href="/plugins/{esc(d)}">{esc(d)}</a>' if d in names else esc(d) for d in sorted(deps)
-                ),
-            ]
-        )
-    repo = version.get("repository")
-    if isinstance(repo, str) and repo.startswith("https://"):
-        rows.append(["source", f'<a href="{esc(repo)}">{esc(repo)}</a>'])
-    body = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
-    return f'<div class="table"><table class="facts"><tbody>{body}</tbody></table></div>'
+#: Services that reach past H7's own screen: shown in orange.
+POWERFUL = {"approvals", "exec", "history", "agents", "model", "net", "fs", "secrets", "tools"}
+
+BRAND_ROWS = ("XX.....XXXXXX", "XX.....XXXXXX", "XXXXX......XX", "XX..XX....XX.") + ("XX..XX...XX..",) * 4
 
 
-def tabs(name: str, current: str) -> str:
-    """The about and health tabs of one plugin's pages."""
-    links = []
-    for tab, url in (("about", f"/plugins/{esc(name)}"), ("health", f"/plugins/{esc(name)}/health")):
-        attr = ' aria-current="page"' if tab == current else ""
-        links.append(f'<a href="{url}"{attr}>{tab}</a>')
-    return '<nav class="tabs" aria-label="Pages of this plugin">' + " ".join(links) + "</nav>"
-
-
-def plugin_page(name: str, plugin: dict, readme: Optional[str], names: set) -> str:
-    version = latest(plugin)
-    parts = [
-        f"<h1>{esc(name)} {badge(plugin)}</h1>",
-        tabs(name, "about"),
-        f'<p class="lede">{esc(version.get("description", ""))}</p>',
-        facts_html(name, plugin, names),
-        '<h2 id="install">Install</h2>',
-        install_html(name, plugin),
-        '<h2 id="services">What it can do</h2>',
-    ]
-    lines = service_lines(version)
-    if lines:
-        parts.append("<p>The services it uses, and what each lets it do:</p><ul class=\"services\">")
-        parts += [f"<li>{line}</li>" for line in lines]
-        parts.append("</ul>")
-    else:
-        parts.append("<p>Nothing beyond showing its own text: it asks for no services.</p>")
-    shots = screenshots(version)
-    if shots:
-        parts.append('<h2 id="screenshots">Screenshots</h2><div class="shots">')
-        for shot in shots:
-            src = f"/plugins/{esc(name)}/{esc(shot)}"
-            parts.append(f'<a href="{src}"><img src="{src}" alt="{esc(name)}: {esc(shot[7:])}" loading="lazy"></a>')
-        parts.append("</div>")
-    if readme is not None:
-        parts.append('<h2 id="readme">README</h2>')
-        parts.append(readme_html(name, readme, shots))
-    parts.append('<h2 id="versions">Versions</h2>')
-    parts.append(versions_html(name, plugin, shots))
-    return "\n".join(parts)
-
-
-def health_page(name: str, plugin: dict) -> str:
-    """The health tab: site/plugins.js fills #health from the collector."""
-    return "\n".join(
-        [
-            f"<h1>{esc(name)} {badge(plugin)}</h1>",
-            tabs(name, "health"),
-            '<p class="lede">How this plugin runs for the people who share plugin reports '
-            "(the setting <code>telemetry/plugin_reports</code>, off by default): errors, stack frames, "
-            "refusals, health checks and hook faults, per version and day, for the last 90 days. "
-            "No install, person or message is in them.</p>",
-            f'<div id="health" data-plugin="{esc(name)}"><p>Health needs JavaScript; '
-            # A full URL: the link check does not follow it, and api/ is not a page.
-            f'the same figures are at <a href="https://h7.adam.lol/api/plugin-reports/{esc(name)}">'
-            f"h7.adam.lol/api/plugin-reports/{esc(name)}</a>.</p></div>",
-        ]
+def mark(width: int, height: int, fill: str = "currentColor", cls: str = "") -> str:
+    rects = "".join(
+        f'<rect x="{x}" y="{y}" width=".9" height=".9"/>'
+        for y, row in enumerate(BRAND_ROWS)
+        for x, c in enumerate(row)
+        if c == "X"
+    )
+    klass = f' class="{cls}"' if cls else ""
+    return (
+        f'<svg{klass} viewBox="0 0 12.9 7.9" width="{width}" height="{height}" fill="{fill}" '
+        f'shape-rendering="crispEdges" aria-hidden="true" focusable="false">{rects}</svg>'
     )
 
 
+OUT = (
+    '<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" '
+    'aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg>'
+)
+
+CURRENT = ' aria-current="page"'
+HOT = ' class="hot"'
+NAV = (("/docs/", "Docs"), ("/plugins/", "Plugins"), ("/roadmap/", "Roadmap"), ("/changelog/", "Changelog"))
+
+
+def _nav_links() -> str:
+    return "".join(
+        f'<a href="{url}"{CURRENT if text == "Plugins" else ""}>{text}</a>' for url, text in NAV
+    )
+
+
+def masthead() -> str:
+    """The site's header (site-next's design: /home.css and /pages.css)."""
+    return f"""<div class="masthead">
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home">{mark(52, 32)}</a>
+    <nav class="top-nav" aria-label="Site">{_nav_links()}</nav>
+    <div class="top-end">
+      <a class="top-gh" href="{GITHUB}">GitHub{OUT}</a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">{_nav_links()}<a href="{GITHUB}">GitHub{OUT}</a></nav>
+      </details>
+    </div>
+  </header>
+</div>"""
+
+
+def footer() -> str:
+    links = "".join(f'<a href="{u}">{t}</a>' for u, t in NAV) + f'<a href="/status/">Status</a><a href="{GITHUB}">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>'
+    return f"""<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home">{mark(208, 128, "#ff6a1f", "footmark")}</a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">{links}</nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>"""
+
+
+def service_names(version: dict) -> List[str]:
+    services = version.get("services")
+    if isinstance(services, dict):
+        return sorted(services)
+    permissions = version.get("permissions")
+    if isinstance(permissions, dict):
+        return sorted(k for k, v in permissions.items() if v is not False)
+    return []
+
+
+def powerful(version: dict, name: str) -> bool:
+    services = version.get("services") if isinstance(version.get("services"), dict) else {}
+    spec = services.get(name) if isinstance(services.get(name), dict) else {}
+    return name in POWERFUL or "bypass" in (spec.get("scopes") or []) or name in ("run", "bypass")
+
+
+def service_tags(version: dict, limit: int = 4) -> str:
+    names = service_names(version)
+    if not names:
+        return '<span class="pl-svc none">no services</span>'
+    shown = "".join(
+        f'<span class="pl-svc{" hot" if powerful(version, n) else ""}">{esc(n)}</span>' for n in names[:limit]
+    )
+    if len(names) > limit:
+        shown += f'<span class="pl-svc more">+{len(names) - limit}</span>'
+    return shown
+
+
+# ---------------------------------------------------------------- browse
+
+
 def card(name: str, plugin: dict) -> str:
+    """One plugin in the grid. The name is the card's link (stretched over
+    it by style); the copy button sits above that link."""
     version = latest(plugin)
     words = " ".join([name, str(version.get("description", ""))] + [str(k) for k in version.get("keywords") or []])
+    cats = categories(version)
+    st = status(plugin)
+    foot = copy_line(install_command(name, plugin)) if st == "library" else ""
     return (
-        f'<li data-search="{esc(words.lower())}"><a href="/plugins/{esc(name)}">{esc(name)}</a> {badge(plugin)}'
-        f' <span class="desc">{esc(version.get("description", ""))}</span></li>'
+        f'<li class="pl-card" data-search="{esc(words.lower())}" data-name="{esc(name)}" data-status="{st}"'
+        f' data-cats="{esc(" ".join(slug(c) for c in cats))}">'
+        f'<div class="pl-card-top">{monogram(name)}<div class="pl-card-id">'
+        f'<h3><a href="/plugins/{esc(name)}">{esc(name)}</a></h3>'
+        f'<p class="pl-by">{esc(publisher(plugin))} <span class="pl-tier {esc(tier(plugin))}" title="{esc(TIERS[tier(plugin)][1])}">{esc(TIERS[tier(plugin)][0])}</span></p>'
+        f"</div><span class=\"pl-ver\">v{esc(plugin['latest'])}</span></div>"
+        f'<p class="pl-desc">{esc(version.get("description", ""))}</p>'
+        f'<div class="pl-svcs" aria-label="Services it uses">{service_tags(version)}</div>'
+        f'<div class="pl-card-foot"><span class="pl-chip {"on" if st == "default" else st}"><i></i>{esc(status_label(plugin))}</span>{foot}</div>'
+        "</li>"
     )
 
 
@@ -483,52 +545,359 @@ def by_category(plugins: Dict[str, dict]) -> Dict[str, List[str]]:
 
 
 def order(plugins: Dict[str, dict]) -> List[str]:
-    """Official first, then verified, then community; by name within."""
+    """Recommended: plugins for this H7 before those for an older one; then
+    official, verified, community; by name within."""
     rank = {"official": 0, "verified": 1, "community": 2}
-    return sorted(plugins, key=lambda n: (rank[tier(plugins[n])], n))
+    return sorted(plugins, key=lambda n: (status(plugins[n]) == "old", rank[tier(plugins[n])], n))
 
 
-def category_nav(cats: Dict[str, List[str]], current: Optional[str] = None) -> str:
-    links = ['<nav class="cats" aria-label="Categories"><a href="/plugins">all</a>']
+def filters(plugins: Dict[str, dict], cats: Dict[str, List[str]], current: Optional[str]) -> str:
+    """The side panel: what to show (site/plugins.js), and the categories
+    (pages of their own, so they work without JavaScript)."""
+    counts = {k: sum(1 for p in plugins.values() if status(p) == k) for k in STATUS}
+    shows = [("all", "All", len(plugins))] + [(k, STATUS[k], counts[k]) for k in STATUS if counts[k]]
+    buttons = "".join(
+        f'<li><button type="button" data-show="{k}" aria-pressed="{"true" if k == "all" else "false"}">'
+        f"{esc(text)}<span>{n}</span></button></li>"
+        for k, text, n in shows
+    )
+    total = len({n for names in cats.values() for n in names})
+    links = [
+        f'<li><a href="/plugins/"{"" if current else CURRENT}>All categories<span>{total}</span></a></li>'
+    ]
     for c, names in cats.items():
         attr = ' aria-current="page"' if c == current else ""
-        links.append(f'<a href="/plugins/category/{esc(slug(c))}"{attr}>{esc(c)} <span>{len(names)}</span></a>')
-    links.append("</nav>")
-    return " ".join(links)
+        links.append(f'<li><a href="/plugins/category/{esc(slug(c))}"{attr}>{esc(c)}<span>{len(names)}</span></a></li>')
+    return (
+        '<aside class="pl-filters" aria-label="Filters">'
+        f'<div class="pl-fgroup" data-js hidden><h2>Show</h2><ul class="pl-show">{buttons}</ul></div>'
+        f'<nav class="pl-fgroup" aria-label="Categories"><h2>Categories</h2><ul class="pl-cats">{"".join(links)}</ul></nav>'
+        "</aside>"
+    )
+
+
+def browse(plugins: Dict[str, dict], shown: Dict[str, dict], cats: Dict[str, List[str]], current: Optional[str]) -> str:
+    """The grid with its search, sort and filters: the index page, or one
+    category's page."""
+    n = len(shown)
+    return f"""<div class="wrap pl-browse">
+{filters(plugins, cats, current)}
+<div class="pl-results">
+  <div class="pl-bar">
+    <div class="pl-search" id="find" hidden>
+      <label class="sr-only" for="q">Search plugins</label>
+      <input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search plugins" aria-controls="plugins"><kbd aria-hidden="true">/</kbd>
+    </div>
+    <div class="pl-sort" data-js hidden>
+      <label for="sort">Sort</label>
+      <select id="sort"><option value="rec">Recommended</option><option value="az">Name, A to Z</option><option value="za">Name, Z to A</option></select>
+    </div>
+    <p class="pl-count" id="count" role="status">{n} plugin{"" if n == 1 else "s"}</p>
+  </div>
+  <ul class="pl-grid" id="plugins">{"".join(card(x, shown[x]) for x in order(shown))}</ul>
+  <p class="pl-none" id="none" hidden>No plugin matches. Try fewer words, or <a href="/plugins/">every plugin</a>.</p>
+  <p class="pl-more">Want one that is not here? <a href="/docs/plugins/first-plugin">Write your first plugin</a>, or read <a href="/docs/guide/plugins">how plugins are installed and what they may use</a>.</p>
+</div>
+</div>"""
+
+
+def hero(crumb: str, title: str, lede: str, facts: str = "") -> str:
+    return f"""<div class="hb" aria-hidden="true" style="--art:url(/img/art/block.svg);--ah:10"></div>
+<div class="pl-hero"><div class="wrap">
+  <p class="pl-crumb">{crumb}</p>
+  <h1>{title}</h1>
+  <p class="pl-lede">{lede}</p>{facts}
+</div></div>"""
 
 
 def index_page(plugins: Dict[str, dict]) -> str:
     cats = by_category(plugins)
-    return "\n".join(
-        [
-            "<h1>Plugins</h1>",
-            '<p class="lede">Every plugin in H7\'s registry. Install one with '
-            "<code>h7 plugin install &lt;name&gt;</code>, or from <code>/plugins</code> in H7.</p>",
-            '<div class="search" id="find" hidden><input type="search" id="q" autocomplete="off" '
-            'placeholder="search  /" aria-label="Search plugins" aria-controls="plugins"></div>',
-            category_nav(cats),
-            '<ul class="plugins" id="plugins">' + "".join(card(n, plugins[n]) for n in order(plugins)) + "</ul>",
-            '<p id="none" hidden>No plugin matches.</p>',
-        ]
+    default = sum(1 for p in plugins.values() if status(p) == "default")
+    facts = (
+        f'<ul class="pl-stats"><li><strong>{len(plugins)}</strong> plugins</li><li><strong>{default}</strong> ship with H7</li>'
+        f"<li><strong>{len(cats)}</strong> categories</li></ul>"
     )
+    lede = (
+        "Plugins are small Luau programs, each in its own sandbox. Each one lists the services it uses, "
+        "and H7 shows you that list before you install it."
+    )
+    return hero('<a href="/plugins/">Plugins</a>', "The plugin library.", lede, facts) + browse(plugins, plugins, cats, None)
 
 
 def category_page(cat: str, names: List[str], plugins: Dict[str, dict], cats: Dict[str, List[str]]) -> str:
     chosen = {n: plugins[n] for n in names}
+    lede = f"{len(names)} plugin{'' if len(names) == 1 else 's'} in {esc(cat)}."
+    return hero('<a href="/plugins/">Plugins</a>', esc(cat), lede) + browse(plugins, chosen, cats, cat)
+
+
+# ---------------------------------------------------------------- one plugin
+
+
+def _dl(rows: List[Tuple[str, str]], cls: str) -> str:
+    return f'<dl class="{cls}">' + "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in rows) + "</dl>"
+
+
+def facts_html(name: str, plugin: dict, names: set) -> str:
+    """The side panel's facts. A licence is not shown: the README says it."""
+    version = latest(plugin)
+    h7 = version.get("h7") if isinstance(version.get("h7"), dict) else {}
+    deps = version.get("dependencies") if isinstance(version.get("dependencies"), dict) else {}
+    t = tier(plugin)
+    rows = [
+        ("Version", f"<code>{esc(plugin['latest'])}</code>"),
+        ("Publisher", f'{esc(publisher(plugin))} <span class="pl-tier {esc(t)}" title="{esc(TIERS[t][1])}">{esc(TIERS[t][0])}</span>'),
+        ("Needs H7", f"<code>{esc(h7['min'])}</code> or newer" if h7.get("min") else "any"),
+    ]
+    old = old_h7(plugin)
+    if old:
+        rows.append(("Runs on", f"{esc(built_for(old))} only"))
+    rows.append(
+        (
+            "Categories",
+            ", ".join(f'<a href="/plugins/category/{esc(slug(c))}">{esc(c)}</a>' for c in categories(version)),
+        )
+    )
+    if deps:
+        rows.append(
+            (
+                "Requires",
+                ", ".join(f'<a href="/plugins/{esc(d)}">{esc(d)}</a>' if d in names else esc(d) for d in sorted(deps)),
+            )
+        )
+    keywords = [k for k in version.get("keywords") or [] if isinstance(k, str)]
+    if keywords:
+        rows.append(("Keywords", ", ".join(esc(k) for k in keywords)))
+    rows.append(("Folder", f"<code>~/.h7/plugins/{esc(name)}/</code>"))
+    repo = version.get("repository")
+    if isinstance(repo, str) and repo.startswith("https://"):
+        rows.append(("Source", f'<a href="{esc(repo)}">{esc(re.sub(r"^https://", "", repo))}</a>'))
+    return '<div class="table">' + _dl(rows, "pl-facts") + "</div>"
+
+
+def install_html(name: str, plugin: dict) -> str:
+    """The install panel of the plugin's header."""
+    h7 = old_h7(plugin)
+    if h7:
+        return (
+            f'<p class="pl-get-h">For {esc(built_for(h7))}.</p>'
+            f"{copy_line(f'h7 plugin install {name}')}"
+            f'<p class="pl-get-n"><b>For {esc(built_for(h7))}.</b> Built on that H7\'s services, it does not start on'
+            f" other H7s, and they do not install it. Run this on {esc(built_for(h7))}.</p>"
+        )
+    if plugin.get("default"):
+        return (
+            '<p class="pl-get-h">Installed with H7.</p>'
+            f"{copy_line(f'h7 plugin reset-defaults {name}')}"
+            '<p class="pl-get-n">It ships with H7. Run this only to bring it back after removing or changing it.</p>'
+        )
+    return (
+        '<p class="pl-get-h">Install</p>'
+        f"{copy_line(f'h7 plugin install {name}')}"
+        '<p class="pl-get-n">Or press <code>i</code> on it in <code>/plugins</code>, Browse.</p>'
+    )
+
+
+def adds_html(version: dict) -> str:
+    """What the plugin adds to H7: commands, keys, settings and hooks, from
+    its plugin.toml (as the index carries them)."""
+    parts = []
+    commands = version.get("commands") if isinstance(version.get("commands"), dict) else {}
+    if commands:
+        rows = [
+            (f"<code>/{esc(c)}</code>", esc((v or {}).get("description", "") if isinstance(v, dict) else ""))
+            for c, v in sorted(commands.items())
+        ]
+        parts.append('<h3 id="commands">Commands</h3>' + _dl(rows, "pl-list"))
+    keys = version.get("keys") if isinstance(version.get("keys"), dict) else {}
+    if keys:
+        rows = []
+        for k, v in sorted(keys.items()):
+            v = v if isinstance(v, dict) else {}
+            rows.append((f"<kbd>{esc(v.get('keys', k))}</kbd>", esc(v.get("description", k))))
+        parts.append('<h3 id="keys">Keys</h3>' + _dl(rows, "pl-list"))
+    settings = version.get("settings") if isinstance(version.get("settings"), dict) else {}
+    if settings:
+        rows = []
+        for k, v in sorted(settings.items()):
+            v = v if isinstance(v, dict) else {}
+            title = esc(v.get("title") or k)
+            what = f"<strong>{title}</strong>"
+            help_text = v.get("help")
+            if isinstance(help_text, str) and help_text.strip():
+                what += f"<br>{esc(help_text.strip())}"
+            default = v.get("default")
+            if default not in (None, "", []):
+                what += f'<br><span class="pl-default">Default: <code>{esc(str(default).lower() if isinstance(default, bool) else default)}</code></span>'
+            rows.append((f"<code>{esc(k)}</code>", what))
+        parts.append('<h3 id="settings">Settings</h3>' + _dl(rows, "pl-list"))
+    hooks = version.get("hooks") if isinstance(version.get("hooks"), dict) else {}
+    if hooks:
+        rows = [
+            (f"<code>{esc(h)}</code>", esc((v or {}).get("why", "") if isinstance(v, dict) else ""))
+            for h, v in sorted(hooks.items())
+        ]
+        parts.append('<h3 id="hooks">Hooks</h3>' + _dl(rows, "pl-list"))
+    return "\n".join(parts)
+
+
+def changelog_html(name: str, text: str, shots: List[str]) -> str:
+    body, _ = markdown.render(text, link_fixer(name, shots))
+    body = scope_ids(body, "changelog--")
+    # Its "# Changelog" title is the section's heading already.
+    body = re.sub(r"<h1[^>]*>.*?</h1>", "", body, count=1, flags=re.S)
+    return re.sub(r"<(/?)h[2-4]([ >])", r"<\1h3\2", body)
+
+
+def section_nav(name: str, present: List[Tuple[str, str]], here: str) -> str:
+    """The plugin's sections, then its health page. On the health page the
+    sections link back to the plugin's page."""
+    base = "" if here == "about" else f"/plugins/{esc(name)}"
+    links = [f'<a href="{base}#{sid}">{text}</a>' for sid, text in present]
+    attr = ' aria-current="page"' if here == "health" else ""
+    links.append(f'<a href="/plugins/{esc(name)}/health"{attr}>Health</a>')
+    return '<nav class="pl-tabs" aria-label="Sections of this plugin"><div class="wrap">' + "".join(links) + "</div></nav>"
+
+
+SECTIONS = [("overview", "Overview"), ("permissions", "Permissions"), ("adds", "What it adds"), ("changelog", "Changelog"), ("versions", "Versions")]
+
+
+def plugin_head(name: str, plugin: dict) -> str:
+    version = latest(plugin)
+    cats = categories(version)
+    crumb = f'<a href="/plugins/">Plugins</a><span aria-hidden="true">/</span><a href="/plugins/category/{esc(slug(cats[0]))}">{esc(cats[0])}</a>'
+    return f"""<div class="pl-head"><div class="wrap">
+  <div class="pl-id">
+    <p class="pl-crumb">{crumb}</p>
+    <div class="pl-title">{monogram(name, True)}<div><h1>{esc(name)}</h1>
+    <p class="pl-meta">{esc(publisher(plugin))} {badge(plugin)} <span class="pl-ver">v{esc(plugin['latest'])}</span></p></div></div>
+    <p class="pl-lede">{esc(version.get("description", ""))}</p>
+  </div>
+  <div class="pl-get" id="install">{install_html(name, plugin)}</div>
+</div></div>"""
+
+
+def pager(name: str, prev: Optional[str], nxt: Optional[str]) -> str:
+    """Previous and next plugin: a row of its own below the page's columns,
+    never inside them, so nothing can sit on top of it."""
+    if not prev and not nxt:
+        return ""
+    out = ['<nav class="pl-pager wrap" aria-label="Other plugins">']
+    if prev:
+        out.append(f'<a class="prev" href="/plugins/{esc(prev)}" rel="prev"><span class="label">Previous</span>{esc(prev)}</a>')
+    if nxt:
+        out.append(f'<a class="next" href="/plugins/{esc(nxt)}" rel="next"><span class="label">Next</span>{esc(nxt)}</a>')
+    out.append("</nav>")
+    return "".join(out)
+
+
+def plugin_page(
+    name: str,
+    plugin: dict,
+    readme: Optional[str],
+    names: set,
+    changelog: Optional[str] = None,
+    prev: Optional[str] = None,
+    nxt: Optional[str] = None,
+) -> str:
+    version = latest(plugin)
+    shots = screenshots(version)
+    main = ['<section class="pl-sec" id="overview" aria-labelledby="overview-h"><h2 id="overview-h">Overview</h2>']
+    if shots:
+        main.append('<div class="pl-shots">')
+        for shot in shots:
+            src = f"/plugins/{esc(name)}/{esc(shot)}"
+            main.append(f'<a href="{src}"><img src="{src}" alt="{esc(name)}: {esc(shot[7:])}" loading="lazy"></a>')
+        main.append("</div>")
+    if readme is not None:
+        main.append('<div class="pl-prose" id="readme">' + readme_html(name, readme, shots) + "</div>")
+    else:
+        main.append(f'<div class="pl-prose"><p>{esc(version.get("description", ""))}.</p></div>')
+    main.append("</section>")
+
+    main.append('<section class="pl-sec" id="permissions" aria-labelledby="permissions-h"><h2 id="permissions-h">Permissions</h2>')
+    lines = service_lines(version)
+    if lines:
+        main.append('<p class="pl-note">The services it uses, and what each lets it do. H7 shows you this list before you install it; an update asks again only when it adds to the list.</p><ul class="services pl-perms">')
+        for svc, line in zip(service_names(version), lines):
+            main.append(f'<li{HOT if powerful(version, svc) else ""}>{line}</li>')
+        main.append("</ul>")
+    else:
+        main.append("<p class=\"pl-note\">Nothing beyond showing its own text: it asks for no services.</p>")
+    main.append("</section>")
+
+    adds = adds_html(version)
+    present = present_sections(version, changelog is not None)
+    if adds:
+        main.append(f'<section class="pl-sec" id="adds" aria-labelledby="adds-h"><h2 id="adds-h">What it adds</h2>{adds}</section>')
+
+    if changelog is not None:
+        main.append('<section class="pl-sec" id="changelog" aria-labelledby="changelog-h"><h2 id="changelog-h">Changelog</h2>')
+        main.append('<div class="pl-prose pl-log">' + changelog_html(name, changelog, shots) + "</div></section>")
+
+    main.append('<section class="pl-sec" id="versions" aria-labelledby="versions-h"><h2 id="versions-h">Versions</h2>')
+    main.append('<div class="pl-prose pl-versions">' + versions_html(name, plugin, shots) + "</div></section>")
+
+    side = [
+        '<aside class="pl-side" aria-label="About this plugin">',
+        facts_html(name, plugin, names),
+        f'<p class="pl-links"><a href="/plugins/{esc(name)}/health">How it runs: health</a>'
+        f'<a href="{GITHUB}/tree/staging/plugins/{esc(name)}">Source on GitHub{OUT}</a></p>',
+        "</aside>",
+    ]
     return "\n".join(
         [
-            f"<h1>{esc(cat)}</h1>",
-            category_nav(cats, cat),
-            '<ul class="plugins">' + "".join(card(n, plugins[n]) for n in order(chosen)) + "</ul>",
+            plugin_head(name, plugin),
+            section_nav(name, present, "about"),
+            '<div class="wrap pl-page">',
+            '<div class="pl-main">' + "\n".join(main) + "</div>",
+            "\n".join(side),
+            "</div>",
+            pager(name, prev, nxt),
         ]
     )
 
 
-def document(title: str, crumbs: List[Tuple[str, Optional[str]]], body: str, description: str, script: bool = False) -> str:
-    trail = " · ".join(f'<a href="{esc(url)}">{esc(text)}</a>' if url else esc(text) for text, url in crumbs)
-    js = '<script src="/plugins.js" defer></script>\n' if script else ""
+def present_sections(version: dict, has_changelog: bool) -> List[Tuple[str, str]]:
+    """The sections a plugin's page has: "What it adds" only when it adds
+    something, "Changelog" only with a CHANGELOG.md (the versions carry the
+    registry's notes either way)."""
+    skip = set()
+    if not adds_html(version):
+        skip.add("adds")
+    if not has_changelog:
+        skip.add("changelog")
+    return [s for s in SECTIONS if s[0] not in skip]
+
+
+def health_page(name: str, plugin: dict, has_changelog: bool = False) -> str:
+    """The health tab: site/plugins.js fills #health from the collector."""
+    present = present_sections(latest(plugin), has_changelog)
+    return "\n".join(
+        [
+            plugin_head(name, plugin),
+            section_nav(name, present, "health"),
+            '<div class="wrap pl-page pl-one">',
+            '<div class="pl-main"><section class="pl-sec"><h2>Health</h2>',
+            '<p class="pl-note">How this plugin runs for the people who share plugin reports '
+            "(the setting <code>telemetry/plugin_reports</code>, off by default): errors, stack frames, "
+            "refusals, health checks and hook faults, per version and day, for the last 90 days. "
+            "No install, person or message is in them.</p>",
+            f'<div id="health" class="pl-prose" data-plugin="{esc(name)}"><p>Health needs JavaScript; '
+            # A full URL: the link check does not follow it, and api/ is not a page.
+            f'the same figures are at <a href="https://h7.adam.lol/api/plugin-reports/{esc(name)}">'
+            f"h7.adam.lol/api/plugin-reports/{esc(name)}</a>.</p></div>",
+            "</section></div>",
+            "</div>",
+        ]
+    )
+
+
+def document(title: str, body: str, description: str, kind: str = "plug-list") -> str:
+    """A library page in the site's design: its header and footer come from
+    /home.css and /pages.css (site-next's, served at the root), the library's
+    own layout from /plugins.css."""
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="en-GB">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -537,21 +906,16 @@ def document(title: str, crumbs: List[Tuple[str, Optional[str]]], body: str, des
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0c0c0c">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/style.css">
-<link rel="stylesheet" href="/docs.css">
-{js}</head>
-<body class="docs library">
-<a class="skip" href="#content">Skip to the page</a>
-<div class="window">
-<header class="titlebar"><a class="name" href="/">h7</a> {trail}</header>
-<main id="content" class="content">
+<link rel="stylesheet" href="/home.css">
+<link rel="stylesheet" href="/pages.css">
+<link rel="stylesheet" href="/plugins.css">
+<script src="/plugins.js" defer></script>
+</head>
+<body class="sub-page plugins library {kind} has-hb">
+<a class="skip" href="#content">Skip to the content</a>
+{masthead()}
 {body}
-</main>
-</div>
-<footer>
-<nav aria-label="Links"><a href="/">h7.adam.lol</a> <a href="/docs">Docs</a> <a href="/docs/guide/plugins">How plugins work</a> <a href="{GITHUB}">GitHub</a></nav>
-<p>Plugins are published as pull requests to {esc("hkfe/h7")}; each one passes the registry's checks first.</p>
-</footer>
+{footer()}
 </body>
 </html>
 """
@@ -563,6 +927,10 @@ def _write(path: Path, text: str) -> None:
         f.write(text)
 
 
+def _read(path: Path) -> Optional[str]:
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
 def write_site(out: Path, index: dict, root: Path) -> List[Path]:
     """Writes the library under `out` (emptied first) from `index` and the
     folders in `root/plugins/`, and returns the files written."""
@@ -572,7 +940,7 @@ def write_site(out: Path, index: dict, root: Path) -> List[Path]:
         shutil.rmtree(out)
     written = []
     home = out / "index.html"
-    _write(home, document("H7 plugins", [("plugins", None)], index_page(plugins), "Every plugin in H7's registry.", True))
+    _write(home, document("H7 plugins", '<main id="content">' + index_page(plugins) + "</main>", "Every plugin in H7's registry."))
     written.append(home)
     cats = by_category(plugins)
     for cat, members in cats.items():
@@ -581,16 +949,19 @@ def write_site(out: Path, index: dict, root: Path) -> List[Path]:
             path,
             document(
                 f"{cat} · H7 plugins",
-                [("plugins", "/plugins"), (cat, None)],
-                category_page(cat, members, plugins, cats),
+                '<main id="content">' + category_page(cat, members, plugins, cats) + "</main>",
                 f"H7 plugins in {cat}.",
             ),
         )
         written.append(path)
-    for name, plugin in plugins.items():
+    # Previous and next follow the library's own order.
+    ordered = order(plugins)
+    for i, name in enumerate(ordered):
+        plugin = plugins[name]
         folder = root / "plugins" / name
-        readme_path = folder / "README.md"
-        readme = readme_path.read_text(encoding="utf-8") if readme_path.is_file() else None
+        readme = _read(folder / "README.md")
+        files = latest(plugin).get("files") or []
+        changelog = _read(folder / "CHANGELOG.md") if "CHANGELOG.md" in files else None
         for shot in screenshots(latest(plugin)):
             source = folder / shot
             if not source.is_file():
@@ -599,27 +970,23 @@ def write_site(out: Path, index: dict, root: Path) -> List[Path]:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
             written.append(target)
+        prev = ordered[i - 1] if i > 0 else None
+        nxt = ordered[i + 1] if i + 1 < len(ordered) else None
         page = out / f"{name}.html"
         _write(
             page,
             document(
                 f"{name} · H7 plugins",
-                [("plugins", "/plugins"), (name, None)],
-                plugin_page(name, plugin, readme, names),
+                '<main id="content">' + plugin_page(name, plugin, readme, names, changelog, prev, nxt) + "</main>",
                 str(latest(plugin).get("description", "")),
+                "plug-one",
             ),
         )
         written.append(page)
         health = out / name / "health.html"
         _write(
             health,
-            document(
-                f"{name} health · H7 plugins",
-                [("plugins", "/plugins"), (name, f"/plugins/{name}"), ("health", None)],
-                health_page(name, plugin),
-                f"How {name} runs: the author dashboard.",
-                True,
-            ),
+            document(f"{name} health · H7 plugins", '<main id="content">' + health_page(name, plugin, changelog is not None) + "</main>", f"How {name} runs: the author dashboard.", "plug-one"),
         )
         written.append(health)
     return written

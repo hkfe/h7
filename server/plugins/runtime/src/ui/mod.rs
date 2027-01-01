@@ -34,7 +34,7 @@ use std::time::Instant;
 
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugins::{UiShow, UiSlot};
-use mlua::{AnyUserData, Function, Lua, ObjectLike, RegistryKey, Table, Value};
+use mlua::{AnyUserData, Function, Lua, LuaSerdeExt, ObjectLike, RegistryKey, Table, Value};
 
 use crate::error::{INTERNAL, bad_argument, thrown};
 use crate::glue::{field, receiver};
@@ -89,6 +89,10 @@ pub const SHOWS: [&str; 3] = ["listed", "now", "idle"];
 /// The event kinds a client sends (`plugin.ui_event`).
 pub const EVENTS: [&str; 5] = ["press", "toggle", "select", "change", "submit"];
 
+/// The events a window feeds a picker provider's mount with (plugin API
+/// v3 9.3). Its `OnAsk` hears them; nothing it does answers the ask.
+pub const ASK_EVENTS: [&str; 3] = ["ask_shown", "ask_query", "ask_highlight"];
+
 /// The types of `UI` and `Input` a plugin writes against.
 pub const UI_D_LUAU: &str = include_str!("../../types/UI.d.luau");
 
@@ -98,8 +102,8 @@ const MOUNT_USAGE: &str =
     "UI:Mount takes a table: UI:Mount({ Id = ..., Slot = ..., Render = function(scope) ... end })";
 
 /// The fields `UI:Mount` takes.
-const MOUNT_FIELDS: [&str; 10] = [
-    "Id", "Slot", "Title", "Order", "Show", "Target", "At", "Render", "To", "OnClose",
+const MOUNT_FIELDS: [&str; 11] = [
+    "Id", "Slot", "Title", "Order", "Show", "Target", "At", "Render", "To", "OnClose", "OnAsk",
 ];
 
 /// Where and how a mount shows, besides its tree.
@@ -130,6 +134,8 @@ struct Mount {
     limit: RecomputeLimit,
     /// Runs when the person closes it, or when its window's session ends.
     on_close: Option<RegistryKey>,
+    /// Hears the ask a window shows in it ([`ASK_EVENTS`]).
+    on_ask: Option<RegistryKey>,
 }
 
 /// A command or key handler, with the serial its handle knows it by.
@@ -150,6 +156,8 @@ struct Ui {
     serial: Cell<u64>,
     commands: RefCell<BTreeMap<String, Handler>>,
     keys: RefCell<BTreeMap<String, Handler>>,
+    /// Command argument completers, by command (`Input:Complete`).
+    completers: RefCell<BTreeMap<String, Handler>>,
     /// The last panel sent for each id (the panel differ). An id with no
     /// entry has no panel.
     panels: RefCell<BTreeMap<String, panel::Panel>>,
@@ -209,6 +217,7 @@ fn ensure(lua: &Lua) -> mlua::Result<Rc<Ui>> {
         serial: Cell::new(0),
         commands: RefCell::default(),
         keys: RefCell::default(),
+        completers: RefCell::default(),
         panels: RefCell::default(),
         accents: RefCell::default(),
         intents: intent::State::new(lua)?,
@@ -462,6 +471,7 @@ fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
     header.client = intent::client_of(lua, spec.raw_get("To")?, "UI:Mount")?;
     let render: Function = field(&spec, "MountSpec", "Render")?;
     let on_close: Option<Function> = field(&spec, "MountSpec", "OnClose")?;
+    let on_ask: Option<Function> = field(&spec, "MountSpec", "OnAsk")?;
     let ui = ensure(lua)?;
     {
         let mounts = ui.mounts.borrow();
@@ -473,6 +483,7 @@ fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
     }
     let render = lua.create_registry_value(render)?;
     let on_close = on_close.map(|f| lua.create_registry_value(f)).transpose()?;
+    let on_ask = on_ask.map(|f| lua.create_registry_value(f)).transpose()?;
     let serial = ui.next_serial();
     {
         let mut mounts = ui.mounts.borrow_mut();
@@ -493,6 +504,7 @@ fn mount(lua: &Lua, spec: Value) -> mlua::Result<Table> {
                 removed: false,
                 limit,
                 on_close,
+                on_ask,
             },
         );
     }
@@ -864,10 +876,14 @@ pub fn act_as(
     value: &str,
     call: intent::Call<'_>,
 ) -> mlua::Result<Acted> {
+    if ASK_EVENTS.contains(&kind) {
+        return ask_event(lua, mount, kind, value, call);
+    }
     if !EVENTS.contains(&kind) {
         return Ok(Acted::Bad(format!(
-            "the event kind is one of {}, got {kind:?}",
-            EVENTS.join(", ")
+            "the event kind is one of {}, {}, got {kind:?}",
+            EVENTS.join(", "),
+            ASK_EVENTS.join(", ")
         )));
     }
     if let Some(id) = mount.strip_prefix(PANEL_PREFIX) {
@@ -903,6 +919,47 @@ pub fn act_as(
     Ok(acted)
 }
 
+/// A window feeds a picker provider's mount (plugin API v3 9.3): `kind`
+/// is one of [`ASK_EVENTS`] and `value` the event as a JSON object. The
+/// mount's `OnAsk` runs with the kind and the event as a table, then the
+/// mount draws again. A mount with no `OnAsk` does not hear it. An error
+/// in `OnAsk` is the plugin's fault, and the window draws its own picker.
+fn ask_event(
+    lua: &Lua,
+    mount: &str,
+    kind: &str,
+    value: &str,
+    call: intent::Call<'_>,
+) -> mlua::Result<Acted> {
+    let Some(ui) = state(lua) else {
+        return Ok(Acted::Unknown);
+    };
+    let on_ask: Function = {
+        let mounts = ui.mounts.borrow();
+        let Some(key) = mounts
+            .get(mount)
+            .filter(|m| !m.removed)
+            .and_then(|m| m.on_ask.as_ref())
+        else {
+            return Ok(Acted::Unknown);
+        };
+        lua.registry_value(key)?
+    };
+    let event = match serde_json::from_str::<serde_json::Value>(value) {
+        Ok(v @ serde_json::Value::Object(_)) => lua.to_value(&v)?,
+        _ => {
+            return Ok(Acted::Bad(format!(
+                "a {kind} event is a JSON object, got {value:?}"
+            )));
+        }
+    };
+    intent::with_caller(lua, call, || on_ask.call::<()>((kind, event)))?;
+    if let Some(m) = ui.mounts.borrow_mut().get_mut(mount) {
+        m.dirty = true;
+    }
+    Ok(Acted::Ran)
+}
+
 /// Forgets every mount, accent, panel, command and key (the plugin
 /// stopped) and ends their scopes. Returns the mounts it had, drawn or
 /// not, in id order. Nothing is posted: the host removes the plugin's
@@ -915,6 +972,7 @@ pub fn clear(lua: &Lua) -> Vec<String> {
     ui.shown.borrow_mut().clear();
     ui.commands.borrow_mut().clear();
     ui.keys.borrow_mut().clear();
+    ui.completers.borrow_mut().clear();
     ui.panels.borrow_mut().clear();
     ui.accents.borrow_mut().clear();
     ui.seen.set(0);
@@ -934,6 +992,7 @@ pub fn clear(lua: &Lua) -> Vec<String> {
 enum Which {
     Commands,
     Keys,
+    Completers,
 }
 
 impl Which {
@@ -941,17 +1000,23 @@ impl Which {
         match self {
             Which::Commands => &ui.commands,
             Which::Keys => &ui.keys,
+            Which::Completers => &ui.completers,
         }
     }
 }
 
-/// `h7:GetService("Input")`: `Command` and `Key`. A `bridge::LocalFn`.
+/// `h7:GetService("Input")`: `Command`, `Key` and `Complete`. A
+/// `bridge::LocalFn`.
 /// Whether the manifest declares a command or key is the host's check.
 pub fn input_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> {
     ensure(lua)?;
     let table = lua.create_table()?;
     let handle = table.to_pointer() as usize;
-    for (method, which) in [("Command", Which::Commands), ("Key", Which::Keys)] {
+    for (method, which) in [
+        ("Command", Which::Commands),
+        ("Key", Which::Keys),
+        ("Complete", Which::Completers),
+    ] {
         table.raw_set(
             method,
             lua.create_function(move |lua, (this, name, run): (Value, Value, Value)| {
@@ -964,13 +1029,18 @@ pub fn input_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> 
     Ok(table)
 }
 
-/// `Input:Command(name, run)` and `Input:Key(name, run)`: a second
-/// handler for a name replaces the first.
+/// `Input:Command(name, run)`, `Input:Key(name, run)` and
+/// `Input:Complete(command, complete)`: a second handler for a name
+/// replaces the first.
 fn register(lua: &Lua, method: &str, which: Which, name: Value, run: Value) -> mlua::Result<Table> {
     let usage = || {
-        bad_argument(format!(
-            "Input:{method} takes a name and a function: Input:{method}(\"name\", function(inv) ... end)"
-        ))
+        bad_argument(if method == "Complete" {
+            "Input:Complete takes a command's name and a function: Input:Complete(\"name\", function(arg, partial, thread) ... end)".to_owned()
+        } else {
+            format!(
+                "Input:{method} takes a name and a function: Input:{method}(\"name\", function(inv) ... end)"
+            )
+        })
     };
     let name = match name {
         Value::String(s) => s.to_str()?.to_string(),
@@ -1031,6 +1101,36 @@ pub fn handlers(lua: &Lua) -> (BTreeSet<String>, BTreeSet<String>) {
     let names =
         |which: Which| -> BTreeSet<String> { which.of(&ui).borrow().keys().cloned().collect() };
     (names(Which::Commands), names(Which::Keys))
+}
+
+/// Serves the incoming `plugin.complete` the host numbered `id` (plugin
+/// API v3 10.1): runs the completer `Input:Complete` registered for
+/// command `name` and answers with
+/// [`Outgoing::Completed`](crate::outbox::Outgoing::Completed). A
+/// command with no completer answers no choices.
+pub fn complete(
+    lua: &Lua,
+    id: crate::outbox::CallId,
+    name: &str,
+    call: intent::Completing<'_>,
+) -> mlua::Result<()> {
+    let found = ensure(lua).and_then(|ui| {
+        let handlers = ui.completers.borrow();
+        let completer = match handlers.get(name) {
+            Some(handler) => Some(lua.registry_value::<Function>(&handler.run)?),
+            None => None,
+        };
+        drop(handlers);
+        Ok((ui, completer))
+    });
+    match found {
+        Ok((ui, Some(f))) => intent::complete(lua, &ui, id, f, call),
+        Ok((_, None)) => intent::complete_none(lua, id),
+        Err(err) => {
+            intent::complete_failed(lua, id, &err);
+            Err(err)
+        }
+    }
 }
 
 /// Runs command `name`'s handler with `{ Args = args, Thread = thread }`

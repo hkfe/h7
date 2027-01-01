@@ -11,8 +11,8 @@ use super::{blank, check_name};
 use crate::manifest::hosts::{normalize_host, parse_size};
 use crate::manifest::problem::{Severity, api2_error, valid_local_code};
 use crate::manifest::{
-    Conflict, Decl, Dep, EventDecl, Exports, KeyDecl, Listed, Manifest, Storage, interface_name,
-    services as registry, valid_name,
+    ArgDecl, Conflict, Decl, Dep, EventDecl, Exports, KeyDecl, Listed, Manifest, Storage,
+    interface_name, services as registry, valid_name,
 };
 
 pub(super) const QUOTA_DEFAULT: u64 = 1 << 20;
@@ -461,9 +461,18 @@ pub(super) fn commands(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, v3: bool) {
             match v.as_table() {
                 Some(c) => {
                     // Schema 3 also takes `usage` and `needs_thread`
-                    // (contract spec 6.5).
+                    // (contract spec 6.5), and `category`, `aliases`,
+                    // `hidden` and `args` (plugin API v3 10.1).
                     let keys: &[&str] = if v3 {
-                        &["description", "usage", "needs_thread"]
+                        &[
+                            "description",
+                            "usage",
+                            "needs_thread",
+                            "category",
+                            "aliases",
+                            "hidden",
+                            "args",
+                        ]
                     } else {
                         &["description"]
                     };
@@ -483,10 +492,26 @@ pub(super) fn commands(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, v3: bool) {
                     } else {
                         None
                     };
-                    let decl = Decl {
-                        description,
-                        usage,
-                        needs_thread,
+                    let decl = if v3 {
+                        Decl {
+                            description,
+                            usage,
+                            needs_thread,
+                            category: ck.string(c, &p, "category"),
+                            aliases: aliases(ck, c, cmd),
+                            hidden: ck.boolean(c, &p, "hidden"),
+                            args: args(ck, c, cmd),
+                        }
+                    } else {
+                        Decl {
+                            description,
+                            usage,
+                            needs_thread,
+                            category: None,
+                            aliases: Vec::new(),
+                            hidden: None,
+                            args: Vec::new(),
+                        }
                     };
                     m.commands.insert(cmd.clone(), decl);
                 }
@@ -496,7 +521,130 @@ pub(super) fn commands(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, v3: bool) {
                 ),
             }
         }
+        own_aliases(ck, m);
     }
+}
+
+/// One name runs one of a plugin's commands: an alias is not another
+/// command's name, nor another command's alias.
+fn own_aliases(ck: &mut Ck<'_>, m: &Manifest) {
+    let mut taken: BTreeMap<&str, &str> = BTreeMap::new();
+    for (cmd, decl) in &m.commands {
+        for (i, alias) in decl.aliases.iter().enumerate() {
+            let at = path!["commands", cmd, "aliases", i.to_string()];
+            if m.commands.contains_key(alias) {
+                ck.bad(at, format!("{alias:?} is already the name of /{alias}"));
+            } else if let Some(other) = taken.insert(alias, cmd) {
+                ck.bad(at, format!("{alias:?} is already an alias of /{other}"));
+            }
+        }
+    }
+}
+
+/// The argument kinds a command declares (plugin API v3 10.1).
+const ARG_KINDS: &[&str] = &["text", "choice", "thread", "path", "model", "option"];
+
+/// `aliases` of command `cmd`: command names, none of them `cmd` itself,
+/// each once. Two commands of one plugin cannot share a name: that is
+/// checked once every command is read.
+fn aliases(ck: &mut Ck<'_>, c: &Table, cmd: &str) -> Vec<String> {
+    let p = path!["commands", cmd];
+    let Some(list) = ck.strings(c, &p, "aliases", false) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for (i, alias) in list.into_iter().enumerate() {
+        let at = path!["commands", cmd, "aliases", i.to_string()];
+        if !command_name(&alias) {
+            ck.bad(
+                at,
+                format!("{alias:?} is not a command name: lowercase letters, digits, - and _"),
+            );
+        } else if alias == cmd {
+            ck.bad(at, format!("/{cmd} is its own name, not an alias"));
+        } else if out.contains(&alias) {
+            ck.bad(at, format!("{alias:?} is listed twice"));
+        } else {
+            out.push(alias);
+        }
+    }
+    out
+}
+
+/// `[commands.<cmd>.args.<arg>]`, in file order: `kind` (text when unset),
+/// `required`, `complete` and `doc`. Only a choice completes through the
+/// plugin; thread, path, model and option complete in the client.
+fn args(ck: &mut Ck<'_>, c: &Table, cmd: &str) -> Vec<ArgDecl> {
+    let p = path!["commands", cmd];
+    let Some(table) = ck.table(c, &p, "args") else {
+        return Vec::new();
+    };
+    let mut names: Vec<&String> = table.keys().collect();
+    names.sort_by_key(|a| {
+        let at = [
+            "commands".to_string(),
+            cmd.to_string(),
+            "args".to_string(),
+            (*a).clone(),
+        ];
+        ck.doc.offset(&at)
+    });
+    let mut out = Vec::new();
+    for name in names {
+        let at = path!["commands", cmd, "args", name];
+        if !setting_key(name) {
+            ck.bad(
+                at.clone(),
+                format!("{name:?} is not an argument name: lowercase letters, digits and _, starting with a letter"),
+            );
+            continue;
+        }
+        let Some(a) = table.get(name).and_then(Value::as_table) else {
+            ck.bad(
+                at,
+                "an argument is a table: [commands.<name>.args.<arg>] kind = \"text\"",
+            );
+            continue;
+        };
+        ck.only(a, &at, &["kind", "required", "complete", "doc"]);
+        let kind = ck.string(a, &at, "kind").unwrap_or_else(|| "text".into());
+        if !ARG_KINDS.contains(&kind.as_str()) {
+            ck.bad(
+                path_of(&at, "kind"),
+                format!("kind is one of {}, got {kind:?}", ARG_KINDS.join(", ")),
+            );
+            continue;
+        }
+        let complete = ck.boolean(a, &at, "complete").unwrap_or(false);
+        if complete && kind != "choice" {
+            ck.bad(
+                path_of(&at, "complete"),
+                format!(
+                    "only a choice completes through the plugin; a {kind} completes in the client"
+                ),
+            );
+        }
+        out.push(ArgDecl {
+            name: name.clone(),
+            kind,
+            required: ck.boolean(a, &at, "required").unwrap_or(false),
+            complete,
+            doc: ck.string(a, &at, "doc"),
+        });
+    }
+    // A required argument after an optional one could never be typed alone.
+    if let Some(i) = out.iter().position(|a| !a.required)
+        && let Some(late) = out[i..].iter().find(|a| a.required)
+    {
+        ck.bad(
+            path!["commands", cmd, "args", late.name.as_str(), "required"],
+            format!(
+                "{:?} is required but comes after the optional {:?}",
+                late.name, out[i].name
+            ),
+        );
+    }
+    out
 }
 
 /// Whether `usage` is command `cmd`'s: `/<cmd>`, then nothing or its

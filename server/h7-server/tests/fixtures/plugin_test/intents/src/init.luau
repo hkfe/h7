@@ -130,6 +130,28 @@ Input:Command("worktree", function(inv)
 	Said:Set(a.Outcome .. " " .. tostring(a.Value))
 end)
 
+-- Completes /worktree's name argument from the same list, at most 5.
+Input:Complete("worktree", function(arg, partial, thread)
+	if arg ~= "name" then
+		return {}
+	end
+	local found = {}
+	for _, name in WORKTREES do
+		if string.sub(name, 1, #partial) == partial then
+			table.insert(found, { Id = name, Label = name, Detail = thread })
+			if #found == 5 then
+				break
+			end
+		end
+	end
+	return found
+end)
+
+-- A completer that fails.
+Input:Complete("hello", function()
+	error("no index yet")
+end)
+
 Input:Key("jump", function()
 	return "jumped"
 end)

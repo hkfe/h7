@@ -545,6 +545,196 @@ async fn images_go_with_the_seed_only_to_a_model_that_takes_them() {
     }
 }
 
+/// The session file trial's writer (routes spec 7.8): it takes Claude,
+/// keeps what it was given, and fails when told to.
+#[derive(Default)]
+struct Files {
+    fail: bool,
+    written: Mutex<Vec<Vec<seed::file::Item>>>,
+    discarded: Mutex<Vec<String>>,
+}
+
+impl seed::file::SessionFiles for Files {
+    fn takes(&self, backend: &str) -> bool {
+        backend == "claude"
+    }
+
+    fn write(
+        &self,
+        _route: &t::Route,
+        _cwd: &std::path::Path,
+        items: &[seed::file::Item],
+    ) -> Result<String, seed::file::SessionFileError> {
+        self.written.lock().unwrap().push(items.to_vec());
+        if self.fail {
+            return Err(seed::file::SessionFileError::failed(std::io::Error::other(
+                "the disk is full",
+            )));
+        }
+        Ok("file-1".into())
+    }
+
+    fn discard(&self, _cwd: &std::path::Path, id: &str) {
+        self.discarded.lock().unwrap().push(id.to_owned());
+    }
+}
+
+/// A thread on Codex with one turn, a session file writer (unless
+/// `files` is `None`), and starts that say on the tap whether they opened
+/// the chat asked for.
+async fn on_codex(files: Option<Arc<Files>>) -> Shop {
+    on_codex_with(files, |d| d, "one").await
+}
+
+/// [`on_codex`] with `more` on the thread's parts and `first` as the turn.
+async fn on_codex_with(
+    files: Option<Arc<Files>>,
+    more: impl FnOnce(h7_threads::actor::ThreadDeps) -> h7_threads::actor::ThreadDeps,
+    first: &str,
+) -> Shop {
+    let backends = Arc::new(Mutex::new(Backends {
+        early: true,
+        ..Backends::default()
+    }));
+    let held = backends.clone();
+    let rig = rig_with(move |mut d| {
+        d.host = Arc::new(Host {
+            store: Arc::new(d.store.logs().clone()),
+            backends: held,
+        });
+        more(match files {
+            Some(f) => d.with_session_files(f),
+            None => d,
+        })
+    })
+    .await;
+    let at = a("h7://you/laptop/thread/1");
+    let mut s = Shop { rig, at, backends };
+    let at = s.at.clone();
+    created_on(&mut s.rig, &at, "codex").await;
+    s.say(first).await;
+    s
+}
+
+#[tokio::test]
+async fn a_session_file_goes_in_place_of_the_text_seed() {
+    let files = Arc::new(Files::default());
+    let mut s = on_codex(Some(files.clone())).await;
+    s.swap("claude", None).await;
+    s.say("two").await;
+    // Claude resumed the file, and the message went alone.
+    assert_eq!(s.last_start().resume, Some("file-1".into()));
+    assert_eq!(s.last_sent(), ("two".into(), 0));
+    let written = files.written.lock().unwrap().clone();
+    assert_eq!(
+        written,
+        [vec![
+            seed::file::Item::User("one".into()),
+            seed::file::Item::Text("re[one]".into()),
+        ]]
+    );
+    let sent = s.seeds().await.pop().unwrap();
+    assert_eq!(sent.kind, t::SeedKind::SessionFile as i32);
+    assert_eq!(sent.route.unwrap().backend, "claude");
+    assert_eq!(sent.turns_sent, 1);
+    assert!(files.discarded.lock().unwrap().is_empty());
+    // Its turn completed: the seed is paid.
+    assert_eq!(state(&s.rig, &s.at).await.seed_due, None);
+    s.say("three").await;
+    assert_eq!(s.last_sent(), ("three".into(), 0));
+}
+
+#[tokio::test]
+async fn a_session_file_does_not_say_where_the_logins_are() {
+    let home = std::env::temp_dir().join("h7-no-such-home");
+    let folder = home.join("accounts").join("k7fm2q9x");
+    let shield = Arc::new(h7_accounts::Shield::new(&home, Vec::new()));
+    let files = Arc::new(Files::default());
+    let first = format!("look in {}", folder.join("a.json").display());
+    let mut s = on_codex_with(Some(files.clone()), |d| d.with_shield(shield), &first).await;
+    s.swap("claude", None).await;
+    s.say("two").await;
+    let written = format!("{:?}", files.written.lock().unwrap());
+    assert!(written.contains("look in "), "{written}");
+    assert!(!written.contains("k7fm2q9x"), "{written}");
+}
+
+#[tokio::test]
+async fn a_write_error_sends_the_text_seed() {
+    let files = Arc::new(Files {
+        fail: true,
+        ..Files::default()
+    });
+    let mut s = on_codex(Some(files.clone())).await;
+    s.swap("claude", None).await;
+    s.say("two").await;
+    assert_eq!(files.written.lock().unwrap().len(), 1);
+    assert_eq!(s.last_start().resume, None);
+    let (sent, _) = s.last_sent();
+    assert!(
+        seed_of(&sent).contains("User: one\nAgent: re[one]"),
+        "{sent}"
+    );
+    let kind = s.seeds().await.pop().unwrap().kind;
+    assert_eq!(kind, t::SeedKind::Full as i32);
+}
+
+#[tokio::test]
+async fn a_session_file_the_cli_does_not_open_sends_the_text_seed() {
+    let files = Arc::new(Files::default());
+    let mut s = on_codex(Some(files.clone())).await;
+    s.backends.lock().unwrap().gone.insert("file-1".into());
+    s.swap("claude", None).await;
+    s.say("two").await;
+    assert_eq!(s.last_start().resume, Some("file-1".into()));
+    let (sent, _) = s.last_sent();
+    assert!(
+        seed_of(&sent).contains("User: one\nAgent: re[one]"),
+        "{sent}"
+    );
+    let kinds: Vec<i32> = s.seeds().await.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [t::SeedKind::Full as i32]);
+    // H7 wrote the file and the CLI did not use it: it is removed.
+    assert_eq!(*files.discarded.lock().unwrap(), ["file-1"]);
+}
+
+#[tokio::test]
+async fn with_the_setting_off_the_text_seed_goes() {
+    let mut s = on_codex(None).await;
+    s.swap("claude", None).await;
+    s.say("two").await;
+    assert_eq!(s.last_start().resume, None);
+    let (sent, _) = s.last_sent();
+    assert!(seed_of(&sent).contains(seed::frame::FULL_INTRO), "{sent}");
+    let kind = s.seeds().await.pop().unwrap().kind;
+    assert_eq!(kind, t::SeedKind::Full as i32);
+}
+
+#[tokio::test]
+async fn a_backend_the_writer_does_not_take_gets_the_text_seed() {
+    let files = Arc::new(Files::default());
+    let backends = Arc::new(Mutex::new(Backends::default()));
+    let held = backends.clone();
+    let f = files.clone();
+    let mut rig = rig_with(move |mut d| {
+        d.host = Arc::new(Host {
+            store: Arc::new(d.store.logs().clone()),
+            backends: held,
+        });
+        d.with_session_files(f)
+    })
+    .await;
+    let at = a("h7://you/laptop/thread/1");
+    created_on(&mut rig, &at, "claude").await;
+    let mut s = Shop { rig, at, backends };
+    s.say("one").await;
+    s.swap("codex", None).await;
+    s.say("two").await;
+    assert!(files.written.lock().unwrap().is_empty());
+    let kind = s.seeds().await.pop().unwrap().kind;
+    assert_eq!(kind, t::SeedKind::Full as i32);
+}
+
 struct Empty;
 
 impl TreeRead for Empty {

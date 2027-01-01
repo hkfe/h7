@@ -926,6 +926,20 @@ h7 plugin check: the static checks a plugin passes before it ships.
 
 Prefix: `check_`. Owner: `server/plugins/host`.
 
+<a id="h7-check_api_level"></a>
+
+### `h7/check_api_level`
+
+plugin · error · plugin author · do not retry
+
+**The plugin calls something that is not stable API**
+
+The plugin calls a call whose level is not stable (plugin API v3 16.5). A proposed call is a warning: it works only for a plugin run from a dev folder, and the registry refuses a plugin that uses one. An internal call the schema does not list the plugin for is an error: it is refused for every other plugin.
+
+- Next: fix the plugin, then run h7 plugin check again
+- Fix: call a stable API instead; a proposed call works only while the plugin runs from a dev folder
+- Since: 0.6.0
+
 <a id="h7-check_binding_differs"></a>
 
 ### `h7/check_binding_differs`
@@ -1064,7 +1078,7 @@ plugin · warn · plugin author · do not retry
 
 **A plugin declares a command, key or tool it does not register**
 
-The plugin declares a command, key or tool its code does not register. A command or key with no handler is an error; a tool is a warning while plugin tools are parked.
+The plugin declares a command, key or tool its code does not register. A command, key or tool with no handler is an error, as the person or the agent gets nothing when they use it.
 
 - Next: fix the plugin, then run h7 plugin check again
 - Fix: register it when the plugin loads, or remove it from plugin.toml
@@ -1153,10 +1167,10 @@ plugin · warn · plugin author · do not retry
 
 **The plugin uses something H7 has not switched on yet**
 
-The plugin calls a parked call or declares [tools]. Parked parts are in the types but not active, so they do nothing yet. It is a warning before H7 0.7.0 and an error from it on (PARKED_REFUSES_FROM).
+The plugin calls a parked call. Parked parts are in the types but not active, so they do nothing yet. It is a warning before H7 0.7.0 and an error from it on (PARKED_REFUSES_FROM).
 
 - Next: nothing to do for now: the plugin starts, and the parked part does nothing yet
-- Fix: remove the parked call or the [tools] table, or keep it until H7 switches it on
+- Fix: remove the parked call, or keep it until H7 switches it on
 - Since: 0.6.0
 
 <a id="h7-check_raw_colour"></a>
@@ -1218,6 +1232,20 @@ The plugin reads a setting it does not declare, or with a getter of the wrong ty
 - Fix: declare it under [settings.&lt;key>], or use the getter the problem names
 - Since: 0.6.0
 - Renamed from: `h7/setting_getter`
+
+<a id="h7-check_since"></a>
+
+### `h7/check_since`
+
+plugin · error · plugin author · do not retry
+
+**The plugin calls something newer than its [h7] min**
+
+The plugin calls a call whose since is a newer plugin API than the H7 release in [h7] min serves (plugin API v3 16.5). The plugin would also load on that older H7, where the call is missing.
+
+- Next: fix the plugin, then run h7 plugin check again
+- Fix: set [h7] min to the H7 release the problem names
+- Since: 0.6.0
 
 <a id="h7-check_store_migration"></a>
 
@@ -2857,6 +2885,20 @@ Net (0.5's request table): a Secret header value on its way to a host its settin
 - Fix: list the host in the secret setting's hosts in plugin.toml
 - Since: 0.6.0
 - Deprecated: it goes in 0.7.0
+
+<a id="h7-plugin_api_level"></a>
+
+### `h7/plugin_api_level`
+
+plugin · error · plugin author · do not retry
+
+**A plugin called something it may not use at its API level**
+
+The plugin host refused a call whose level is not stable (plugin API v3 16.5): a proposed call from a plugin that does not run from a dev folder, or an internal call from a plugin the schema does not list. Nothing was sent.
+
+- Next: update the plugin, or tell its author: /plugin log shows the call
+- Fix: call a stable API instead; a proposed call works only while the plugin runs from a dev folder
+- Since: 0.6.0
 
 <a id="h7-plugin_api_mismatch"></a>
 
@@ -5031,6 +5073,21 @@ Another actor owns a tool with this name.
 - Message: `{owner} already has a tool called {name}`
 - Next: update the plugin, or tell its author: /plugin log shows what it did
 - Fix: pick another name
+- Since: 0.6.0
+
+<a id="h7-tools_timeout"></a>
+
+### `h7/tools_timeout`
+
+plugin · error · plugin author · do not retry
+
+**A tool took too long**
+
+A plugin's tool did not answer within its timeout_ms.
+
+- Message: `{name} took longer than {ms} ms`
+- Next: update the plugin that owns the tool, or tell its author: /plugin log shows what it did
+- Fix: make the tool's handler answer within its timeout_ms, or raise timeout_ms in [tools.&lt;name>]
 - Since: 0.6.0
 
 <a id="h7-tools_unknown"></a>

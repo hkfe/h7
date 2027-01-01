@@ -3262,10 +3262,10 @@ end
 --
 -- H7 0.6's harness is H7Test.new, H7Test.Error, the matchers but
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
--- Invoke, Hook, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
+-- Invoke, Hook, CallTool, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
 -- Status, Log, Notices, Reload, SetSetting, Options, Press, Change, Submit,
--- Intents, Replies, Answer, Page, Close, EndSession, Workspace, Consent,
--- LastRefusal and ExpectRefusal. The other members (windows, sessions, mocks...) were
+-- Intents, Replies, Answer, Page, Complete, Close, EndSession, Workspace,
+-- Consent, LastRefusal, ExpectRefusal and Effects. The other members (windows, sessions, mocks...) were
 -- H7 0.5's and are not in 0.6: they stay here, as the rest of this bundle's
 -- 0.5 API does, until the official plugins are ported.
 
@@ -3689,6 +3689,10 @@ export type H7TestCall = { Service: string, Method: string, From: string, Args: 
 --- @since 2.0
 export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: string, From: string }
 
+--- A call a dry run held back: what the plugin tried.
+--- @since 3.1
+export type H7TestEffect = { Method: string, Args: string, At: number }
+
 --- A notice H7 raised about the plugin.
 --- @since 2.0
 export type H7TestNotice = { Code: string, Detail: string }
@@ -3821,6 +3825,13 @@ declare extern type H7TestHarness with
 	--- fails with its code.
 	--- @since 3.1
 	function Hook(self, point: string, input: { [string]: any }): any
+	--- Run one of the plugin's tools ([tools.<name>], Tools:Handle) with
+	--- its input, as the agent would, and return what the model reads and
+	--- whether it reads it as an error. A failure or a timeout is worded
+	--- for the model, not raised. A tool the plugin does not declare fails
+	--- with h7/unavailable.
+	--- @since 3.1
+	function CallTool(self, name: string, input: { [string]: any }?, thread: string?): (string, boolean)
 	--- Send a service event to every subscriber: how many it reached. An
 	--- event with one field is that field's value. Given a thread
 	--- (thread/<id>) and a log kind (text or thread.text) instead, append
@@ -3911,6 +3922,13 @@ declare extern type H7TestHarness with
 	--- h7/prompt_unknown; a Source that fails raises h7/plugin_error.
 	--- @since 3.0
 	function Page(self, prompt: string | H7TestIntent, query: string?, page: number?): { Choices: { { Id: string, Label: string, Detail: string? } }, More: boolean }
+	--- One argument's completions, as the spec's window asks for them
+	--- through plugin.complete: the completer Input:Complete registered for
+	--- command runs with arg, partial (default "") and thread. A command
+	--- with no completer gives none; a completer that fails raises
+	--- h7/plugin_error.
+	--- @since 3.0
+	function Complete(self, command: string, arg: string, partial: string?, thread: string?): { { Id: string, Label: string, Detail: string? } }
 	--- Close a view as the person does (esc): one of the plugin's mounts
 	--- by id ("panel.<id>" for a panel), or a View from Intents. Its
 	--- OnClose runs.
@@ -3943,6 +3961,16 @@ declare extern type H7TestHarness with
 	--- so does any refusal of another plugin H7Test.new loaded.
 	--- @since 3.0
 	function ExpectRefusal(self, code: string, fn: () -> ()): H7TestRefusal
+	--- In a dry run (H7Test.new({ Dry = true })), every call H7 held back,
+	--- oldest first. A read (no workspace write, no tokens spent, nothing
+	--- spawned, and a basic or read scope that is not sensitive) goes
+	--- through; any other call gets an empty success and is listed here,
+	--- or is refused when the grant does not hold its scope.
+	--- Method is <service>.<call> (plugin.invoke for another plugin's
+	--- export), Args the call's arguments as JSON with secrets hidden, At
+	--- the clock in Unix ms. Raises when the H7Test is not dry.
+	--- @since 3.1
+	function Effects(self): { H7TestEffect }
 	--- @since 2.0
 	Clock: FakeClock
 	--- @since 2.0
@@ -4080,13 +4108,6 @@ declare extern type H7TestHarness with
 	--- removed).
 	--- @since 2.0
 	function Narrowing(self): boolean
-	--- Call one of this plugin's tools (Tools:Register) as the agent would,
-	--- past the approval gate, and run it to the end like Fire. session
-	--- defaults to a fresh FakeSession; ToolContext.CallId is generated.
-	--- An unregistered name raises; a bad result gives the Error the agent
-	--- would get (h7/tool_output).
-	--- @since 2.0
-	function CallTool(self, name: string, input: any, session: Session?): ToolOutput
 	--- Bind keys to an action id ("agents.threads"), as config.toml [keys]
 	--- or the plugin that declares it would: Input:KeysFor gives them. An
 	--- empty list unbinds it. An action with no Bind has the keys this
@@ -4117,8 +4138,9 @@ end
 declare H7Test: {
 	--- A fresh fake H7 for this plugin; opts.Now: the clock's start, Unix
 	--- ms; opts.Plugins: other plugins to load beside it, each with its own
-	--- grant, so calls between them go the real way.
-	new: (opts: { Now: number?, Plugins: { string }? }?) -> H7TestHarness,
+	--- grant, so calls between them go the real way; opts.Dry: run the
+	--- plugin dry (see Effects).
+	new: (opts: { Now: number?, Plugins: { string }?, Dry: boolean? }?) -> H7TestHarness,
 	--- An error for a stub to fail its call with.
 	Error: (code: string, message: string?, next: string?) -> H7TestError,
 }

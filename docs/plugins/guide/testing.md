@@ -60,11 +60,13 @@ end)
 | --- | --- |
 | `H7Test.new({ Now = ms }?)` | a fake H7 whose clock starts at `Now` (Unix ms; by default 2026-01-01T00:00:00Z) |
 | `H7Test.new({ Plugins = { "provider" } })` | also loads other plugins beside yours, each with its own grant, so `Plugins:Get` and the calls between you go the real way. A name is a folder next to your plugin, else one of the repo's `plugins/`. The other methods act on your plugin; `h:Status(name)` and `h:Log(name)` read another |
+| `H7Test.new({ Dry = true })` | runs your plugin dry. See [Dry run](#dry-run) |
 | `h:Start()` | starts the host with your plugin. An eager plugin loads now. A lazy one loads when one of its triggers comes, as in H7 |
 | `h:Command(name, args?)` | runs a plugin command as a person would, from the spec's window. Returns whether a handler ran |
 | `h:Key(action)` | runs a key action from the spec's window |
 | `h:Invoke(fn, ...)` | calls one of your exports (`Plugins:Export`) and returns its result. Use it to read state that only the plugin can see |
 | `h:Hook(point, input)` | runs your handler for a hook point (`Hooks:On`) with the point's input and returns its verdict as your handler returns it: `"pass"`, `"ask"`, `{ Deny = reason }`. A fault fails with its code |
+| `h:CallTool(name, input?, thread?)` | runs one of your tools (`Tools:Handle`) as the agent would and returns what the model reads and whether it is an error. A failure or a timeout is worded for the model, not raised |
 | `h:Stub(service, call, value or fn)` | how a fake service answers a call. See [Stubs](#stubs) |
 | `h:Emit(service, event, value)` | sends a service event to every subscriber. Returns how many subscribers it reached |
 | `h:Emit(thread, kind, body)` | appends an entry of log kind `kind` to `thread` (`thread/<id>`), which `Threads.Events` delivers typed, with its turn and backend. Returns its seq |
@@ -74,6 +76,7 @@ end)
 | `h:Refused()` | every call of yours that H7 refused: `{ To, Action, Tool, Code }`. See [Grants and refusals](#grants-and-refusals) |
 | `h:LastRefusal()` | the last call of yours that H7 refused, or `nil` |
 | `h:ExpectRefusal(code, fn)` | runs `fn`, whose steps may see your calls refused with `code`, and returns the first such refusal |
+| `h:Effects()` | in a dry run, every call H7 held back, oldest first: `{ Method, Args, At }` |
 | `h:Workspace(path, level)` | a workspace at `path`, `"read"` or `"write"`. Without one, every workspace call is refused |
 | `h:Consent(scope, yes)` | the person's answer when your plugin asks for `scope` (`"exec:run"`). Without one, the answer is no |
 | `h:Node(path?)` | the properties of your plugin's state node, or of a node below it (a mount at `"ui/<id>"`, an accent at `"accent/<id>"`), as clients see them. `nil` when the node does not exist |
@@ -142,6 +145,21 @@ h:Emit("thread/t1", "turn_started", {})
 h:Emit("thread/t1", "text", { Text = "hello" })
 expect(h:Invoke("LastText")):toBe("hello")
 ```
+
+## Dry run
+
+`H7Test.new({ Dry = true })` runs your plugin dry. A call that only reads goes through as usual: it writes in no workspace, spends no tokens, spawns nothing, and its scope is a basic or `read` scope that is not sensitive. Any other call is not done: your code gets an empty success, the reply with every field at its default, and `h:Effects()` lists the call. A call to another plugin's export is held back too, and gives `nil`. A held call asks for no consent and never reaches a fake. One whose scope your grant does not hold is refused `h7/tool_not_granted`, as in a real run, and is in `h:Refused()`, not `h:Effects()`:
+
+```luau-fragment
+local h = H7Test.new({ Dry = true })
+h:Workspace("/work/app", "write")
+h:Start()
+h:Command("save", "/work/app/a.txt")   -- calls Files:Write
+expect(#h:Calls("Files")):toBe(0)
+expect(h:Effects()[1].Method):toBe("files.write")
+```
+
+`Method` is `<service>.<call>`, `Args` the call's arguments as JSON (secrets hidden, cut when long) and `At` the clock in Unix ms. `h7 plugin dry-run [dir]` (or `h7-server plugin dry-run [dir]`) runs your plugin dry on a scratch thread with no spec and prints the same list, with the refusals and any errors in your plugin's log. The scratch thread's folder, `/work/dry-run`, is a workspace your plugin may read. It shows what your plugin tries, not proof of what it will do.
 
 ## Time
 

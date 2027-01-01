@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use h7_server::plugin_test::{Report, TestError, run};
+use h7_server::plugin_test::{Report, SCRATCH_THREAD, TestError, dry_run, run};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -100,6 +100,10 @@ fn the_window_drivers_go_through_the_real_intent_and_ui_event_paths() {
             "intents > views > closes a view as Intents gives it",
             "intents > views > drops the window's mounts when its session ends",
             "intents > views > runs the next command in a new window",
+            "intents > completion > completes a command's argument from the plugin's completer",
+            "intents > completion > gives the thread the window shows",
+            "intents > completion > completes nothing for a command with no completer",
+            "intents > completion > fails when the completer fails",
         ]
     );
 }
@@ -119,6 +123,74 @@ fn the_hook_driver_returns_each_verdict_the_handler_gives() {
             "guard > hooks > fails for a point the plugin does not hold",
         ]
     );
+}
+
+/// `h:CallTool(name, input, thread?)` runs a tool through the host's
+/// tool registry, as the tools service's runner does (plugin API v3
+/// 14.1), and gives what the model reads.
+#[test]
+fn the_tool_driver_gives_what_the_model_reads() {
+    let report = run(&fixture("toolbox"), None).unwrap();
+    assert_eq!(report.failed, 0, "{}", report.text());
+    assert_eq!(
+        names(&report),
+        [
+            "toolbox > tools > returns the handler's text with the thread it is called for",
+            "toolbox > tools > sends Json as JSON text",
+            "toolbox > tools > gives an Error as the handler words it",
+            "toolbox > tools > words the plugin's own code for a model by its class",
+            "toolbox > tools > words an error with no code as the tool's fault",
+            "toolbox > tools > refuses a result that is not a tool's output",
+            "toolbox > tools > stops a handler at the tool's timeout",
+            "toolbox > tools > says when a declared tool has no handler",
+            "toolbox > tools > fails for a tool the plugin does not declare",
+        ]
+    );
+}
+
+/// `H7Test.new({ Dry = true })` and `h:Effects()` (plugin API v3 16.6):
+/// the Warden's dry mode holds back every call that is not a read.
+#[test]
+fn a_dry_run_holds_back_what_is_not_a_read() {
+    let report = run(&fixture("dry"), None).unwrap();
+    assert_eq!(report.failed, 0, "{}", report.text());
+    assert_eq!(
+        names(&report),
+        [
+            "dry > dry run > records a write and does not do it",
+            "dry > dry run > gives the empty success shaped as the call's reply",
+            "dry > dry run > lets a read go through",
+            "dry > dry run > lists every call it held back in order",
+            "dry > dry run > holds back a call to another plugin's export",
+            "dry > dry run > refuses a held call its grant does not hold",
+            "dry > dry run > is not dry unless asked",
+        ]
+    );
+}
+
+/// `h7-server plugin dry-run`: the plugin runs on a scratch thread with
+/// its dependencies beside it, and the trace lists what it held back.
+#[test]
+fn the_dry_run_command_runs_on_a_scratch_thread() {
+    let trace = dry_run(&fixture("dry")).unwrap();
+    assert_eq!(trace.name, "dry");
+    assert_eq!(trace.thread, SCRATCH_THREAD);
+    assert_eq!(trace.status, "running");
+    assert!(trace.refused.is_empty(), "{:?}", trace.refused);
+    // The fixture writes a file when a turn ends: held back, not done.
+    let methods: Vec<&str> = trace.effects.iter().map(|e| e.method.as_str()).collect();
+    assert_eq!(methods, ["files.write"], "{:?}", trace.effects);
+    assert!(trace.effects[0].args_summary.contains("turns.txt"));
+    // It reads the thread's folder when the thread is made: the scratch
+    // thread's folder is a workspace it may read, so the read goes through.
+    assert_eq!(trace.reads, ["files.exists"], "{:?}", trace.refused);
+    assert!(trace.faults.is_empty(), "{:?}", trace.faults);
+}
+
+#[test]
+fn the_dry_run_command_refuses_a_folder_that_is_not_a_plugin() {
+    let err = dry_run(&fixture("nothing-here")).unwrap_err();
+    assert!(matches!(err, TestError::NotAPlugin { .. }), "{err}");
 }
 
 #[test]

@@ -281,6 +281,11 @@ enum Followed {
         route: Route,
         window: u64,
     },
+    /// `child` was forked from `thread`.
+    Forked {
+        thread: String,
+        child: String,
+    },
 }
 
 impl CatalogFollower {
@@ -306,6 +311,11 @@ impl CatalogFollower {
                             .await;
                         if let Err(e) = done {
                             tracing::warn!(code = %e.code, "the catalog did not take a model's window: {}", e.message);
+                        }
+                    }
+                    Followed::Forked { thread, child } => {
+                        if let Err(e) = catalog.forked(&child, &thread).await {
+                            tracing::warn!(code = %e.code, "a fork did not take its thread's settings: {}", e.message);
                         }
                     }
                 }
@@ -340,6 +350,13 @@ impl RouteFollower for CatalogFollower {
         let _ = self.tx.send(Followed::Window {
             route: route.clone(),
             window,
+        });
+    }
+
+    fn forked(&self, thread: &Address, child: &Address) {
+        let _ = self.tx.send(Followed::Forked {
+            thread: thread.to_string(),
+            child: child.to_string(),
         });
     }
 
@@ -530,6 +547,14 @@ impl System for ThreadsSystem {
             let deps = match &self.services {
                 Some(s) => deps.with_follower(Arc::new(CatalogFollower::start(Arc::downgrade(s)))),
                 None => deps,
+            };
+            // The session file trial (routes spec 7.8): only with
+            // `claude_session_file = true`, and never over fake engines.
+            let deps = if self.engines.is_none() && crate::session_files::enabled(&core.home) {
+                tracing::info!("the Claude session file trial is on");
+                deps.with_session_files(Arc::new(crate::session_files::ClaudeFiles))
+            } else {
+                deps
             };
             // G8: the gate applies the approvals service's deny and ask
             // rules, then plugins' `tool.check` (plugin API v3 8.6).

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use h7_backend_contract::Approval;
+use h7_backend_contract::{Approval, Precheck};
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{Address, Body};
 use h7_services_api::pb;
@@ -38,7 +38,7 @@ fn say(text: &str) -> ThreadMsg {
     })
 }
 
-async fn prompts(
+pub(crate) async fn prompts(
     r: &Rig,
     t: &Address,
 ) -> (
@@ -99,7 +99,13 @@ async fn send_call(
     pb::common::Reply::decode(got.as_wire().unwrap().as_ref()).unwrap()
 }
 
-async fn reply(r: &mut Rig, t: &Address, id: &str, answer: Option<&str>, timed_out: bool) {
+pub(crate) async fn reply(
+    r: &mut Rig,
+    t: &Address,
+    id: &str,
+    answer: Option<&str>,
+    timed_out: bool,
+) {
     let call = reply_call(
         &t.child("prompt", id).unwrap().to_string(),
         answer,
@@ -903,6 +909,24 @@ async fn a_login_is_refused_whatever_was_allowed() {
     };
     assert!(why.contains("h7/account_login_protected"), "{why}");
     assert!(prompts(&r, &t).await.0.is_empty());
+}
+
+/// Claude asks before it decides (`PreToolUse`), also where its own mode
+/// would allow the call.
+#[tokio::test]
+async fn a_login_is_refused_before_the_backend_decides() {
+    let mut r = rig_with(|d| d.with_shield(login_in_src("a.rs"))).await;
+    let t = a("h7://you/laptop/thread/41");
+    r.call(&t, create("x")).await;
+    r.call(&t, say("pre:Read")).await;
+    r.until("the precheck", || {
+        !r.host.seen.prechecks.lock().unwrap().is_empty()
+    })
+    .await;
+    let Precheck::Deny(why) = r.host.seen.prechecks.lock().unwrap()[0].1.clone() else {
+        panic!("deny")
+    };
+    assert!(why.contains("h7/account_login_protected"), "{why}");
 }
 
 #[tokio::test]

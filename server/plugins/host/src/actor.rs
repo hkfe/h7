@@ -25,12 +25,12 @@ use h7_plugins_runtime::rt::{
 };
 use h7_plugins_runtime::scrub::redact;
 use h7_plugins_runtime::ui::intent::{self, AskOutcome};
-use h7_plugins_runtime::{bridge, exports, future, hooks, loader, tasks, ui};
+use h7_plugins_runtime::{bridge, exports, future, hooks, loader, tasks, tools, ui};
 use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target, reply};
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
-    AskPageRequest, CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest,
-    KeyReply, KeyRequest, UiEventReply, UiEventRequest,
+    AskPageRequest, CommandReply, CommandRequest, CompleteRequest, ExportsReply, InvokeReply,
+    InvokeRequest, KeyReply, KeyRequest, UiEventReply, UiEventRequest,
 };
 use h7_services_api::pb::plugins::{self as plugins_pb, RefusedEvent, StartedEvent, StoppedEvent};
 use h7_services_api::pb::prompt::ReplyRequest;
@@ -50,8 +50,8 @@ use crate::pump::{
 use crate::redact::LogRedact;
 use crate::settings::{self, SettingsBook};
 use crate::ui::{
-    Asks, BROADCAST_TIERS, Callers, Intents, OpenAsk, Owed, UiChange, UiSink, UiWriter, stamp,
-    stopped_reply,
+    Asks, BROADCAST_TIERS, Callers, Intents, OpenAsk, Owed, PICKER, UiChange, UiSink, UiWriter,
+    stamp, stopped_reply,
 };
 use crate::workspaces::{Consents, WorkspaceFinder, WorkspaceGrants};
 
@@ -128,6 +128,11 @@ pub struct Shared {
     pub notices: Arc<dyn NoticeSink>,
     /// Who holds each hook point (plugin API v3 8.3).
     pub hooks: Arc<crate::hooks::HookRegistry>,
+    /// Where `Hooks:Coverage` reads how much each point sees on a
+    /// thread's backend (plugin API v3 8.6).
+    pub coverage: Arc<dyn hooks::CoverageOf>,
+    /// The running plugins that give tools (plugin API v3 14.1).
+    pub tools: Arc<crate::tools::ToolRegistry>,
     /// Where typed thread events read their entries and the Thread
     /// node (plugin API v3 8.5): none until the server sets one.
     pub threads: crate::events::Threads,
@@ -167,12 +172,21 @@ pub enum Wake {
     /// A window could not read this plugin's output (`diagnostics.report`):
     /// the line for its log, not yet redacted.
     Reported(String),
+    /// A window drew its own picker because this plugin's was slow to
+    /// draw an open ask (`ui::PICKER_FAULT`): a fault, counted like an
+    /// error it raised, if the plugin provides `picker`. The line for its
+    /// log, not yet redacted.
+    Fault(String),
     /// The person closed this plugin's mount in a window.
     ViewClosed(String),
     /// A window's session ended (its client address).
     WindowGone(String),
     /// Run the hook call the registry numbered so (plugin API v3 8.3).
     Hook(u64),
+    /// Run the tool call the registry numbered so (plugin API v3 14.1).
+    Tool(u64),
+    /// The tool call numbered so ran past its timeout: stop its handler.
+    ToolStop(u64),
 }
 
 /// Wakes incarnation `inc`, whose context is `ctx`, to fire
@@ -547,11 +561,21 @@ impl PluginActor {
             ),
             (
                 "Settings",
-                h7_plugins_runtime::settings::local(Arc::clone(&values)),
+                h7_plugins_runtime::settings::local(
+                    Arc::clone(&values),
+                    self.shared.settings.view_fn(&self.name, self.inc),
+                ),
             ),
             ("Log", h7_plugins_runtime::log::local()),
             ("Notices", h7_plugins_runtime::errors::notices_local()),
-            ("Hooks", hooks::hooks_local(hook_points(m))),
+            (
+                "Hooks",
+                hooks::hooks_local(hook_points(m), Arc::clone(&self.shared.coverage)),
+            ),
+            (
+                "Tools",
+                tools::tools_local(m.tools.keys().cloned().collect()),
+            ),
             ("Threads", h7_plugins_runtime::events::threads_local()),
         ];
         // Its codes, for `h7 explain` and for the plugins it hands errors.
@@ -593,10 +617,10 @@ impl PluginActor {
             exports::set_version(lua, &version);
             loader::load(lua, &code)?;
             exports::loaded(lua);
-            Ok((ui::handlers(lua), hooks::loaded(lua)))
+            Ok((ui::handlers(lua), hooks::loaded(lua), tools::loaded(lua)))
         }))
         .await;
-        let (handlers, hooked) = match load {
+        let (handlers, hooked, handled) = match load {
             Ok(h) => h,
             Err(f) => {
                 self.shared.pool.remove(&vm);
@@ -639,6 +663,7 @@ impl PluginActor {
             vm: vm.clone(),
             books: self.shared.books.clone(),
             name: self.name.clone(),
+            dev: spec.origin == Origin::Dev,
             inc: self.inc,
             workspaces: Arc::clone(&self.shared.workspaces),
             grants: Arc::new(grants),
@@ -652,6 +677,9 @@ impl PluginActor {
             broadcast,
             stopped: Arc::clone(&stopped),
             events: Arc::clone(&events),
+            // A dry run begun for this plugin (`dry::begin`) holds back
+            // every call that is not a read.
+            dry: crate::dry::of(ctx.addr()),
         });
         self.live = Some(Live {
             ctx: ctx.clone(),
@@ -665,16 +693,16 @@ impl PluginActor {
             ui: UiWriter::new(ctx.addr().clone(), Arc::clone(&self.shared.ui)),
             ui_armed: false,
             callers,
-            asks,
+            asks: Arc::clone(&asks),
             owed,
             events,
         });
         self.shared
             .intents
-            .started(&self.name, self.inc, ctx.clone());
+            .started(&self.name, self.inc, ctx.clone(), asks);
         self.shared
             .settings
-            .started(&self.name, self.inc, ctx.clone(), values);
+            .started(&self.name, self.inc, ctx.clone(), values, m, &loaded);
         // A guard that holds a point and registered a handler joins its
         // chain now; one that did not, or no longer does, leaves it.
         self.shared.hooks.started(
@@ -682,6 +710,15 @@ impl PluginActor {
             self.inc,
             ctx.clone(),
             crate::hooks::holders(m, &hooked),
+        );
+        // Its tools take calls from now on (plugin API v3 14.1).
+        self.shared.tools.started(
+            &self.name,
+            self.inc,
+            ctx.clone(),
+            (m.tools.iter())
+                .map(|(name, t)| (name.clone(), t.timeout_ms))
+                .collect(),
         );
         let started = StartedEvent {
             name: self.name.clone(),
@@ -706,12 +743,13 @@ impl PluginActor {
             }
         });
         // After `plugins.started`, which clears the notices of earlier runs.
-        self.check_handlers(ctx, m, &handlers);
+        let handled: BTreeSet<String> = handled.into_iter().collect();
+        self.check_handlers(ctx, m, &handlers, &handled);
         Ok(Ok(()))
     }
 
-    /// Compares the manifest's commands and keys with the handlers the
-    /// load registered (contract spec 8.6). What differs goes in the log
+    /// Compares the manifest's commands, keys and tools with the handlers
+    /// the load registered (contract spec 8.6). What differs goes in the log
     /// once per plugin version, a line per name, and in the plugin's
     /// `/plugin` row while it runs. The notice is raised on every start
     /// that finds it, as each start clears the last one.
@@ -720,8 +758,9 @@ impl PluginActor {
         ctx: &Ctx,
         m: &Manifest,
         (commands, keys): &(BTreeSet<String>, BTreeSet<String>),
+        tools: &BTreeSet<String>,
     ) {
-        let problems = crate::host::unhandled(m, commands, keys);
+        let problems = crate::host::unhandled(m, commands, keys, tools);
         if problems.is_empty() {
             self.shared.books.set_unhandled(&self.name, None);
             return;
@@ -859,6 +898,17 @@ impl PluginActor {
                         .books
                         .with(&self.name, |b| b.write(Level::Warn, &line));
                 }
+                Wake::Fault(line) => {
+                    let line = redact(&line);
+                    if self.provides(PICKER) {
+                        faults.push(Fault::Error(line));
+                    } else {
+                        // Not a picker provider: no window fed it an ask.
+                        self.shared
+                            .books
+                            .with(&self.name, |b| b.write(Level::Warn, &line));
+                    }
+                }
                 Wake::ViewClosed(mount) => {
                     self.job(faults, Entry::Event, move |lua| {
                         ui::closed(lua, &mount).map(|_| ())
@@ -878,6 +928,29 @@ impl PluginActor {
                         })
                         .await;
                     }
+                }
+                Wake::Tool(id) => {
+                    if let Some(call) = self.shared.tools.take(id, &self.name, self.inc) {
+                        let (tool, input, thread, reply) =
+                            (call.tool, call.input, call.thread, call.reply);
+                        // Its H7 name words a failure; `tool` finds the handler.
+                        let named = format!("{}.{tool}", self.name);
+                        // A job that never runs drops `reply`: the caller
+                        // hears the plugin stopped.
+                        self.job(faults, Entry::Call, move |lua| {
+                            let reply: tools::Reply = Box::new(move |outcome| {
+                                let _ = reply.send(outcome);
+                            });
+                            tools::serve(lua, id, &named, &tool, &input, thread.as_deref(), reply)
+                        })
+                        .await;
+                    }
+                }
+                Wake::ToolStop(id) => {
+                    self.job(faults, Entry::Call, move |lua| {
+                        tools::stop(lua, id).map(|_| ())
+                    })
+                    .await;
                 }
                 Wake::WindowGone(client) => {
                     // An ask shown only there can no longer be answered.
@@ -1282,6 +1355,37 @@ impl PluginActor {
                 }
                 Err(e) => Err(ServiceError::bad_request(e)),
             },
+            // One command argument's completions, from the window that
+            // types it. The pump replies when `Outgoing::Completed { id }`
+            // comes.
+            "complete" => match CompleteRequest::decode(args.as_slice()) {
+                Ok(r) => {
+                    self.remember(r.caller.as_ref());
+                    match self
+                        .job(faults, Entry::Event, |lua| Ok(Outbox::of(lua)?.next_id()))
+                        .await
+                    {
+                        Some(id) => {
+                            if let Some(l) = self.live.as_ref() {
+                                lock(&l.answers).insert(id, (letter.from.clone(), letter.id));
+                            }
+                            self.job(faults, Entry::Call, move |lua| {
+                                let call = intent::Completing {
+                                    arg: &r.arg,
+                                    partial: &r.partial,
+                                    thread: r.thread.as_deref(),
+                                    caller: r.caller,
+                                };
+                                ui::complete(lua, id, &r.name, call)
+                            })
+                            .await;
+                            return;
+                        }
+                        None => Err(self.not_running()),
+                    }
+                }
+                Err(e) => Err(ServiceError::bad_request(e)),
+            },
             "exports" => {
                 let l = self
                     .job(faults, Entry::Event, |lua| Ok(exports::listing(lua)))
@@ -1307,8 +1411,13 @@ impl PluginActor {
                         if let Some(l) = self.live.as_ref() {
                             lock(&l.answers).insert(id, (letter.from.clone(), letter.id));
                         }
+                        // The calling plugin, which `h7:Deprecate` names.
+                        let caller = (letter.from.pairs().next())
+                            .filter(|(kind, _)| *kind == "plugin")
+                            .map(|(_, name)| name.to_string());
                         self.job(faults, Entry::Call, move |lua| {
-                            exports::serve(lua, id, &r.function, &r.args, r.depth)
+                            let caller = caller.as_deref();
+                            exports::serve_for(lua, id, &r.function, &r.args, r.depth, caller)
                         })
                         .await;
                         // The pump replies when `Outgoing::Answer { id }` comes.
@@ -1364,6 +1473,18 @@ impl PluginActor {
             let _ = ctx.timer_after(self.shared.intents.reply_wait(), self.stamped(wake));
         }
         reply
+    }
+
+    /// Whether this plugin's manifest provides the interface `name`.
+    fn provides(&self, name: &str) -> bool {
+        let specs = self
+            .shared
+            .specs
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        specs
+            .get(&self.name)
+            .is_some_and(|s| s.manifest.provides.contains_key(name))
     }
 
     /// Takes the open asks `f` picks, by prompt id and ask, off the books.
@@ -1579,6 +1700,7 @@ impl PluginActor {
         self.shared.pool.remove(&live.vm);
         self.shared.settings.stopped(&self.name, self.inc);
         self.shared.hooks.stopped(&self.name, self.inc);
+        self.shared.tools.stopped(&self.name, self.inc);
         let ctx = live.ctx.clone();
         // The pump stops first. An open it is sending right now is not in
         // the list below; it sees `stopped` and cancels that one itself.

@@ -54,6 +54,16 @@ Run the plugin's handler for a hook point (tool.check) with the point's input, a
 
 Since 3.1.
 
+### `H7TestHarness:CallTool`
+
+```luau
+function CallTool(self, name: string, input: { [string]: any }?, thread: string?): (string, boolean)
+```
+
+Run one of the plugin's tools ([tools.<name>], Tools:Handle) with its input, as the agent would, and return what the model reads and whether it reads it as an error. A failure or a timeout is worded for the model, not raised. A tool the plugin does not declare fails with h7/unavailable.
+
+Since 3.1.
+
 ### `H7TestHarness:Emit`
 
 ```luau
@@ -282,6 +292,16 @@ One page of a paged ask, as the spec's window asks for it: the ask's Source runs
 
 Since 3.0.
 
+### `H7TestHarness:Complete`
+
+```luau
+function Complete(self, command: string, arg: string, partial: string?, thread: string?): { { Id: string, Label: string, Detail: string? } }
+```
+
+One argument's completions, as the spec's window asks for them through plugin.complete: the completer Input:Complete registered for command runs with arg, partial (default "") and thread. A command with no completer gives none; a completer that fails raises h7/plugin_error.
+
+Since 3.0.
+
 ### `H7TestHarness:Close`
 
 ```luau
@@ -341,6 +361,16 @@ function ExpectRefusal(self, code: string, fn: () -> ()): H7TestRefusal
 Run fn, in whose steps the plugin's calls may be refused with code: those do not fail the spec, and at least one must come. Gives the first of them. Any other refusal fails the spec at its step, and so does any refusal of another plugin H7Test.new loaded.
 
 Since 3.0.
+
+### `H7TestHarness:Effects`
+
+```luau
+function Effects(self): {H7TestEffect}
+```
+
+In a dry run (H7Test.new({ Dry = true })), every call H7 held back, oldest first. A read (no workspace write, no tokens spent, nothing spawned, and a basic or read scope that is not sensitive) goes through; any other call gets an empty success and is listed here, or is refused when the grant does not hold its scope. Method is <service>.<call> (plugin.invoke for another plugin's export), Args the call's arguments as JSON with secrets hidden, At the clock in Unix ms. Raises when the H7Test is not dry.
+
+Since 3.1.
 
 ### `H7TestHarness.Clock`
 
@@ -662,16 +692,6 @@ Whether this plugin has a narrower set now (Approvals:Narrow, not yet removed).
 
 Since 2.0.
 
-### `H7TestHarness:CallTool`
-
-```luau
-function CallTool(self, name: string, input: any, session: Session?): ToolOutput
-```
-
-Call one of this plugin's tools (Tools:Register) as the agent would, past the approval gate, and run it to the end like Fire. session defaults to a fresh FakeSession; ToolContext.CallId is generated. An unregistered name raises; a bad result gives the Error the agent would get (h7/tool_output).
-
-Since 2.0.
-
 ### `H7TestHarness:Bind`
 
 ```luau
@@ -763,10 +783,10 @@ Extra arguments are ignored, so expect(string.find(s, "x")) checks the first val
 ### `H7Test`
 
 ```luau
-declare H7Test: {new: (opts: {Now: number?, Plugins: {string}?}?) -> H7TestHarness, Error: (code: string, message: string?, next: string?) -> H7TestError}
+declare H7Test: {new: (opts: {Now: number?, Plugins: {string}?, Dry: boolean?}?) -> H7TestHarness, Error: (code: string, message: string?, next: string?) -> H7TestError}
 ```
 
-`new` makes a fake H7 for the plugin under test. `opts.Now` is the Unix ms its clock starts at. `opts.Plugins` names other plugins to load beside it, such as `{ "provider" }`: each loads with its own grant from its own manifest, as H7 loads it, so `Plugins:Get` and the calls between them go the real way, and a call of theirs that H7 refuses fails the spec as one of the plugin's would. A name is a folder next to the plugin under test (fixture plugins sit side by side), else one of the repo's `plugins/`. The plugin under test always loads, and the other methods act on it; Status and Log take another's name. Since 3.0.
+`new` makes a fake H7 for the plugin under test. `opts.Now` is the Unix ms its clock starts at. `opts.Plugins` names other plugins to load beside it, such as `{ "provider" }`: each loads with its own grant from its own manifest, as H7 loads it, so `Plugins:Get` and the calls between them go the real way, and a call of theirs that H7 refuses fails the spec as one of the plugin's would. A name is a folder next to the plugin under test (fixture plugins sit side by side), else one of the repo's `plugins/`. The plugin under test always loads, and the other methods act on it; Status and Log take another's name. `opts.Dry` runs the plugin under test dry (see Effects). Since 3.0; Dry since 3.1.
 
 ## Types
 
@@ -1272,6 +1292,16 @@ export type H7TestRefusal = { To: string, Action: string, Tool: string, Code: st
 A call of the plugin's that H7 refused: by the Warden, by the service, or for want of consent. Tool is the tool it needed ("git:read"), Action the same as the Warden's audit names it ("tool:git:read"), To the service's address, From the plugin's address.
 
 Since 2.0. From since 3.0.
+
+### `H7TestEffect`
+
+```luau
+export type H7TestEffect = { Method: string, Args: string, At: number }
+```
+
+A call a dry run held back: what the plugin tried.
+
+Since 3.1.
 
 ### `H7TestNotice`
 

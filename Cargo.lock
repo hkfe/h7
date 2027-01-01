@@ -1502,6 +1502,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror",
  "tokio",
  "unicode-segmentation",
 ]
@@ -1807,6 +1808,7 @@ dependencies = [
  "h7-statetree",
  "h7-store",
  "h7-svc-secrets",
+ "h7-svc-tools",
  "h7-warden",
  "mlua",
  "prost",

@@ -5,10 +5,11 @@ name: Site
 # install.ps1 (h7.adam.lol/install.sh, /install.ps1), builds the docs
 # (h7.adam.lol/docs, devtools/docs/build.py), builds the plugin library
 # (h7.adam.lol/plugins, devtools/docs/library.py), checks that relative links
-# resolve and puts what is served in site/dist/. Runs that same build, checks
-# the plugin docs' Luau examples (devtools/docs/examples.py), runs the tests
-# of the functions (site/api/, h7.adam.lol/api/tokens) and checks
-# site/vercel.json is valid JSON.
+# resolve, overlays the reviewed design (site-next/,
+# devtools/scripts/site-next-overlay.py) and puts what is served in
+# site/dist/. Runs that same build, checks the plugin docs' Luau examples
+# (devtools/docs/examples.py), runs the tests of the functions (site/api/,
+# h7.adam.lol/api/tokens) and checks site/vercel.json is valid JSON.
 
 on:
   pull_request:
@@ -19,6 +20,9 @@ on:
       - "packaging/install/install.*"
       - ".github/workflows/site.yml"
       - "devtools/scripts/site-build.sh"
+      - "devtools/scripts/site-next-overlay.py"
+      - "site-next/**"
+      - "CHANGELOG.md"
       - "devtools/docs/**"
       - "docs/guide/**"
       - "docs/plugins/**"
@@ -36,6 +40,9 @@ on:
       - "packaging/install/install.*"
       - ".github/workflows/site.yml"
       - "devtools/scripts/site-build.sh"
+      - "devtools/scripts/site-next-overlay.py"
+      - "site-next/**"
+      - "CHANGELOG.md"
       - "devtools/docs/**"
       - "docs/guide/**"
       - "docs/plugins/**"
@@ -84,9 +91,24 @@ jobs:
           for page in index first-plugin reactive-ui testing publishing editors migrating components directory; do
             test -s "site/docs/plugins/$page.html"
           done
-      # The guides' Luau blocks (docs/plugins/guide, not the reference):
-      # parsed, and the whole files type-checked against the author bundle
-      # (devtools/docs/types).
+          for page in hooks events error-classes; do
+            test -s "site/docs/plugins/api/$page.html"
+          done
+      # llms.txt at the docs root lists every plugin page by its plain
+      # text copy (devtools/docs/llms.py, plugin API v3 16.4).
+      - name: llms.txt and the plain text pages were built
+        run: |
+          test -s site/docs/llms.txt
+          grep -q "https://h7.adam.lol/docs/plugins/api/hooks.md" site/docs/llms.txt
+          for page in plugins/first-plugin plugins/api/index plugins/api/hooks plugins/api/events; do
+            test -s "site/docs/$page.md"
+          done
+          test -s site/dist/docs/llms.txt
+      # The guides' Luau blocks (docs/plugins/guide) and those of the
+      # reference pages h7-services-gen writes (docs/plugins/api): parsed,
+      # and the whole files type-checked, a guide's against the author
+      # bundle (devtools/docs/types), a plugin page's and a reference
+      # page's against plugin API 3.
       - name: The plugin docs' examples
         run: |
           python devtools/docs/examples.py fetch --dest "$RUNNER_TEMP/luau"
@@ -95,14 +117,26 @@ jobs:
       # categories, so none is in "other").
       - name: The plugin library was built
         run: test -s site/plugins/index.html && test -s site/plugins/git.html && test -s site/plugins/category/git.html
+      # Released versions only, never [Unreleased] (devtools/docs/changelog.py).
+      - name: The changelog page was built
+        run: |
+          test -s site/dist/changelog/index.html && test -s site/dist/changelog/feed.xml
+          ! grep -q 'id="vunreleased"' site/dist/changelog/index.html
       - name: The install scripts are served
         run: test -s site/install.sh && test -s site/install.ps1
-      # site/dist/ is what Vercel serves: the pages, not the functions'
-      # sources, their tests or vercel.json.
+      # site/dist/ is what Vercel serves: the pages, with the reviewed
+      # design overlaid, not the functions' sources, their tests, vercel.json
+      # or site-next's review assets.
       - name: What is served
         run: |
           test -s site/dist/index.html && test -s site/dist/docs/index.html
           test -s site/dist/install.sh && test -s site/dist/install.ps1
+          test -s site/dist/next-site.js && test -s site/dist/next-release-note.css
+          test ! -e site/dist/lab && test ! -e site/dist/_shots
+          # The plugin library is library.py's own pages, not the snapshot's,
+          # with the design's stylesheets beside them.
+          grep -q 'class="pl-grid"' site/dist/plugins/index.html && grep -q 'class="wrap pl-page"' site/dist/plugins/git.html
+          test -s site/dist/home.css && test -s site/dist/pages.css && test -s site/dist/plugins.css
           test ! -e site/dist/api && test ! -e site/dist/tests && test ! -e site/dist/vercel.json
       - name: The functions' tests (h7.adam.lol/api/tokens)
         run: node --test site/tests/*.test.mjs
