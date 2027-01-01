@@ -45,6 +45,14 @@ export type PairFn = (name: string, keyHex: string, want: { tools: string; isola
 export const LOCAL_TOOLS = "*,logs:read,server:stop,accounts:use"
 
 /**
+ * The command line of the owner's own computer (`h7 plugin dev`) gets the
+ * window's tools and `plugins:dev`, which loads a plugin from any folder
+ * for the life of the server (plugin API v3 16.1). No window, device or
+ * plugin holds it.
+ */
+export const CLI_TOOLS = `${LOCAL_TOOLS},plugins:dev`
+
+/**
  * The local owner's window pairs at I0, as 0.5 ran: its threads may work
  * in any folder it opens. A device paired by hand keeps the server's
  * default, I1.

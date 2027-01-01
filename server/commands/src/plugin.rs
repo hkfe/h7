@@ -194,7 +194,15 @@ pub async fn run<C: Caller + ?Sized>(
             Ok(format!("{name} reloaded"))
         }
         PluginVerb::Log { name, lines } => {
-            let r: LogReply = call(caller, "log", LogRequest { name: name.clone() }).await?;
+            let r: LogReply = call(
+                caller,
+                "log",
+                LogRequest {
+                    name: name.clone(),
+                    peek: false,
+                },
+            )
+            .await?;
             if r.lines.is_empty() {
                 return Ok(format!("{name} has logged nothing"));
             }

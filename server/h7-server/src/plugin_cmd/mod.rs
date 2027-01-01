@@ -503,7 +503,7 @@ pub const VERBS: &[Verb] = &[
     gone_verb(
         "dev",
         false,
-        "list the folder under [plugins] dev in config.toml: H7 loads it and reloads it on save",
+        "run h7 plugin dev on the folder, or list it under [plugins] dev in config.toml: H7 loads it and reloads it on save",
     ),
     gone_verb(
         "play",

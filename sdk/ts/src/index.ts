@@ -259,6 +259,7 @@ export {
 export { send, type SendOptions, type SendResult, type SendTransport } from "./model/send.js"
 // Pairing (contract spec 6.4): the key store and pairing steps; each platform supplies storage.
 export {
+  CLI_TOOLS,
   DEBUG_TOOLS,
   ensureKey,
   type KeyStore,
