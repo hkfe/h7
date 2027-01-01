@@ -667,3 +667,66 @@ async fn a_raised_problem_fills_the_old_fields() {
         "h7/notices_bad_notice"
     );
 }
+
+/// A `show = "title"` code: the raise site's text reaches no window, in
+/// the envelope or the old fields (error codes spec 6.6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_codes_notice_shows_its_title() {
+    let env = TestEnv::new();
+    let svc = Notices::new(env.store());
+    let core = env.i0(&["*"]);
+    let req = raise_req("error", "h7/internal", "the map at 0x7f00 is empty");
+    call::<n::RaiseReply>(&svc, &core, "raise", req)
+        .await
+        .unwrap();
+    let title = h7_errors::global()
+        .get(h7_errors::codes::INTERNAL)
+        .unwrap()
+        .title;
+    let open = list(&svc, &core, None).await;
+    assert_eq!(open[0].message, title);
+    assert_eq!(open[0].problem.as_ref().unwrap().message, title);
+    assert!(!format!("{open:?}").contains("0x7f00"), "{open:?}");
+}
+
+/// A `show = "log"` code raised as a notice is dropped to the log: no
+/// entry is written, by a call or by the kernel.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_codes_notice_is_dropped_to_the_log() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let svc = Notices::new(Arc::clone(&store));
+    let core = env.i0(&["*"]);
+    let reply = raise(&svc, &core, "h7/gateway_client_gone").await.unwrap();
+    assert_eq!(reply.id, "");
+    assert!(list(&svc, &core, None).await.is_empty());
+    assert!(
+        read_all(&store, core.service(), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let log = env.addr("svc/notices");
+    let sink = NoticesSink::new(
+        Arc::clone(&store),
+        log.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    sink.notice(Notice::new(
+        "h7/keeper_lagging",
+        env.addr("keeper/main"),
+        "a tick took 3 s",
+        "nothing to do",
+    ));
+    sink.notice(Notice::new(
+        "h7/actor_restarted",
+        env.addr("thread/1"),
+        "restarted",
+        "see /log",
+    ));
+    assert_eq!(wait_for(&store, &log, 1).await, 1);
+    assert_eq!(wait_quiet(&store, &log).await, 1);
+    let open = open_notices(&read_all(&store, &log, 10).await.unwrap());
+    assert_eq!(open[0].code, "h7/actor_restarted");
+}

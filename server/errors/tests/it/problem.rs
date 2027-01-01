@@ -5,8 +5,8 @@
 //! old name of a renamed code for the legacy fields.
 
 use h7_errors::{
-    Class, FROM_SERVER, Fixer, H7Error, Problem, RENAMED, Retry, Severity, Show, codes,
-    current_code, legacy_code,
+    Caller, Class, FROM_SERVER, Fixer, H7Error, Problem, RENAMED, Retry, Severity, Show, codes,
+    current_code, fixer_for, legacy_code,
 };
 
 #[test]
@@ -106,4 +106,101 @@ fn every_renamed_code_sends_an_old_name_that_maps_back() {
         );
         assert_eq!(current_code(old), r.new.as_str(), "{old}");
     }
+}
+
+/// A `caller_fault` code is fixed by whoever sent the request (error codes
+/// spec 6.4): a plugin's author, H7 for a client, the person for a typed
+/// command.
+#[test]
+fn a_caller_fault_code_takes_the_callers_fixer() {
+    let bad = |caller| {
+        H7Error::new(codes::BAD_ARGUMENT, "folder is a number")
+            .to_problem(FROM_SERVER)
+            .with_caller(caller)
+            .fixer
+    };
+    assert_eq!(bad(Caller::Plugin("git")), Fixer::Author);
+    assert_eq!(bad(Caller::Client), Fixer::H7);
+    assert_eq!(bad(Caller::Person), Fixer::Person);
+    // Nobody to name: `author` with no plugin is H7's.
+    assert_eq!(bad(Caller::Nobody), Fixer::H7);
+}
+
+/// A code without `caller_fault` keeps its fixer, whoever called.
+#[test]
+fn other_codes_keep_their_fixer_whoever_calls() {
+    for code in [codes::CONSENT_NEEDED, codes::GIT_NOT_REPO] {
+        for caller in [Caller::Plugin("git"), Caller::Client, Caller::Person] {
+            let p = H7Error::new(code, "no").to_problem(FROM_SERVER);
+            assert_eq!(p.with_caller(caller).fixer, Fixer::Person, "{code}");
+        }
+    }
+}
+
+/// `author` needs a plugin: as the caller, or as `from`.
+#[test]
+fn author_without_a_plugin_is_h7() {
+    let flood = |from: &str, caller| {
+        H7Error::new(codes::PLUGIN_FLOOD, "too much")
+            .to_problem(from)
+            .with_caller(caller)
+            .fixer
+    };
+    assert_eq!(flood("plugin:git", Caller::Client), Fixer::Author);
+    assert_eq!(flood(FROM_SERVER, Caller::Plugin("git")), Fixer::Author);
+    assert_eq!(flood(FROM_SERVER, Caller::Client), Fixer::H7);
+    assert_eq!(
+        fixer_for("git/no_repo", Fixer::Author, Caller::Nobody, "plugin:git"),
+        Fixer::Author
+    );
+}
+
+/// `show = "title"` sends the title as the message and keeps the raise
+/// site's text and cause back for server.log (error codes spec 6.6).
+#[test]
+fn a_title_code_shows_its_title_only() {
+    let p = H7Error::new(codes::INTERNAL, "the map at 0x7f00 is empty")
+        .with_cause("secret detail")
+        .to_problem(FROM_SERVER);
+    let spec = p.spec().unwrap();
+    assert_eq!(spec.show, Show::Title);
+    let kept = p.withheld().unwrap();
+    assert!(kept.contains("the map at 0x7f00 is empty"), "{kept}");
+    assert!(kept.contains("secret detail"), "{kept}");
+    let shown = p.shown();
+    assert_eq!(shown.message, spec.title);
+    assert_eq!(shown.cause, None);
+    assert!(!shown.log_only());
+}
+
+/// `show = "log"` never goes as a notice; a reply carries its title.
+#[test]
+fn a_log_code_is_for_the_log() {
+    let p = H7Error::new(codes::GATEWAY_CLIENT_GONE, "client/x left").to_problem(FROM_SERVER);
+    assert!(p.log_only());
+    assert!(p.withheld().is_some());
+    let title = p.spec().unwrap().title;
+    assert_eq!(p.shown().message, title);
+}
+
+/// `show = "message"` leaves the text alone, and so does a plugin's own
+/// code, whose title H7 does not know.
+#[test]
+fn a_message_code_and_a_plugin_code_show_as_raised() {
+    let p = H7Error::new(codes::WIRE_BUSY, "the link is busy").to_problem(FROM_SERVER);
+    assert_eq!(p.withheld(), None);
+    assert_eq!(p.shown().message, "the link is busy");
+    let p = Problem::new(
+        "git/no_repo",
+        "/tmp is not a repository",
+        "",
+        &[],
+        "plugin:git",
+    );
+    assert_eq!(p.withheld(), None);
+    assert_eq!(p.shown().message, "/tmp is not a repository");
+    // An h7/ code nobody declares is a bug: h7/internal's title.
+    let p = Problem::new("h7/no_such_code_anywhere", "raw text", "", &[], FROM_SERVER);
+    let internal = h7_errors::global().get(codes::INTERNAL).unwrap().title;
+    assert_eq!(p.shown().message, internal);
 }

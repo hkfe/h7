@@ -1426,19 +1426,16 @@ impl PluginActor {
             }
         }
         let restarts = self.shared.books.with(&self.name, |b| b.restarts());
+        // The old text fields say no more than the envelope (error codes
+        // spec 6.6); the plugin's log keeps the full text.
+        let envelope = plugin_problem(&self.name, s.code.as_str(), &s.message, "", &s.cause);
         let ev = StoppedEvent {
             name: self.name.clone(),
             code: problem::legacy_code(s.code.as_str()).to_string(),
-            message: s.message.clone(),
-            cause: s.cause.clone(),
+            message: envelope.message.clone(),
+            cause: envelope.cause.clone().unwrap_or_default(),
             restarts,
-            problem: Some(plugin_problem(
-                &self.name,
-                s.code.as_str(),
-                &s.message,
-                "",
-                &s.cause,
-            )),
+            problem: Some(envelope),
         };
         // A new version that failed to load cleared the old rows: the node
         // drops them before it keeps what it has at the stop.

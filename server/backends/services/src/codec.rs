@@ -442,11 +442,17 @@ fn event(
                     &from,
                 )
             });
+            // The old text fields follow the shown envelope (error codes
+            // spec 6.6), so they never hold text `show` keeps back.
+            let (text, cause) = match &envelope {
+                Some(p) => (p.message.clone(), p.cause.clone()),
+                None => (text.clone(), cause.clone()),
+            };
             t::NoticeEvent {
                 level: level(*l),
                 code: code.as_deref().map(|c| problem::legacy_code(c).to_string()),
-                text: text.clone(),
-                cause: cause.clone(),
+                text,
+                cause,
                 next: next.clone(),
                 problem: envelope,
             }

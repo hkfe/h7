@@ -1243,7 +1243,7 @@ Canonical JSON was asked for a message the schema does not have.
 
 ## commands
 
-H7's built-in commands (spec 12): /help /quit /version /plugin /log, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, `stop` and `update_ready` `server:stop`.
+H7's built-in commands (spec 12): /help /quit /version /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, `stop` and `update_ready` `server:stop`.
 
 Prefix: `commands_`. Owner: `server/services/schema/commands.toml`.
 

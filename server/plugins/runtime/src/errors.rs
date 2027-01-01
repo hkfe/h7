@@ -290,7 +290,14 @@ fn build(lua: &Lua, p: Parts<'_>) -> mlua::Result<Table> {
 /// (error codes spec 8.2), so `err.code == "h7/old"` keeps working through
 /// 0.6.x; `h7:Is` accepts either name.
 pub fn table(lua: &Lua, failure: &Failure) -> mlua::Result<Table> {
-    let keys = spec_of(lua, &failure.code).unwrap_or_else(|| fallback(&failure.code));
+    let mut keys = spec_of(lua, &failure.code).unwrap_or_else(|| fallback(&failure.code));
+    // The plugin sent the request, so a `caller_fault` code is its
+    // author's to fix (error codes spec 6.4); any other keeps its fixer.
+    if let Some(setup) = setup(lua) {
+        let caller = h7_errors::Caller::Plugin(&setup.plugin);
+        let from = format!("plugin:{}", setup.plugin);
+        keys.fixer = h7_errors::fixer_for(&failure.code, keys.fixer, caller, &from);
+    }
     // A fix whose holes the failure cannot fill is left out.
     let fix = if keys.fix.contains('{') {
         String::new()

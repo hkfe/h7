@@ -13,7 +13,7 @@ use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::{Address, MsgId};
 use h7_services_api::errors::NoticesError;
 use h7_services_api::notices::{self, NoticesService};
-use h7_services_api::pb::{notices as n, tree};
+use h7_services_api::pb::{notices as n, problems as pp, tree};
 use h7_services_api::problem;
 use h7_services_api::rt;
 use h7_services_host::own_log::{append_event, folded};
@@ -187,8 +187,13 @@ fn from_of(ctx: &CallCtx) -> String {
 /// 9.3). With `problem` set, level, code, message and next come from it;
 /// the old code field keeps a renamed code's old name. Without it, a code
 /// H7's registry knows gets an envelope; another (a plugin's own) goes
-/// without one until plugin codes are read here.
+/// without one until plugin codes are read here. Either way `show` is
+/// applied first (spec 6.6), so the old fields never carry text it keeps
+/// back.
 fn with_problem(ctx: &CallCtx, mut req: n::RaiseRequest) -> n::RaiseRequest {
+    if let Some(p) = req.problem.take() {
+        req.problem = Some(problem::shown(p));
+    }
     match req.problem.as_mut() {
         Some(p) => {
             p.from = from_of(ctx);
@@ -209,11 +214,33 @@ fn with_problem(ctx: &CallCtx, mut req: n::RaiseRequest) -> n::RaiseRequest {
                 &from_of(ctx),
             );
             req.code = problem::legacy_code(&p.code).to_string();
+            req.message = p.message.clone();
             req.problem = Some(p);
         }
         None => {}
     }
     req
+}
+
+/// Whether `req` goes to server.log instead of becoming a notice: its
+/// code is `show = "log"` (error codes spec 6.6). It is logged here.
+fn kept_in_log(req: &n::RaiseRequest, raised: &str) -> bool {
+    let Some(p) = req.problem.as_ref().filter(|p| problem::log_only(p)) else {
+        return false;
+    };
+    log_only_notice(p, raised);
+    true
+}
+
+/// Writes a notice kept from windows to server.log at its severity's
+/// level (error codes spec 6.3).
+fn log_only_notice(p: &pp::Problem, text: &str) {
+    let code = p.code.as_str();
+    match problem::level_of(p.severity) {
+        "info" => tracing::info!(code, "a notice for the log only: {text}"),
+        "warn" => tracing::warn!(code, "a notice for the log only: {text}"),
+        _ => tracing::error!(code, "a notice for the log only: {text}"),
+    }
 }
 
 /// The open notices of `log`, oldest first.
@@ -262,6 +289,11 @@ impl NoticesService<CallCtx> for Notices {
         req: n::RaiseRequest,
     ) -> rt::BoxFuture<'a, Result<n::RaiseReply, NoticesError>> {
         Box::pin(async move {
+            // The text as raised, for server.log when `show` keeps it back.
+            let raised = match &req.problem {
+                Some(p) => one_line(&p.message),
+                None => one_line(&req.message),
+            };
             let req = with_problem(ctx, req);
             if !matches!(req.level.as_str(), "info" | "warn" | "error") {
                 return Err(bad("level is info, warn or error"));
@@ -273,6 +305,9 @@ impl NoticesService<CallCtx> for Notices {
                 return Err(bad("code is owner/snake_case"));
             }
             check_owner(ctx, current.to_string())?;
+            if kept_in_log(&req, &raised) {
+                return Ok(n::RaiseReply { id: String::new() });
+            }
             let code = check_owner(ctx, req.code)?;
             let message = one_line(&req.message);
             if message.is_empty() {
@@ -442,11 +477,17 @@ impl NoticeSink for NoticesSink {
         let next = one_line(notice.next);
         let from = notice_from(&notice.addr);
         let envelope = problem::notice_problem(notice.code, &message, &next, None, &from);
+        // A `log` code never becomes a notice (error codes spec 6.6).
+        if problem::log_only(&envelope) {
+            log_only_notice(&envelope, &format!("{}: {message}", notice.addr));
+            drop(permit);
+            return;
+        }
         let ev = tree::NoticeEvent {
             id: MsgId::generate().to_string(),
             level: problem::level_of(envelope.severity).into(),
             code: problem::legacy_code(&envelope.code).to_string(),
-            message,
+            message: envelope.message.clone(),
             next,
             problem: Some(envelope),
         };

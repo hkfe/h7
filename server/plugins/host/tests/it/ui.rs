@@ -381,7 +381,7 @@ fn every_window_needs_broadcast() {
     };
     let callers = Callers::default();
     let e = check_target("git", &all, &callers, false).unwrap_err();
-    assert_eq!(e.code, "h7/denied", "{e:?}");
+    assert_eq!(e.code, "h7/tool_not_granted", "{e:?}");
     assert!(check_target("manager", &all, &callers, true).is_ok());
 }
 
@@ -444,6 +444,32 @@ fn an_error_reply_gets_the_envelope_and_keeps_the_old_name() {
     };
     stamp("git", &mut plain, 1).unwrap();
     assert!(plain.reply.unwrap().problem.is_none());
+}
+
+/// `inv:Fail(err)` with a failed call's error: the window gets the
+/// code's title in the envelope and in the old text alike, never the raw
+/// message `show` keeps back (error codes spec 6.6).
+#[test]
+fn an_error_reply_sends_only_what_show_lets_through() {
+    let reply = |code: &str| i::Intent {
+        kind: i::IntentKind::Reply as i32,
+        reply: Some(i::Reply {
+            text: "panicked at src/secret.rs: token abc".into(),
+            tone: i::Tone::Error as i32,
+            code: Some(code.into()),
+            next: None,
+            problem: None,
+        }),
+        ..i::Intent::default()
+    };
+    for code in ["h7/internal", "h7/keeper_lagging"] {
+        let mut it = reply(code);
+        stamp("git", &mut it, 1).unwrap();
+        let r = it.reply.unwrap();
+        let title = h7_errors::global().by_text(code).unwrap().title;
+        assert_eq!(r.text, title, "{code}");
+        assert_eq!(r.problem.unwrap().message, title, "{code}");
+    }
 }
 
 #[test]

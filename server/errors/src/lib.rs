@@ -13,7 +13,7 @@ mod render;
 
 pub use code::{Code, CodeError, PluginCode, PluginCodeError};
 pub use error::{Coded, H7Error, PluginKeys};
-pub use problem::{FROM_SERVER, Problem, current_code, legacy_code};
+pub use problem::{Caller, FROM_SERVER, Problem, current_code, fixer_for, legacy_code};
 // One constant per code (`codes::WIRE_BUSY`), and one per renamed old name
 // (`codes::legacy::LIMITED`), generated from the schema.
 pub use generated::codes;

@@ -10,7 +10,7 @@ use prost::Message as _;
 use crate::pb::problems as p;
 use crate::{pb, rt};
 
-pub use h7_errors::{FROM_SERVER, current_code, legacy_code};
+pub use h7_errors::{Caller, FROM_SERVER, current_code, legacy_code};
 
 pub fn class_to_wire(c: Class) -> p::ErrorClass {
     match c {
@@ -173,8 +173,11 @@ pub fn wire_problem(code: &str, message: &str, next: &str, from: &str) -> p::Pro
     Problem::new(code, message, next, &[], from).into()
 }
 
-/// The envelope of a notice: [`wire_problem`] with a cause, when there is
-/// one.
+/// The envelope of a notice, as a window may see it: [`wire_problem`]
+/// with a cause, when there is one, then the fixer rules with nobody
+/// asking and `show` applied (error codes spec 9.4). A carrier fills its
+/// old text fields from this envelope's `message`, and sends no notice
+/// at all for a `log` code ([`log_only`]).
 pub fn notice_problem(
     code: &str,
     message: &str,
@@ -187,7 +190,31 @@ pub fn notice_problem(
         Some(cause) => problem.with_cause(cause),
         None => problem,
     }
+    .with_caller(Caller::Nobody)
+    .shown()
     .into()
+}
+
+/// Whether a wire problem is for server.log only (`show = "log"`): it
+/// never goes as a notice or an intent (error codes spec 6.6).
+pub fn log_only(problem: &p::Problem) -> bool {
+    show_from_wire(problem.show) == Some(Show::Log)
+}
+
+/// A wire problem as a window may see it: `show` applied (error codes
+/// spec 6.6), for a carrier whose problem was built elsewhere (a
+/// `notices.raise` with its own envelope). The registry's `show` wins for
+/// a code H7 declares; a plugin's own code is left as it is.
+pub fn shown(mut problem: p::Problem) -> p::Problem {
+    let Some(spec) = h7_errors::global().by_text(&problem.code) else {
+        return problem;
+    };
+    problem.show = show_to_wire(spec.show) as i32;
+    if spec.show != Show::Message {
+        problem.message = spec.title.to_string();
+        problem.cause = None;
+    }
+    problem
 }
 
 /// Whether H7's registry knows `code` (a renamed old name too). A code it
@@ -215,6 +242,37 @@ pub fn problem_of_error(e: &H7Error, from: &str) -> p::Problem {
 /// `h7/busy` error's wait (`gateway.Busy` in `details`) is also its
 /// `retry_after_ms`.
 pub fn problem_of(e: &rt::ServiceError) -> p::Problem {
+    envelope(e).into()
+}
+
+/// [`problem_of`] for a window: the fixer rules for `caller` and `show`
+/// applied (error codes spec 9.4, steps 2 and 3).
+pub fn window_problem(e: &rt::ServiceError, caller: Caller<'_>) -> Problem {
+    envelope(e).with_caller(caller).shown()
+}
+
+/// The text `show` keeps from a window for this failed call, for
+/// server.log; None when a window may see it all.
+pub fn withheld(e: &rt::ServiceError) -> Option<String> {
+    envelope(e).withheld()
+}
+
+/// A failed call as a window gets it (error codes spec 9.2): the
+/// envelope of [`window_problem`], and the old fields filled from it, so
+/// they never carry text `show` keeps back.
+pub fn to_window(e: rt::ServiceError, caller: Caller<'_>) -> pb::common::ServiceError {
+    let problem = window_problem(&e, caller);
+    pb::common::ServiceError {
+        code: legacy_code(&problem.code).to_string(),
+        message: problem.message.clone(),
+        next: problem.next.clone(),
+        cause: problem.cause.clone().unwrap_or_default(),
+        details: e.details,
+        problem: Some(Box::new(problem.into())),
+    }
+}
+
+fn envelope(e: &rt::ServiceError) -> Problem {
     let fields: Vec<(&str, &str)> = e
         .fields
         .iter()
@@ -234,7 +292,7 @@ pub fn problem_of(e: &rt::ServiceError) -> p::Problem {
     {
         problem = problem.with_retry_after(busy.retry_after_ms);
     }
-    problem.into()
+    problem
 }
 
 /// A failed call as it travels: `problem` set, the old fields filled from

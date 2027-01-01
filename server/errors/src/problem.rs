@@ -119,6 +119,99 @@ impl Problem {
     }
 }
 
+/// Who sent the request a problem answers (error codes spec 6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Caller<'a> {
+    /// A plugin, by name.
+    Plugin(&'a str),
+    /// A client: the TUI, the desktop or the SDK, which are H7's.
+    Client,
+    /// The person, typing a command line or a `/command`.
+    Person,
+    /// Nobody asked (a timer, an event), or this layer cannot tell who.
+    Nobody,
+}
+
+/// Who fixes a problem of `code` (error codes spec 6.4), from the code's
+/// own `fixer`. A `caller_fault` code is the caller's to fix: `author`
+/// for a plugin, `h7` for a client, `person` for the person. Then
+/// `author` needs a plugin, as the caller or as `from`
+/// (`plugin:<name>`); anywhere else it is `h7`, because a client's bug is
+/// H7's bug.
+pub fn fixer_for(code: &str, fixer: Fixer, caller: Caller<'_>, from: &str) -> Fixer {
+    let caller_fault = global().by_text(code).is_some_and(|s| s.caller_fault);
+    let fixer = match (caller_fault, caller) {
+        (true, Caller::Plugin(_)) => Fixer::Author,
+        (true, Caller::Client) => Fixer::H7,
+        (true, Caller::Person) => Fixer::Person,
+        _ => fixer,
+    };
+    let plugin = matches!(caller, Caller::Plugin(_)) || from.starts_with("plugin:");
+    if fixer == Fixer::Author && !plugin {
+        Fixer::H7
+    } else {
+        fixer
+    }
+}
+
+impl Problem {
+    /// The same problem with the fixer rules applied for `caller` (error
+    /// codes spec 9.4, step 2).
+    pub fn with_caller(mut self, caller: Caller<'_>) -> Problem {
+        self.fixer = fixer_for(&self.code, self.fixer, caller, &self.from);
+        self
+    }
+
+    /// The short, fixed line a window may always see: the code's title.
+    /// An `h7/` code the registry does not know reads as `h7/internal`'s.
+    /// None for a code H7 does not declare (a plugin's own).
+    pub fn title(&self) -> Option<&'static str> {
+        match self.spec() {
+            Some(spec) => Some(spec.title),
+            None if self.code.starts_with("h7/") => {
+                global().get(crate::codes::INTERNAL).map(|s| s.title)
+            }
+            None => None,
+        }
+    }
+
+    /// Whether `show` keeps it from windows as a notice or an intent: a
+    /// `log` problem goes to server.log only (error codes spec 6.6).
+    pub fn log_only(&self) -> bool {
+        self.show == Show::Log
+    }
+
+    /// The text `show` keeps from windows, for server.log: the raise
+    /// site's message and cause. None when a window may see it all.
+    pub fn withheld(&self) -> Option<String> {
+        if self.show == Show::Message || self.title().is_none() {
+            return None;
+        }
+        Some(match &self.cause {
+            Some(cause) => format!("{}: {} (cause: {cause})", self.code, self.message),
+            None => format!("{}: {}", self.code, self.message),
+        })
+    }
+
+    /// The problem as a window may see it (error codes spec 6.6, 9.4 step
+    /// 3). With `show = "title"` or `"log"` the message is the code's
+    /// title and the cause is kept back: text H7 does not control never
+    /// leaves. `next` stays as declared. A `log` problem is never sent as
+    /// a notice or intent ([`Problem::log_only`]); a call that fails with
+    /// it answers with this. Read [`Problem::withheld`] first to log what
+    /// goes. A plugin's own code is left as it is.
+    pub fn shown(mut self) -> Problem {
+        if self.show == Show::Message {
+            return self;
+        }
+        if let Some(title) = self.title() {
+            self.message = title.to_string();
+            self.cause = None;
+        }
+        self
+    }
+}
+
 /// The name a carrier's old `code` field sends for `code` (error codes
 /// spec 9.2): a renamed code's old name while the old name still resolves,
 /// so an older client that matches it keeps working; any other code as is.
@@ -143,7 +236,8 @@ pub fn current_code(code: &str) -> &str {
 impl H7Error {
     /// The error as the envelope sends it (error codes spec 9.4, steps 1
     /// and 4): class keys from its spec, `fix` filled from its fields,
-    /// `from` stamped. The fixer rules and `show` come later (E-8).
+    /// `from` stamped. The fixer rules ([`Problem::with_caller`]) and
+    /// `show` ([`Problem::shown`]) are applied where it leaves.
     pub fn to_problem(&self, from: impl Into<String>) -> Problem {
         let fields: Vec<(&str, &str)> = self
             .fields()

@@ -609,9 +609,10 @@ fn target_of(
         Value::Nil => Ok((caller_target(&ctx.caller), true)),
         Value::String(s) if all && is_all(&s) => {
             if !may_broadcast(lua) {
-                // `"all"` without the ui scope `broadcast`.
+                // `"all"` without the ui scope `broadcast`: a missing
+                // scope, the caller's to fix (error codes spec 6.4).
                 return Err(thrown(
-                    codes::DENIED,
+                    codes::TOOL_NOT_GRANTED,
                     format!(
                         "{what}: \"all\" needs the ui scope broadcast, which only official plugins have"
                     ),

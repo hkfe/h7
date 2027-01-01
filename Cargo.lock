@@ -2179,6 +2179,7 @@ dependencies = [
 name = "h7-svc-notices"
 version = "0.6.0-dev"
 dependencies = [
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
