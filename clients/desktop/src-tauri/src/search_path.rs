@@ -250,7 +250,7 @@ fn same(dir: &Path) -> PathBuf {
 /// Where `name` is on `path`, as the server looks for it
 /// (server/h7-backend/src/proc.rs, `find`): on Windows only an `.exe` or
 /// npm's `.cmd`.
-fn program_on(name: &str, path: &OsStr, windows: bool) -> Option<PathBuf> {
+pub(crate) fn program_on(name: &str, path: &OsStr, windows: bool) -> Option<PathBuf> {
     let names = match windows {
         true => vec![format!("{name}.exe"), format!("{name}.cmd")],
         false => vec![name.to_string()],

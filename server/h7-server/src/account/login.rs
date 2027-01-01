@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use h7_accounts::{Accounts, AccountsError, Around, NewAccount};
+use h7_accounts::{Accounts, AccountsError, Around, NewAccount, check_name};
 use h7_backend_contract::EnvChanges;
 use h7_backend_runtime::launch::detect;
 use h7_backend_runtime::login::{Billing, SignedIn, Status, StatusError, ask_status, run_attached};
@@ -15,6 +15,7 @@ use h7_errors::H7Error;
 use h7_svc_accounts::{ASK_LIMIT, EVERY, State};
 
 use super::App;
+use super::terminal;
 use super::who::{Agent, Who};
 use crate::error::ServerError;
 
@@ -32,7 +33,8 @@ const LOCK: &str = "accounts-login.lock";
 /// What `h7 account add` was asked for.
 pub(super) struct New<'a> {
     pub(super) provider: &'a str,
-    pub(super) name: &'a str,
+    /// None: to be asked for.
+    pub(super) name: Option<&'a str>,
     pub(super) folder: Option<&'a Path>,
     pub(super) login: &'a [String],
 }
@@ -131,9 +133,13 @@ impl App {
         self.check_program(&agent)?;
         let (workspaces, defaults) = self.around(new.folder.is_some())?;
         let main = agent.folder_here();
+        let name = match new.name {
+            Some(name) => name.to_owned(),
+            None => self.ask_name(&agent)?,
+        };
         let account = self.file.add(&NewAccount {
             backend: agent.id(),
-            name: new.name,
+            name: &name,
             folder: new.folder,
             main: main.as_deref(),
             around: Around {
@@ -156,6 +162,35 @@ impl App {
         }
         self.offer_notes(&agent, &accounts, &account.folder);
         self.sign_in(&who, new.login, "Is this the account you want as")
+    }
+
+    /// Asks until there is a name the account can have.
+    fn ask_name(&self, agent: &Agent) -> Result<String, ServerError> {
+        let question = format!("A name for the new {} account, such as Work:", agent.name());
+        loop {
+            let Some(name) = terminal::line(&question) else {
+                return Err(ServerError::Usage(
+                    "an account needs a name: h7 account add <provider> <name>".into(),
+                ));
+            };
+            match self.free_name(agent, &name) {
+                Ok(name) => return Ok(name),
+                Err(ServerError::Account(e @ AccountsError::BadName { .. })) => println!("{e}"),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// `name` as a new account of `agent` can have it.
+    pub(super) fn free_name(&self, agent: &Agent, name: &str) -> Result<String, ServerError> {
+        let name = check_name(agent.id(), name)?;
+        if self.read()?.find(agent.id(), agent.name(), name).is_ok() {
+            return Err(ServerError::Account(AccountsError::BadName {
+                name: name.to_owned(),
+                why: "another account has it".to_owned(),
+            }));
+        }
+        Ok(name.to_owned())
     }
 
     /// Lets the new account read the notes file of the main login. Nothing
@@ -407,8 +442,11 @@ impl App {
         let agent = &who.agent;
         say_left_out(agent, place);
         println!(
-            "\nYour browser may be signed in to another account. Check the name before you\n\
-             approve.\n"
+            "\nNow sign in to {0}, on its own page in your browser. Your password goes only\n\
+             there, not into this window.\n\
+             Your browser may be signed in to another account. Check the name before you\n\
+             approve.\n",
+            agent.name()
         );
         let args = [agent.table.login.as_slice(), login].concat();
         let run = run_attached(agent.install, &args, &place.env, &place.cwd);

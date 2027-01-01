@@ -17,7 +17,7 @@ import { connectWire, type Core, fromBase64, toBase64 } from "../src/connection/
 export const APP = "desktop"
 
 /** What the app may do on its server, as it pairs itself there. */
-const TOOLS = "*,logs:read,server:stop"
+const TOOLS = "*,logs:read,server:stop,accounts:use"
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex")
 

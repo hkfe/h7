@@ -9,8 +9,9 @@ use crate::wire::pb::{self, Value};
 
 /// What the page does itself. Bundled plugins have commands of some of these
 /// names, which would change the agent, or the mode, without the dialog.
-const THE_APPS: [&str; 10] = [
-    "backend", "clear", "effort", "fork", "mode", "model", "pin", "rename", "resume", "unpin",
+const THE_APPS: [&str; 11] = [
+    "account", "backend", "clear", "effort", "fork", "mode", "model", "pin", "rename", "resume",
+    "unpin",
 ];
 
 /// The commands of plugins that the server lists, in small letters, as it
@@ -198,8 +199,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_plugin_s_command_never_changes_the_agent_or_the_mode() {
-        for line in ["/backend codex", "/mode bypassPermissions", "/Mode plan"] {
+    fn a_command_never_changes_the_account_the_agent_or_the_mode() {
+        for line in [
+            "/account work yes",
+            "/Account",
+            "/backend codex",
+            "/mode bypassPermissions",
+            "/Mode plan",
+        ] {
             let said = check(line, &plugins());
             assert!(matches!(said, Verdict::Refuse(_)), "{line}");
         }

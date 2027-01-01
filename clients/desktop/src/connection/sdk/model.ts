@@ -10,6 +10,7 @@ import { QueuedMessageSchema } from "@h7/client/pb/h7/svc/tree_pb"
 
 import type { Level, Queued, SessionInfo, UiPiece } from "../../model"
 import { shownProblem } from "../problem"
+import { loginFrom } from "./catalog"
 import type { LogRecord } from "./types"
 
 const text = (p: Prop | undefined): string => (typeof p === "string" ? p : "")
@@ -29,6 +30,8 @@ export interface Known {
   effort?: string
   /** Its coding agent's name, when that is not Claude Code: that one is the usual, and rows do not name it. */
   agent?: string
+  /** The name of the added account it is on. */
+  account?: string
 }
 
 /** `row`: the thread as the SDK reads it (SdkServer.threadRow), by the server's typed properties. */
@@ -51,8 +54,8 @@ export function sessionInfo(node: ReplicaNode, row: Pick<ThreadRow, "state" | "b
   if (row.busy && !info.busy) info.works = true
   // A thread is its own chat: the Recent list (listChats) names it by its address.
   info.chat_id = opt(p.get("chat_id")) ?? node.address
-  const backend = text(p.get("backend"))
-  if (known.agent) info.backend = { id: backend, name: known.agent }
+  const backend = loginFrom(p) ?? ""
+  if (known.agent) info.backend = { id: backend, name: known.agent, ...(known.account ? { account: known.account } : {}) }
   const name = opt(p.get("name"))
   if (name) info.name = name
   const model = opt(p.get("model"))

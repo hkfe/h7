@@ -495,6 +495,10 @@ impl Ran {
         self
     }
 
+    pub fn text(&self) -> &str {
+        &self.said
+    }
+
     /// The line of a list that starts with this name.
     #[track_caller]
     pub fn line(&self, name: &str) -> &str {

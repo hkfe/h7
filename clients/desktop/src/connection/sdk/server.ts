@@ -18,12 +18,12 @@ import {
   Warnings,
 } from "@h7/client"
 
-import type { ApproveScope, Event, SessionInfo, SessionResult } from "../../model"
+import type { Account, ApproveScope, Event, SessionInfo, SessionResult } from "../../model"
 import type { Attached, CommandRun, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../messages"
 import { ServerError } from "../errors"
 import type { ServerLink } from "../link"
 import { Agents } from "./agents"
-import { PageCatalog, providerOf } from "./catalog"
+import { isMain, loginFrom, PageCatalog, providerOf, UNKNOWN_ACCOUNT } from "./catalog"
 import { commandsOf } from "./commands"
 import { toServerError } from "./errors"
 import { Facts } from "./facts"
@@ -130,6 +130,11 @@ export class SdkServer implements ServerLink {
   /** This window asked `server.stop`: the next loss is a stop. */
   private stopping = false
   private commandsRun = 0
+  private accountsKnown: readonly Account[] | undefined
+  private readonly accountsFns = new Set<() => void>()
+  /** Counts the reads of the accounts: an answer that comes after a later one's is older. */
+  private accountsAsked = 0
+  private accountsRead = 0
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
   /** Each thread's folder, which its Thread node does not carry: from threads this window made, else read once from the thread's first entry. */
@@ -204,6 +209,8 @@ export class SdkServer implements ServerLink {
       }),
     )
     this.stops.push(client.status.connect((s) => this.statusChanged(s)))
+    this.stops.push(ports.onAccounts(() => this.learnAccounts()))
+    this.learnAccounts()
     this.stops.push(
       client.gone.connect((e) => {
         for (const fn of this.goneFns) fn(e)
@@ -226,6 +233,47 @@ export class SdkServer implements ServerLink {
   async swapAgent(thread: string, to: string): Promise<void> {
     if (this.catalog.selection(thread) && this.catalog.models({ provider: to }).length > 0) return this.ports.select({ thread, provider: to, options: {} })
     return this.ports.swapBackend(thread, to)
+  }
+
+  get accounts(): readonly Account[] | undefined {
+    return this.accountsKnown
+  }
+
+  onAccounts(handler: () => void): void {
+    this.accountsFns.add(handler)
+  }
+
+  async readAccounts(check?: string): Promise<readonly Account[]> {
+    return this.answered(
+      (async () => {
+        if (check !== undefined) await this.ports.checkAccounts(check)
+        const asked = ++this.accountsAsked
+        const read = await this.ports.accounts()
+        if (asked > this.accountsRead && !this.closed) {
+          this.accountsRead = asked
+          this.accountsKnown = read
+          for (const fn of this.accountsFns) fn()
+          // A thread's record names its account.
+          for (const { session_id, backend } of this.sessions()) if (backend && !isMain(backend.id)) this.threadChanged(session_id)
+        }
+        return this.accountsKnown ?? read
+      })(),
+    )
+  }
+
+  /** Reads the accounts in the background. A server without them, or a list it cannot read, leaves what was known. */
+  private learnAccounts(): void {
+    this.readAccounts().catch(() => {})
+  }
+
+  loginOf(thread: string): string | undefined {
+    return loginFrom(this.node(thread)?.props)
+  }
+
+  async useAccount(thread: string, to: string, accepted: readonly string[]): Promise<{ moved: boolean; needsOk: readonly string[]; pending?: boolean }> {
+    if (this.ports.stored?.has(thread)) throw new ServerError("unavailable", READ_ONLY)
+    // Not `answered`: it waits for the user's word in a dialog.
+    return this.ports.useAccount({ thread, account: to, accepted }).catch((e) => Promise.reject(toServerError(e)))
   }
 
   /** Where "don't ask again" may be kept for an ask of `thread`. */
@@ -435,18 +483,27 @@ export class SdkServer implements ServerLink {
     const cwd = this.folders.get(thread)
     if (cwd === undefined) this.learnFolder(thread)
     const mode = this.optionOf(thread, "mode")
-    const agent = this.agentOf(thread)
+    const account = this.accountOf(thread)
+    const agent = this.agentOf(thread, account)
     const effort = this.optionOf(thread, "effort")
-    return { ...(cwd === undefined ? {} : { cwd }), ...(mode === undefined ? {} : { mode }), ...(effort === undefined ? {} : { effort }), ...(agent === undefined ? {} : { agent }) }
+    return { ...(cwd === undefined ? {} : { cwd }), ...(mode === undefined ? {} : { mode }), ...(effort === undefined ? {} : { effort }), ...(agent === undefined ? {} : { agent }), ...(account === undefined ? {} : { account }) }
   }
 
-  /** The name of the thread's coding agent; none for Claude Code on its main login. This window does not know accounts by name, so it says only that it is one. */
-  private agentOf(thread: string): string | undefined {
-    const id = this.node(thread)?.props.get("backend")
-    if (typeof id !== "string" || id === "" || id === "claude") return undefined
+  /** The name of the thread's coding agent, with its account when that is not the main one; none for Claude Code on its main login. */
+  private agentOf(thread: string, account: string | undefined): string | undefined {
+    const id = this.loginOf(thread)
+    if (id === undefined || id === "claude") return undefined
     const provider = providerOf(id)
     const label = this.catalog.providers().find((one) => one.id === provider)?.label || provider
-    return id === provider ? label : `${label} (another account)`
+    return account === undefined ? label : `${label} (${account})`
+  }
+
+  /** The name of the added account the thread is on; none on a main login. */
+  private accountOf(thread: string): string | undefined {
+    const id = this.loginOf(thread)
+    if (id === undefined || isMain(id)) return undefined
+    const account = this.accountsKnown?.find((a) => a.id === id)
+    return account ? `${account.name}${account.removed ? ", removed" : ""}` : UNKNOWN_ACCOUNT
   }
 
   /** The thread's mode or effort, as its catalog selection has it (else the Option's default). */
@@ -481,7 +538,7 @@ export class SdkServer implements ServerLink {
     for (const fn of this.sessionsFns) fn(msg)
   }
 
-  /** A selection changed in the catalog: its thread's mode may have. */
+  /** A selection changed in the catalog: its thread's mode may have. An agent did: the threads that name theirs may have its name now. */
   private selectionChanged(c: Changes): void {
     const names = c.full || [...c.changed, ...c.removed].some((address) => address.includes("/catalog/"))
     if (names) for (const [thread, open] of this.open) if (open.answered) for (const event of open.routes.renamed()) this.emit({ type: "event", session_id: thread, seq: open.seq, event })
@@ -490,6 +547,7 @@ export class SdkServer implements ServerLink {
       const thread = threadOf(address)
       if (thread && address !== thread) threads.add(thread)
     }
+    if ([...c.changed].some((address) => /\/provider\/[^/]+$/.test(address))) for (const { session_id, backend } of this.sessions()) if (backend) threads.add(session_id)
     for (const thread of threads) this.threadChanged(thread)
   }
 
@@ -823,6 +881,7 @@ export class SdkServer implements ServerLink {
       }
       // A server that came back is a new run, whatever this window asked before.
       this.stopping = false
+      this.learnAccounts()
       for (const fn of this.backFns) fn()
     }
   }

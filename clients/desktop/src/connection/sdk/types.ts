@@ -9,6 +9,7 @@ import type { CommandReply } from "@h7/client"
 
 import type { Stored } from "./stored"
 import type {
+  Account,
   ApproveScope,
   Attachment,
   Chat,
@@ -24,6 +25,8 @@ export interface CatalogPick {
   provider?: string
   model?: string
   options: Record<string, string>
+  /** The provider named is the one the chat is on: the server refuses the pick if it no longer is. */
+  keepLogin?: true
 }
 
 /** Live output that is not logged (the thread service's unreliable `delta` remote). */
@@ -69,6 +72,14 @@ export interface Ports {
   select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
   /** thread.swap_backend: the thread goes on with another coding agent, on its own default model. */
   swapBackend(thread: string, backend: string): Promise<void>
+  /** accounts.list: every login of every provider. It starts no program. */
+  accounts(): Promise<Account[]>
+  /** accounts.check: asks a provider's program whether each login is saved; `accounts` then says it. */
+  checkAccounts(backend: string): Promise<void>
+  /** The list changed, or may have; returns the stop function. */
+  onAccounts(fn: () => void): () => void
+  /** thread.use_account. */
+  useAccount(req: { thread: string; account: string; accepted: readonly string[] }): Promise<{ moved: boolean; needsOk: string[]; pending?: boolean }>
   /** catalog.set: one setting's value. */
   set(id: string, value: string): Promise<void>
   /** secrets.set_plugin: a plugin's secret setting, write-only; "" removes it. */

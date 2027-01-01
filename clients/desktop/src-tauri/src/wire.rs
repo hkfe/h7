@@ -6,6 +6,7 @@
 //! system dialog (`lasting`). The few
 //! Protobuf messages the core reads itself are in `pb`.
 
+mod accounts;
 pub mod asks;
 mod commands;
 pub mod gate;

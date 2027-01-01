@@ -133,7 +133,7 @@ fn account_takes_a_command_and_the_words_after_two_dashes() {
         opts.command,
         AccountCommand::Add {
             provider: "codex".into(),
-            name: "Work".into(),
+            name: Some("Work".into()),
             folder: None,
             print: false,
             login: words(&["--print", "--home", "x"]),
@@ -161,6 +161,9 @@ fn account_takes_a_command_and_the_words_after_two_dashes() {
         &["status", "work", "--", "x"],
         &["add", "claude", "Work", "--folder"],
         &["add", "claude", "--yes", "Work"],
+        &["add"],
+        &["add", "claude", "--print"],
+        &["list", "--stay"],
     ] {
         assert!(account(bad).is_err(), "{bad:?}");
     }

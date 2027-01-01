@@ -316,7 +316,7 @@ export function Sidebar(props: SidebarProps) {
                 <span class="mark" role="img" aria-label={MARKS[mark()]} />
               </Show>
               <span class="thread-title">{title()}</span>
-              <Backend name={thread()?.row.backend ?? ""} />
+              <Backend name={thread()?.row.backend ?? ""} short={thread()?.row.account} />
               <Show when={works() > 0}>
                 <span class="thread-agents">{works() === 1 ? "1 agent" : `${works()} agents`}</span>
               </Show>

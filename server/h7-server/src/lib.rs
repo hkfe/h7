@@ -122,6 +122,13 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
     }
 }
 
+/// Says in the terminal why a command failed.
+pub fn tell(e: &h7_errors::H7Error) {
+    h7_trace::report(e);
+    // A red cross and "Error" first on a terminal; plain text otherwise.
+    eprintln!("{}", term::Term::stderr().error(&e.render()));
+}
+
 /// A run the person stopped with Ctrl+C, or that ended in `h7/cancelled`.
 pub const INTERRUPTED: u8 = 130;
 

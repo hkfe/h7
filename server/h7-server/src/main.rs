@@ -25,8 +25,6 @@ fn fail(e: ServerError) -> ExitCode {
         ServerError::Coded(h) => h,
         other => H7Error::from(other),
     };
-    h7_trace::report(&e);
-    // A red cross and "Error" first on a terminal; plain text otherwise.
-    eprintln!("{}", h7_server::term::Term::stderr().error(&e.render()));
+    h7_server::tell(&e);
     ExitCode::from(h7_server::exit_status(&e))
 }

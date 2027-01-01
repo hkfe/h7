@@ -12,12 +12,11 @@ import { isStored } from "../connection/read_only"
 import type { EventMessage, SessionsChangedMessage, UiMessage } from "../connection/messages"
 import type { ServerLink as Link } from "../connection/link"
 import type { Agent, Event, Level, SessionInfo, ShownProblem, Todo } from "../model"
-import { plainNotice } from "../view/notice_words"
 import { moreOf, Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
 import type { Card } from "./cards"
 import { keepModel, keptModel } from "./new_model"
-import { clearable } from "./notices"
+import { clearable, copies } from "./notices"
 import { atOnce, type Pace } from "./pace"
 import { Page } from "./page"
 import { isOver } from "./tasks"
@@ -341,8 +340,7 @@ export class Session {
     const id = message.ui_id
     // The server keeps a notice of its own twice, and one copy can be cleared: that one shows.
     const shown: readonly { text: string; id?: string }[] = this.page ? this.page.transcript.items.filter((item) => item.kind === "notice") : this.notices
-    const line = plainNotice(text)
-    const twin = line === undefined ? undefined : shown.find((one) => one.id !== undefined && one.id !== id && plainNotice(one.text) === line)
+    const twin = shown.find((one) => copies(one, { text, id }))
     if (twin?.id !== undefined) {
       if (clearable(twin.id) || !clearable(id)) return
       this.unsay(twin.id)

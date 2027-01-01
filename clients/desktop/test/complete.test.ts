@@ -175,8 +175,9 @@ test("Claude's commands and what is no command are sent", () => {
   expect(routeOf("/plugin", [command("plugin", "h7", { runs: false }), command("plugin", "claude")])).toEqual({ kind: "send" })
 })
 
-test("on the home screen only /resume and /quit run", () => {
+test("on the home screen only /resume, /account and /quit run", () => {
   expect(routeOf("/resume", LIST, true)).toEqual({ kind: "run", name: "resume", args: "" })
+  expect(routeOf("/account work", [command("account", "h7")], true)).toEqual({ kind: "run", name: "account", args: "work" })
   expect(routeOf("/fork", LIST, true)).toEqual({ kind: "refused", why: "/fork needs a thread: write a message first" })
   expect(routeOf("/quit", [command("quit", "h7")], true)).toEqual({ kind: "run", name: "quit", args: "" })
   expect(routeOf("/compact", LIST, true)).toEqual({ kind: "send" })
