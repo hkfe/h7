@@ -4,6 +4,7 @@
 
 pub mod actor;
 pub mod audit;
+pub mod backends;
 pub mod books;
 pub mod catalog;
 pub mod clock;
@@ -25,6 +26,7 @@ pub mod manifest;
 pub mod packages;
 pub mod pump;
 pub mod redact;
+pub mod schedule;
 pub mod secrets;
 pub mod service;
 pub mod settings;

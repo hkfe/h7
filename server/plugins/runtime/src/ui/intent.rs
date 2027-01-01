@@ -297,6 +297,33 @@ pub(crate) fn adopt(lua: &Lua, task: &Thread, ctx: &Context) -> mlua::Result<()>
     }
 }
 
+/// Gives `task` the context of a scheduled run (plugin API v3 23.5):
+/// caller kind `schedule`, with no window and no token, so what it sends
+/// goes to the person's most recently active window. The UI state is made
+/// here if the plugin has none yet, so the context is kept.
+pub(crate) fn adopt_scheduled(lua: &Lua, task: &Thread) -> mlua::Result<()> {
+    let ui = super::ensure(lua)?;
+    let caller = i::Caller {
+        kind: i::CallerKind::Schedule as i32,
+        ..i::Caller::default()
+    };
+    let ctx = Context {
+        caller: Some(Caller(Rc::new(caller))),
+        inv: None,
+    };
+    ui.intents.contexts.raw_set(task.clone(), Held(ctx))
+}
+
+/// Whether the code that runs now is a scheduled run, or a task one
+/// spawned: no person is there to answer or to see a turn start.
+pub fn scheduled(lua: &Lua) -> bool {
+    is_scheduled(&current(lua))
+}
+
+fn is_scheduled(ctx: &Context) -> bool {
+    (ctx.caller.as_ref()).is_some_and(|c| c.0.kind == i::CallerKind::Schedule as i32)
+}
+
 /// Runs `f` with `call`'s caller as the context of code that is not in a
 /// task: a button's handler.
 pub(super) fn with_caller<R>(
@@ -990,6 +1017,9 @@ fn begin_ask(
     spec: Value,
     to: Value,
 ) -> mlua::Result<AnyUserData> {
+    if is_scheduled(ctx) {
+        return Err(crate::schedule::no_person("open an ask"));
+    }
     let Value::Table(spec) = spec else {
         return Err(bad_argument(format!(
             "{what}: takes an AskSpec table: {{ Form = \"confirm\", Question = \"...\" }}"

@@ -26,6 +26,24 @@ test("an MCP or unknown tool shows all of its input", () => {
   expect(text).toContain('"to":"a@example.com"')
 })
 
+// Plugin API v3 14.1: the card shows the H7 name on every backend, what
+// the tool's author says the call does, and "always allow this tool".
+test("a plugin tool shows its H7 name, its confirm text and always allow this tool", () => {
+  const input = { query: "milk" }
+  const plugin = { name: "notes.search", rule: "notes.search", says: "Search notes for milk" }
+  const card = { kind: "approval", requestId: "r", tool: "mcp__h7__notes_search", input, plugin } as Approval
+  const rows = approvalBox(card, 0, 70, "", 30).map(plain)
+  expect(rows[0]).toContain("notes.search")
+  expect(rows[0]).toContain("notes plugin")
+  expect(rows.some((r) => r.includes("Search notes for milk"))).toBe(true)
+  expect(rows.some((r) => r.includes('"query": "milk"'))).toBe(true)
+  expect(rows.some((r) => r.includes("2. Yes, and always allow this tool this session"))).toBe(true)
+  expect(rows.join("\n")).not.toContain("mcp__h7__")
+  // With no confirm text and no input, the card still names the tool.
+  const bare = { kind: "approval", requestId: "r", tool: "notes.list", input: {}, plugin: { name: "notes.list", rule: "notes.list" } } as Approval
+  expect(approvalBox(bare, 0, 70, "", 30).map(plain)[0]).toContain("notes.list")
+})
+
 // A Codex patch showed only `a.rs +1 more`: no diff, no reason.
 test("a Codex patch shows each file's diff and the reason", () => {
   const input = {

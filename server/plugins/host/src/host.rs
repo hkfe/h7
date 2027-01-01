@@ -7,9 +7,10 @@
 //! The host keeps the kernel weakly: `svc/plugins` lives in the kernel's
 //! routes and holds the host, so a strong handle would be a cycle.
 //!
-//! `reload`, `adopt` and `forget` change the specs and park or start
-//! plugins, so they take the `manage` lock (a `tokio` mutex) for their
-//! whole run: a reload never puts back a plugin a remove is taking out.
+//! `reload`, `adopt`, `forget`, `dev_add` and `dev_remove` change the
+//! specs and park or start plugins, so they take the `manage` lock (a
+//! `tokio` mutex) for their whole run: a reload never puts back a plugin a
+//! remove is taking out.
 //! Install and update take it only inside `adopt`, never across the
 //! consent prompt.
 //!
@@ -142,12 +143,17 @@ pub enum HostError {
     Address(#[from] AddressError),
     #[error("the plugin route is not valid: {0}")]
     Pattern(#[from] PatternError),
+    #[error("{} cannot be a dev folder: {why}", dir.display())]
+    DevFolder { dir: PathBuf, why: &'static str },
+    #[error("{name} already runs from the dev folder {}", dir.display())]
+    DevTaken { name: String, dir: PathBuf },
 }
 
 impl Coded for HostError {
     fn code(&self) -> Code {
         match self {
             HostError::Unknown(_) => PLUGIN_UNKNOWN,
+            HostError::DevFolder { .. } | HostError::DevTaken { .. } => codes::BAD_ARGUMENT,
             HostError::Kernel(KernelError::Cold { .. }) => codes::BUSY,
             HostError::Kernel(_)
             | HostError::Io(_)
@@ -166,6 +172,12 @@ impl Coded for HostError {
             HostError::Kernel(_) => "try again; h7 bug --with-log if it keeps failing".into(),
             HostError::Io(_) => "check that the plugins folder is readable".into(),
             HostError::Address(_) | HostError::Pattern(_) => "h7 bug --with-log reports it".into(),
+            HostError::DevFolder { .. } => {
+                "give the folder that holds plugin.toml, as an absolute path".into()
+            }
+            HostError::DevTaken { name, .. } => format!(
+                "stop the other h7 plugin dev, or take {name} out of [plugins] dev in config.toml"
+            ),
         })
     }
 }
@@ -185,6 +197,12 @@ pub(crate) struct Broken {
 /// Every plugin the host can start, eager, lazy and stopped ones (not the
 /// broken ones), with what its manifest offers the catalog, by name.
 pub type Listings = Arc<BTreeMap<String, Listing>>;
+
+/// A folder `plugins.dev_add` loaded: its plugin and its watcher.
+pub(crate) struct Added {
+    pub name: String,
+    pub watcher: tokio::task::JoinHandle<()>,
+}
 
 /// The prompts an install or a first-use consent waits on, by prompt id
 /// (first answer wins), with the choice that means yes.
@@ -237,8 +255,9 @@ pub(crate) struct HostState {
     pub svc_ctx: Mutex<Option<Ctx>>,
     /// The restarter's pending wakes: one per plugin.
     pub waking: Mutex<HashSet<String>>,
-    /// The plugins a `folder:` or `file:` trigger is waking now: one wake
-    /// per plugin, however many thread entries fire it at once.
+    /// The plugins a `folder:`, `file:` or `tool:` trigger is waking now:
+    /// one wake per plugin, however many thread entries or tool calls fire
+    /// it at once.
     pub opening: Mutex<HashSet<String>>,
     /// Held by `reload`, `adopt` and `forget` for their whole run.
     pub manage: tokio::sync::Mutex<()>,
@@ -250,10 +269,12 @@ pub(crate) struct HostState {
     /// The plugins' catalog listings, sent again on every change of the
     /// specs (start, reload, install, update, remove).
     pub listings: watch::Sender<Listings>,
+    /// The folders `plugins.dev_add` loaded, by the path it was given.
+    pub added: Mutex<BTreeMap<PathBuf, Added>>,
 }
 
-/// A claim on waking one plugin from `PluginHost::opened`, let go when
-/// dropped.
+/// A claim on waking one plugin from `PluginHost::opened` or
+/// `PluginHost::tool_called`, let go when dropped.
 struct Opening<'a> {
     state: &'a HostState,
     name: String,
@@ -393,6 +414,14 @@ impl HostState {
         }
     }
 
+    /// Whether `name` has an incarnation, loaded or still loading.
+    pub(crate) fn is_live(&self, name: &str) -> bool {
+        match (self.kernel.upgrade(), self.plugin_addr(name)) {
+            (Some(k), Ok(addr)) => matches!(k.presence(&addr), Presence::Live),
+            _ => false,
+        }
+    }
+
     /// Writes why `name` loads at start to its log, so `/plugin log` and
     /// `h7 plugin dev` show it (plugin API v3 12). A plugin made eager
     /// late already has the fallback's line.
@@ -517,6 +546,7 @@ impl PluginHost {
             hooks: Arc::default(),
             coverage: Arc::clone(&cfg.coverage),
             tools: Arc::default(),
+            jobs: Arc::default(),
             threads: crate::events::Threads::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
@@ -550,8 +580,11 @@ impl PluginHost {
             slots: Arc::new(Semaphore::new(MANAGE_SLOTS)),
             ready: AtomicBool::new(false),
             listings: watch::Sender::new(Arc::default()),
+            added: Mutex::default(),
         });
         first_use.attach(&state);
+        // A call to a lazy plugin's tool wakes it through the host.
+        shared.tools.attach(Arc::downgrade(&state));
         // A problem the first `Settings:For` read of a folder finds is
         // shown as a folder change's is.
         let weak = Arc::downgrade(&state);
@@ -609,6 +642,52 @@ impl PluginHost {
     /// calls them through it (plugin API v3 14.1).
     pub fn tools(&self) -> Arc<crate::tools::ToolRegistry> {
         Arc::clone(&self.0.shared.tools)
+    }
+
+    /// The running plugins that declare jobs: scheduled runs reach them
+    /// through it (plugin API v3 23.5).
+    pub fn jobs(&self) -> Arc<crate::schedule::JobRegistry> {
+        Arc::clone(&self.0.shared.jobs)
+    }
+
+    /// Whether `name`'s jobs may fire now: it is known and running, or a
+    /// lazy plugin waiting for its first letter. A plugin held or parked
+    /// after a stop, being parked, or removed may not.
+    pub fn job_live(&self, name: &str) -> bool {
+        let s = &self.0;
+        if s.spec(name).is_none() {
+            return false;
+        }
+        let (Some(kernel), Ok(addr)) = (s.kernel.upgrade(), s.plugin_addr(name)) else {
+            return false;
+        };
+        match kernel.presence(&addr) {
+            Presence::Live => true,
+            Presence::Parked => !s.shared.books.with(name, |b| b.halted()),
+            Presence::Parking | Presence::Cold { .. } => false,
+        }
+    }
+
+    /// A job of `name` is due: a lazy `name` that waits is woken by it
+    /// (its derived trigger `schedule:<job>`, plugin API v3 12), and the
+    /// trigger goes to its log. Waits for the start.
+    pub async fn wake_for_job(&self, name: &str, job: &str) {
+        if !self.0.waits(name) {
+            return;
+        }
+        let line = format!(
+            "loaded by {}",
+            Cause::Trigger(Trigger::Schedule(job.to_string()))
+        );
+        self.note(name, Level::Info, &line);
+        if let Err(e) = self.ensure_plugin(name).await {
+            tracing::warn!(plugin = %name, error = %e, "waking a plugin for its job failed");
+        }
+    }
+
+    /// Writes `line` to `name`'s log.
+    pub(crate) fn note(&self, name: &str, level: Level, line: &str) {
+        self.0.shared.books.with(name, |b| b.write(level, line));
     }
 
     /// Plugins read typed thread events (`Threads.Events`) from `source`
@@ -679,19 +758,28 @@ impl PluginHost {
         let kernel = s.kernel()?;
         // The lock again: the person may have taken their consents back.
         // An installed folder the lock does not name agreed to nothing.
-        let consents = match origin {
-            Origin::Registry => tiers_of(&s.home)
-                .remove(name)
-                .map(|(_, c)| c)
-                .unwrap_or_default(),
-            _ => Consents::dev(),
-        };
-        let fresh = {
-            let dir = dir.clone();
-            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier, consents))
-                .await
-                .map_err(std::io::Error::other)?
-        };
+        // A fork keeps the answers it was given while loaded.
+        let kept = s
+            .spec(name)
+            .filter(|spec| spec.origin == Origin::Dev && spec.consents.may_ask)
+            .map(|spec| spec.consents);
+        let home = s.home.clone();
+        let (folder, name_of) = (dir, name.to_string());
+        let fresh = tokio::task::spawn_blocking(move || {
+            let consents = match origin {
+                Origin::Registry => tiers_of(&home)
+                    .remove(&name_of)
+                    .map(|(_, c)| c)
+                    .unwrap_or_default(),
+                Origin::Dev => match dev_consents(&folder) {
+                    fork if fork.may_ask => kept.unwrap_or(fork),
+                    other => other,
+                },
+            };
+            read_one(&folder, origin, tier, consents)
+        })
+        .await
+        .map_err(std::io::Error::other)?;
         let fresh = fresh.and_then(|spec| renamed(name, spec));
         s.place(name, fresh);
         let books = &s.shared.books;
@@ -1048,12 +1136,9 @@ impl PluginHost {
     /// lazy one starts on its next letter, an eager one at the restarter's
     /// next scan. Never waits for a start.
     pub fn log(&self, name: &str) -> Result<Vec<LogLine>, HostError> {
+        let lines = self.peek_log(name)?;
         let s = &self.0;
-        if !s.knows(name) {
-            return Err(HostError::Unknown(name.to_string()));
-        }
         let books = s.shared.books.clone();
-        let lines = books.log(name);
         let (Some(kernel), Ok(addr)) = (s.kernel.upgrade(), s.plugin_addr(name)) else {
             return Ok(lines);
         };
@@ -1082,6 +1167,17 @@ impl PluginHost {
             _ => {}
         }
         Ok(lines)
+    }
+
+    /// `name`'s last log lines, without reviving it (`plugins.log` with
+    /// `peek`): `h7 plugin dev` reads the log of a plugin that keeps
+    /// failing without restarting it.
+    pub fn peek_log(&self, name: &str) -> Result<Vec<LogLine>, HostError> {
+        let s = &self.0;
+        if !s.knows(name) {
+            return Err(HostError::Unknown(name.to_string()));
+        }
+        Ok(s.shared.books.log(name))
     }
 
     /// This node's address.
@@ -1139,6 +1235,51 @@ impl PluginHost {
             }
         }
         woke
+    }
+
+    /// The agent called `plugin`'s `tool` (its name in `[tools]`) and
+    /// `plugin` has not taken it: wakes it when one of its `tool:`
+    /// triggers matches, written or derived (plugin API v3 12), writes the
+    /// trigger to its log, and waits for its start. A call that comes
+    /// while another wakes it waits for the same start. False when no
+    /// trigger matches, the plugin is eager, or it is held after a stop.
+    pub(crate) async fn tool_called(&self, plugin: &str, tool: &str) -> bool {
+        let s = &self.0;
+        if s.is_eager(plugin) {
+            return false;
+        }
+        let Some(spec) = s.spec(plugin) else {
+            return false;
+        };
+        let Ok(Load::Lazy(triggers)) = load_of(&spec) else {
+            return false;
+        };
+        let called = Happening::Tool { plugin, tool };
+        let Some(hit) = triggers.into_iter().find(|t| t.matches(plugin, &called)) else {
+            return false;
+        };
+        // Parked: it never ran. Live: it is starting (or runs, and the
+        // wake below answers at once).
+        let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(plugin)) else {
+            return false;
+        };
+        if !matches!(kernel.presence(&addr), Presence::Parked | Presence::Live) {
+            return false;
+        }
+        drop(kernel);
+        // The first call writes the cause; the others wait for the same start.
+        let claim = Opening::claim(s, plugin);
+        if claim.is_some() && s.waits(plugin) {
+            let line = format!("loaded by {}", Cause::Trigger(hit));
+            s.shared.books.with(plugin, |b| b.write(Level::Info, &line));
+        }
+        match self.ensure_plugin(plugin).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(plugin = %plugin, error = %e, "waking a lazy plugin for its tool failed");
+                false
+            }
+        }
     }
 
     /// Wakes `name` and waits for its start. Its own failure to start is
@@ -1207,6 +1348,149 @@ impl PluginHost {
                 tracing::warn!(plugin = %name, error = %e, "starting an installed plugin failed");
             }
         }
+    }
+
+    /// Loads the plugin in `dir` for the life of the server
+    /// (`plugins.dev_add`, plugin API v3 16.1), in front of an installed
+    /// plugin of the same name, which stops. It starts now if it is eager,
+    /// and reloads 200 ms after each change to its files. A folder already
+    /// loaded (added before, or in `[plugins] dev`) changes nothing.
+    /// Returns the plugin's name, broken or not, and whether this call
+    /// added the folder: a caller that added nothing must not take it out.
+    /// A plugin that fails to start is still added; its log says why.
+    pub async fn dev_add(&self, dir: &Path) -> Result<(String, bool), HostError> {
+        let s = &self.0;
+        let refuse = |why| HostError::DevFolder {
+            dir: dir.to_path_buf(),
+            why,
+        };
+        if !dir.is_absolute() {
+            return Err(refuse("it is not an absolute path"));
+        }
+        let at = dir.to_path_buf();
+        let is_dir = tokio::task::spawn_blocking(move || at.is_dir())
+            .await
+            .unwrap_or(false);
+        if !is_dir {
+            return Err(refuse("it is not a folder"));
+        }
+        let _manage = s.manage.lock().await;
+        if let Some(name) = s.dev_name(dir) {
+            return Ok((name, false));
+        }
+        let fresh = {
+            let dir = dir.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                read_one(&dir, Origin::Dev, UNVERIFIED, dev_consents(&dir))
+            })
+            .await
+            .map_err(std::io::Error::other)?
+        };
+        let name = match &fresh {
+            Ok(spec) => spec.name.clone(),
+            Err(b) => b.name.clone(),
+        };
+        if let Some((other, Origin::Dev, _)) = s.source_of(&name) {
+            return Err(HostError::DevTaken { name, dir: other });
+        }
+        let addr = s.plugin_addr(&name)?;
+        let kernel = s.kernel()?;
+        s.place(&name, fresh);
+        // An installed copy of the same name stops while the folder runs.
+        let parking = s.shared.hooks.parking(&name);
+        if matches!(kernel.presence(&addr), Presence::Live | Presence::Parking)
+            && let Err(e) = kernel.park(&addr).await
+        {
+            tracing::warn!(plugin = %name, error = %e, "parking the installed copy failed");
+        }
+        drop(parking);
+        s.shared.books.revived(&name);
+        s.shared.hooks.forget(&name);
+        s.shared.tools.forget(&name);
+        kernel.revive(&addr);
+        drop(kernel);
+        s.recompute_eager();
+        crate::service::retrigger(s);
+        let watcher = crate::watch::spawn(self, vec![dir.to_path_buf()]);
+        let added = Added {
+            name: name.clone(),
+            watcher,
+        };
+        if let Some(old) = lock(&s.added).insert(dir.to_path_buf(), added) {
+            old.watcher.abort();
+        }
+        let line = format!("loaded from the dev folder {}", dir.display());
+        s.shared.books.with(&name, |b| b.write(Level::Info, &line));
+        crate::watch::write_check(s, &name, dir).await;
+        if s.is_eager(&name) {
+            s.note_start(&name);
+            // The folder is in by now: an error here is logged, as `adopt`
+            // does, so the caller still takes the folder out.
+            if let Err(e) = self.ensure_plugin(&name).await {
+                tracing::warn!(plugin = %name, error = %e, "starting a dev plugin failed");
+            }
+        }
+        Ok((name, true))
+    }
+
+    /// Stops and drops the plugin `plugins.dev_add` loaded from `dir`,
+    /// and stops watching the folder (`plugins.dev_remove`). An installed
+    /// plugin of the same name starts again. A folder `[plugins] dev`
+    /// lists stays loaded. Returns the plugin's name.
+    pub async fn dev_remove(&self, dir: &Path) -> Result<String, HostError> {
+        let s = &self.0;
+        let manage = s.manage.lock().await;
+        let Some(added) = lock(&s.added).remove(dir) else {
+            return s.dev_name(dir).ok_or_else(|| HostError::DevFolder {
+                dir: dir.to_path_buf(),
+                why: "plugins.dev_add did not load it",
+            });
+        };
+        added.watcher.abort();
+        let name = added.name;
+        let ours = |origin: Origin, at: &Path| origin == Origin::Dev && at == dir;
+        let spec = {
+            let mut specs = write(&s.shared.specs);
+            match specs.get(&name) {
+                Some(spec) if ours(spec.origin, &spec.dir) => specs.remove(&name),
+                _ => None,
+            }
+        };
+        let broken = {
+            let mut b = write(&s.broken);
+            match b.get(&name) {
+                Some(e) if ours(e.origin, &e.dir) => b.remove(&name),
+                _ => None,
+            }
+        };
+        if spec.is_none() && broken.is_none() {
+            return Ok(name);
+        }
+        if let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(&name)) {
+            let parking = s.shared.hooks.parking(&name);
+            if let Err(e) = kernel.park(&addr).await {
+                tracing::warn!(plugin = %name, error = %e, "parking a dev plugin failed");
+            }
+            drop(parking);
+            kernel.revive(&addr);
+        }
+        crate::codes::clear(&name);
+        s.shared.books.revived(&name);
+        s.shared.hooks.forget(&name);
+        s.shared.tools.forget(&name);
+        s.send_listings();
+        s.recompute_eager();
+        crate::service::retrigger(s);
+        drop(manage);
+        // The installed copy it stood in front of comes back.
+        let installed = s.home.join("plugins").join(&name);
+        let has = tokio::task::spawn_blocking(move || installed.join("plugin.toml").is_file())
+            .await
+            .unwrap_or(false);
+        if has {
+            self.adopt(std::slice::from_ref(&name)).await;
+        }
+        Ok(name)
     }
 
     /// Takes back what the person let an installed plugin do: change
@@ -1296,6 +1580,8 @@ impl PluginHost {
         s.shared.books.revived(name);
         s.shared.hooks.forget(name);
         s.shared.tools.forget(name);
+        // Its jobs go with it (plugin API v3 23.5).
+        s.shared.jobs.removed(name);
         s.recompute_eager();
         // Its event triggers go with it.
         crate::service::retrigger(s);
@@ -1528,6 +1814,26 @@ struct Found {
 
 const UNVERIFIED: &str = "unverified";
 
+/// The file `h7 plugin fork` writes at the root of a fork's folder, with
+/// the fork's upstream (plugin API v3 16.1). The check and the pack skip it.
+pub const FORK_FILE: &str = ".h7-fork.toml";
+
+/// What the dev folder `dir` starts with. A fork (a folder with
+/// [`FORK_FILE`]) is asked again for each consent it needs, as the spec
+/// says (plugin API v3 16.1). It has no lock entry of its own, so the
+/// answers are kept in memory for as long as the fork is loaded. Any other
+/// dev folder gets `Consents::dev()`. Blocking: it reads the folder.
+fn dev_consents(dir: &Path) -> Consents {
+    if dir.join(FORK_FILE).is_file() {
+        Consents {
+            may_ask: true,
+            ..Consents::default()
+        }
+    } else {
+        Consents::dev()
+    }
+}
+
 /// Where a plugin comes from, for its node's `trust` (contract spec 6.1).
 /// A dev folder is dev. A registry plugin goes by the tier its index entry
 /// gave the lock: official is official, verified and community are
@@ -1568,6 +1874,8 @@ fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Consents)> {
 
 /// Records the person's answer when `plugin` was asked for `scope` on
 /// first use, in the lock and in the plugin's spec for its next start.
+/// A fork has no lock entry of its own (the entry of its name is the
+/// installed copy's), so its answer is kept in the spec only.
 pub(crate) async fn record_first_use(
     state: &Arc<HostState>,
     plugin: &str,
@@ -1575,13 +1883,18 @@ pub(crate) async fn record_first_use(
     answer: crate::first_use::Answer,
 ) -> Result<(), InstallError> {
     let yes = answer == crate::first_use::Answer::Yes;
-    let (st, who) = (Arc::clone(state), plugin.to_string());
-    tokio::task::spawn_blocking(move || st.installer.first_use(&who, &scope, yes))
-        .await
-        .map_err(|e| InstallError::Failed {
-            name: plugin.to_string(),
-            why: e.to_string(),
-        })??;
+    let dev = read(&state.shared.specs)
+        .get(plugin)
+        .is_some_and(|spec| spec.origin == Origin::Dev);
+    if !dev {
+        let (st, who) = (Arc::clone(state), plugin.to_string());
+        tokio::task::spawn_blocking(move || st.installer.first_use(&who, &scope, yes))
+            .await
+            .map_err(|e| InstallError::Failed {
+                name: plugin.to_string(),
+                why: e.to_string(),
+            })??;
+    }
     if let Some(spec) = write(&state.shared.specs).get_mut(plugin) {
         if yes {
             spec.consents.allow(&scope);
@@ -1653,9 +1966,9 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
         );
     }
     // A dev plugin was never installed, so never consented to (see
-    // `Consents::dev`).
+    // `Consents::dev`). A fork is asked again (see `dev_consents`).
     for dir in dev {
-        put(read_one(dir, Origin::Dev, UNVERIFIED, Consents::dev()));
+        put(read_one(dir, Origin::Dev, UNVERIFIED, dev_consents(dir)));
     }
     // The set: API, H7 version, dependencies, conflicts, cycles.
     let origins: Vec<manifest::Origin> = specs
@@ -1812,20 +2125,25 @@ fn renamed(name: &str, spec: PluginSpec) -> Result<PluginSpec, Box<Broken>> {
 /// When `spec` loads, from `[load]` alone (`catalog::uses` is not asked:
 /// a forced plugin is eager whatever it says). With no `[load] on`, its
 /// triggers come from its commands, keys and tools (plugin API v3 12).
+/// Each job it declares is a trigger either way (plugin API v3 23.5): a
+/// job that fires must wake it.
 // h7-lint: allow(plain-error) rt::lazy::plan's message, which plugins.list shows
 fn load_of(spec: &PluginSpec) -> Result<Load, String> {
     let m = &spec.manifest;
-    let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
-    // h7-lint: allow(plain-error) the same message, shown in plugins.list
-    let load = plan(&spec.name, &on, m.load.eager, None).map_err(|e| e.to_string())?;
+    let jobs = m.schedule.keys().map(|j| format!("schedule:{j}"));
+    let mut on: Vec<String> = m.load.on.clone();
     if !on.is_empty() {
-        return Ok(load);
+        on.extend(jobs);
+        let on: Vec<&str> = on.iter().map(String::as_str).collect();
+        // h7-lint: allow(plain-error) the same message, shown in plugins.list
+        return plan(&spec.name, &on, m.load.eager, None).map_err(|e| e.to_string());
     }
     let on = derived(
         &spec.name,
         m.commands.keys().map(String::as_str),
         m.keys.keys().map(String::as_str),
         m.tools.keys().map(String::as_str),
+        m.schedule.keys().map(String::as_str),
     );
     let on: Vec<&str> = on.iter().map(String::as_str).collect();
     // h7-lint: allow(plain-error) the same message, shown in plugins.list
@@ -1835,10 +2153,10 @@ fn load_of(spec: &PluginSpec) -> Result<Load, String> {
 /// Whether the manifest makes `spec` eager: `[load] eager`, a forced
 /// scope (a hook scope among them), a manifest the catalog refuses (its
 /// stop at start is the visible error, never a silent lazy plugin), or a
-/// written trigger nothing in 0.6 fires (`row:`, `tool:`; decision 12).
-/// `folder:` and `file:` wait for a thread to open (`PluginHost::opened`).
-/// Derived triggers never make it eager: a derived `tool:` waits, as the
-/// plugin did before triggers were derived.
+/// written trigger nothing in 0.6 fires (`row:`; decision 12).
+/// `folder:` and `file:` wait for a thread to open (`PluginHost::opened`),
+/// and `tool:`, written or derived, for the agent's first call
+/// (`PluginHost::tool_called`).
 fn eager_by_manifest(spec: &PluginSpec) -> bool {
     let m = &spec.manifest;
     let forced = match catalog::uses(m, h7_services_api::registry::GRANTS) {
@@ -1848,9 +2166,7 @@ fn eager_by_manifest(spec: &PluginSpec) -> bool {
     let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
     match plan(&spec.name, &on, m.load.eager, forced) {
         Err(_) | Ok(Load::Eager(_)) => true,
-        Ok(Load::Lazy(triggers)) => {
-            (triggers.iter()).any(|t| matches!(t, Trigger::Row(_) | Trigger::Tool(_)))
-        }
+        Ok(Load::Lazy(triggers)) => (triggers.iter()).any(|t| matches!(t, Trigger::Row(_))),
         Ok(Load::Library) => false,
     }
 }
@@ -1876,7 +2192,7 @@ fn start_reason(spec: &PluginSpec) -> Option<String> {
     let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
     match plan(&spec.name, &on, false, None).ok()? {
         Load::Lazy(triggers) => (triggers.into_iter())
-            .find(|t| matches!(t, Trigger::Row(_) | Trigger::Tool(_)))
+            .find(|t| matches!(t, Trigger::Row(_)))
             .map(|t| format!("nothing fires {t} yet")),
         _ => None,
     }

@@ -17,7 +17,7 @@
 //! until the plugin host attaches itself as the jobs' owners.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use bytes::Bytes;
@@ -258,6 +258,37 @@ pub fn backend_manifests() -> Result<Vec<BackendManifest>, ServerError> {
     ])
 }
 
+/// The `backends` catalog: the build's backends with the model lists
+/// installed plugins ship, then each preset a plugin ships that the
+/// person agreed to run, listed with `source = "plugin:<name>"` (plugin
+/// API v3 V2.8). Read once, when the server starts.
+pub fn backend_catalog(home: &Path) -> Result<h7_backend_services::ManifestCatalog, ServerError> {
+    use h7_backend_services::{mark_models, plugin_info};
+    let offered = h7_plugins_host::backends::offered(home);
+    let mut manifests = backend_manifests()?;
+    let added: Vec<_> = (manifests.iter_mut())
+        .map(|m| offered.add_models(m))
+        .collect();
+    let mut catalog = h7_backend_services::catalog(&manifests);
+    // A model a plugin's list adds says which plugin.
+    for (info, added) in catalog.0.0.iter_mut().zip(&added) {
+        for (plugin, ids) in added {
+            mark_models(info, plugin, ids);
+        }
+    }
+    let taken: Vec<&str> = manifests.iter().map(|m| m.backend.id.as_str()).collect();
+    for (plugin, preset) in offered.presets_without(&taken) {
+        let mut m = preset.manifest.clone();
+        let added = offered.add_models(&mut m);
+        let mut info = plugin_info(&m, plugin);
+        for (by, ids) in &added {
+            mark_models(&mut info, by, ids);
+        }
+        catalog.0.0.push(info);
+    }
+    Ok(catalog)
+}
+
 /// Claude Code's folder, for the history service: `CLAUDE_CONFIG_DIR`, else
 /// `~/.claude`. Read only, and only when a client calls `history`.
 fn claude_dir() -> PathBuf {
@@ -457,7 +488,7 @@ impl ServicesSystem {
         let threads = h7_svc_threads::Threads::new(store.clone())
             .map_err(|e| ServerError::start("the threads service", e))?
             .with_summaries(Arc::new(TreeSummaries(replicator.clone())));
-        let mut backends = h7_backend_services::catalog(&backend_manifests()?);
+        let mut backends = backend_catalog(at.home)?;
         // Each entry says whether config.toml turns it on (as in 0.5).
         let switches = crate::backend_switch::Switches::read(at.home);
         for info in &mut backends.0.0 {

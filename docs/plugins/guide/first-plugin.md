@@ -236,6 +236,7 @@ When it works, [Publishing](publishing.md) puts it in the library.
 | `h7-server plugin pack [dir] [--out <dir>] [--json]` | the registry build of a plugin folder |
 | `h7-server plugin publish [dir] --dry-run [--out <dir>]` | the build and the unsigned marketplace.json CI makes for it; you publish by pull request |
 | `h7-server plugin defaults [--json] \| --reset [--home <dir>] [name...]` | the default plugins this H7 ships, or installs removed ones again |
+| `h7-server plugin fork <name> [dir] [--home <dir>]` | copies an installed plugin into a folder you change and records its upstream in .h7-fork.toml; h7 plugin fork then runs it as h7 plugin dev does |
 
 These H7 0.5 commands are gone:
 
@@ -244,7 +245,7 @@ These H7 0.5 commands are gone:
 | `h7-server plugin install` | install and update with /plugin in a client; the server asks before it installs |
 | `h7-server plugin update` | install and update with /plugin in a client; the server asks before it installs |
 | `h7-server plugin consent` | install and update with /plugin in a client; the server asks before it installs |
-| `h7-server plugin dev` | list the folder under [plugins] dev in config.toml: H7 loads it and reloads it on save |
+| `h7-server plugin dev` | run h7 plugin dev on the folder, or list it under [plugins] dev in config.toml: H7 loads it and reloads it on save |
 | `h7-server plugin play` | run h7-server plugin test, or load the folder as a dev folder |
 | `h7-server plugin tools` | H7 0.6 installs no Luau tools; plugin check skips the type, style and lint stages |
 | `h7-server plugin-check` | use h7-server plugin check |

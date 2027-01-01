@@ -1778,6 +1778,7 @@ version = "0.6.0-dev"
 dependencies = [
  "bytes",
  "flate2",
+ "h7-backend-contract",
  "h7-errors",
  "h7-identity",
  "h7-kernel",
@@ -1788,6 +1789,7 @@ dependencies = [
  "h7-services-host",
  "h7-statetree",
  "h7-store",
+ "h7-svc-schedule",
  "h7-svc-secrets",
  "h7-svc-tools",
  "h7-warden",

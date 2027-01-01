@@ -92,6 +92,25 @@ so once (`h7/thread_hook_coverage`). `Hooks:Coverage(thread)` lists what
 each point sees on the thread's backend now, as `{ Point, Reach }` with
 `Reach` `all` or `asked`, so a guard can report the gap in its `health()`.
 
+In schema 4 (plugin API 3) a `[schedule.<name>]` table declares a job
+the plugin may set. Each needs a `why`, which H7 shows at install. A
+declaration grants `schedule:jobs` and the Schedule service, so
+`schedule` is never listed under `[services]`. Each job is also a
+trigger, `schedule:<name>`: a due job loads a lazy plugin. A plugin
+declares at most 16 jobs, and a name is lowercase letters, digits and
+`_`, starting with a letter. Schema 3 refuses the table.
+
+```toml
+[schedule.refresh]
+why = "Refreshes the feed every hour."   # shown at install
+```
+
+The code sets a job with `Schedule:Set("refresh", { EveryMs = 3600000 })`
+and gives it a handler with `Schedule:On("refresh", fn)`. A run has 30 s
+and may not ask, send or start a turn. The check refuses a `Schedule:On`
+or `Schedule:Set` for a name with no declaration, and warns of a
+declaration with no `Schedule:On`. See [`api/schedule.md`](api/schedule.md).
+
 In schema 4 `[provides]` and `[uses]` name the interfaces H7 defines
 that the plugin provides, at a version, or uses, in a range. The check
 asks a provider for what the interface needs, such as the `picker`
@@ -119,10 +138,8 @@ agent gets plugin tools only when it declares HTTP MCP; one that takes
 only stdio gets a notice instead. The catalog's `Provider.plugin_tools` says how each backend's agent
 gets plugin tools: `native`, `mcp` or `none`. Clients do not show it yet.
 
-`h7 plugin new <name> [--with ui,tools,storage] [--dir PATH]` makes a
-schema-3 plugin that passes the check: a command, a key action and a
-setting, plus a status bar segment, a tool the agent can call, or a
-store.
+`h7 plugin new <name> [--dir PATH]` makes a plugin that passes the
+check: a command, a key action and a setting.
 
 The same checker is `h7-manifest` (`devtools/manifest`, over the plugin
 host's `server/plugins/host/src/manifest`), for the registry scripts:
@@ -479,6 +496,8 @@ waits for its first use:
 
 - a command in `[commands]`: `/` lists it before it loads;
 - a key in `[keys]`: the window binds it before it loads;
+- a tool in `[tools]`: the agent sees it before it loads, and its first
+  call loads the plugin and goes on to it;
 - an event kind in `load.events`: one H7 sends plugins, such as
   `thinking` or `turn_ended` (not a bus event or `settings_changed`);
 - a session opening in a folder where one of `load.files` matches, such

@@ -31,8 +31,9 @@ const PATH_BYTES: usize = 100;
 
 /// Tool files a plugin folder may hold that are never packed (spec 13.1),
 /// and the folders of a plugin kept in its own repo: `.git` (a folder, or
-/// a file in a worktree), the author's `.github` CI, and the editor types
-/// in `.h7-types` (0.5) and `types` (`h7 plugin types`).
+/// a file in a worktree), the author's `.github` CI, the editor types
+/// in `.h7-types` (0.5) and `types` (`h7 plugin types`), and the
+/// upstream `h7 plugin fork` records in `.h7-fork.toml`.
 const TOOL_FILES: &[&str] = &[
     ".luaurc",
     ".vscode",
@@ -42,6 +43,7 @@ const TOOL_FILES: &[&str] = &[
     ".git",
     ".github",
     ".h7-types",
+    super::FORK_FILE,
     "types",
 ];
 
@@ -263,6 +265,19 @@ fn layout(dir: &Path) -> Result<Vec<String>, PluginCmdError> {
                         }
                         _ => problems.push(format!(
                             "assets/{file}: assets/ holds .png and .gif screenshots and .txt captures"
+                        )),
+                    }
+                }
+            }
+            // Presets and model lists (plugin API v3 V2.8): data only.
+            ("backends" | "models", Kind::Dir) => {
+                for (file, kind) in entries(&dir.join(&name))? {
+                    match kind {
+                        Kind::File(_) if file.ends_with(".toml") => {
+                            found.push(format!("{name}/{file}"));
+                        }
+                        _ => problems.push(format!(
+                            "{name}/{file}: {name}/ holds only .toml files, with no folders"
                         )),
                     }
                 }

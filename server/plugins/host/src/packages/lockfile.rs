@@ -104,6 +104,11 @@ pub const CONSENTED: &str = "consented";
 /// The entry key of the scopes the person said no to when asked on first
 /// use.
 pub const REFUSED: &str = "refused";
+/// The entry key of the presets the person agreed to run (plugin API v3
+/// V2.8): each preset's id with the hash of its program and arguments,
+/// `presets = { "kiro" = "<sha256>" }`. A preset whose hash differs is
+/// asked again.
+pub const PRESETS: &str = "presets";
 /// The keys an H7 before 0.6's scope consent wrote (`workspace = "write"`,
 /// `exec = "run"`, `git = "remote"`). Never read: a lock without
 /// [`CONSENTED`] asks for every scope again.
@@ -149,11 +154,35 @@ impl Entry {
         }
     }
 
-    /// Forgets every consent and refusal, old keys too.
+    /// Forgets every consent and refusal, old keys too. The presets
+    /// agreed to are kept: [`Entry::set_presets`] writes them.
     pub fn clear_consents(&mut self) {
         for key in [CONSENTED, REFUSED].iter().chain(OLD_CONSENTS) {
             self.other.remove(*key);
         }
+    }
+
+    /// The presets the person agreed to run: id to hash.
+    pub fn presets(&self) -> BTreeMap<String, String> {
+        let Some(presets) = self.other.get(PRESETS).and_then(|v| v.as_object()) else {
+            return BTreeMap::new();
+        };
+        (presets.iter())
+            .filter_map(|(id, hash)| Some((id.clone(), hash.as_str()?.to_string())))
+            .collect()
+    }
+
+    /// Records the presets the person agreed to run, in place of what the
+    /// entry had.
+    pub fn set_presets(&mut self, presets: &BTreeMap<String, String>) {
+        if presets.is_empty() {
+            self.other.remove(PRESETS);
+            return;
+        }
+        let map: serde_json::Map<String, serde_json::Value> = (presets.iter())
+            .map(|(id, hash)| (id.clone(), hash.clone().into()))
+            .collect();
+        self.other.insert(PRESETS.into(), map.into());
     }
 }
 
@@ -225,6 +254,12 @@ pub fn read(home: &Path) -> io::Result<Lock> {
         }),
         Err(e) => Err(e),
     }
+}
+
+/// What the lock records of the installed plugin `name`, or `None` when
+/// it does not name it (`h7 plugin fork` takes the version from here).
+pub fn installed(home: &Path, name: &str) -> io::Result<Option<Entry>> {
+    Ok(read(home)?.plugins.remove(name))
 }
 
 /// The lockfile, or a fresh one: one that does not parse is moved aside
@@ -302,6 +337,18 @@ mod tests {
             requires: Vec::new(),
             other: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn installed_is_the_entry_the_lock_names() {
+        let home = home();
+        assert_eq!(installed(home.path(), "git").unwrap(), None);
+        let mut lock = read(home.path()).unwrap();
+        lock.record("git".into(), entry("1.2.0"));
+        write(home.path(), &lock).unwrap();
+        let got = installed(home.path(), "git").unwrap().unwrap();
+        assert_eq!(got.version, "1.2.0");
+        assert_eq!(installed(home.path(), "other").unwrap(), None);
     }
 
     #[test]

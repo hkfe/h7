@@ -23,6 +23,13 @@
 //! returns what the model would read and whether it reads it as an error
 //! (plugin API v3 14.1).
 //!
+//! The schedule service is real (plugin API v3 23.5): `Schedule:Set`
+//! keeps a job on the spec's clock, and `Advance(ms)` fires each job that
+//! comes due on the way, as the server would: it wakes a lazy plugin and
+//! runs the handler, whose 30 s deadline is a step of the same clock. A
+//! recurring job's run is moved by its jitter, up to 10 % of its period
+//! and at most 60 s, so a spec advances past it.
+//!
 //! `H7Test.new({ Dry = true })` runs the plugin under test dry (plugin
 //! API v3 16.6): a call that is not a read is not sent, gets an empty
 //! success, and `Effects()` lists it.
@@ -490,6 +497,28 @@ async fn settle(lua: &Lua, test: &Test, parts: &Parts) -> mlua::Result<()> {
         "the plugin was still busy after {} rounds: does it keep sending without waiting for time to pass?",
         max_rounds()
     )))
+}
+
+/// Fires the jobs due now, as the schedule service would (plugin API v3
+/// 23.5). A lazy plugin a job wakes has started before this returns; each
+/// run then goes on by itself, and the settle that follows answers its
+/// calls.
+async fn fire_jobs(parts: &Parts) -> mlua::Result<()> {
+    parts
+        .schedule
+        .fire_due()
+        .await
+        .map_err(|e| bad(format!("the schedule could not fire its jobs: {e}")))?;
+    for (fired, ended) in parts.jobs.take() {
+        parts.host.wake_for_job(&fired.plugin, &fired.name).await;
+        parts.jobs.started();
+        let (host, clock) = (parts.host.clone(), parts.jobs.clock.clone());
+        tokio::spawn(async move {
+            let _ = h7_plugins_host::schedule::run(&host, fired, clock.as_ref()).await;
+            let _ = ended.send(());
+        });
+    }
+    Ok(())
 }
 
 /// Runs the plugin's handler for `point` with `input` through the host's
@@ -1337,15 +1366,29 @@ impl UserData for TestRef {
                     .map(|n| n.clock.clone())
                     .ok_or_else(|| bad("the H7Test has stopped"))?;
                 let target = clock.now().saturating_add(ms as u64);
+                fire_jobs(parts).await?;
                 loop {
                     settle(lua, test, parts).await?;
                     let now = clock.now();
                     if now >= target {
                         break;
                     }
-                    let next = clock.next_due(target).unwrap_or(target);
+                    // The next Tasks timer, job or run deadline, or the target.
+                    let job = parts.schedule.next_due().await.ok().flatten();
+                    let next = [
+                        clock.next_due(target),
+                        job.filter(|at| *at > now),
+                        parts.jobs.next_deadline(now),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .filter(|at| *at < target)
+                    .min()
+                    .unwrap_or(target);
                     clock.set(next);
+                    parts.jobs.clock.set(next);
                     tokio::time::advance(Duration::from_millis(next - now)).await;
+                    fire_jobs(parts).await?;
                 }
                 done(lua, ())
             })

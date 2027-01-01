@@ -5,6 +5,7 @@
 //! src/init.luau  src/*.luau  (src/exports.luau only with [exports])
 //! tests/*.spec.luau  tests/snapshots/*.txt
 //! assets/*.png|*.gif
+//! backends/*.toml  models/*.toml   (plugin API v3 V2.8: data only)
 //! ```
 //!
 //! plus the tool dotfiles and the OS metadata files that are never packaged.
@@ -14,6 +15,7 @@ use std::path::Path;
 
 use h7_errors::codes;
 
+use crate::backends::{MODELS_DIR, MODELS_SCOPE, PRESET_SCOPE, PRESETS_DIR, Shipped};
 use crate::manifest::Manifest;
 use crate::manifest::problem::Problem;
 
@@ -25,8 +27,15 @@ pub(super) const MAX_SOURCE: u64 = 1 << 20;
 
 /// Root files that must be there.
 const REQUIRED_FILES: &[&str] = &["plugin.toml", "README.md", "CHANGELOG.md"];
-/// Root files for tools: allowed, never packaged.
-const TOOL_FILES: &[&str] = &[".luaurc", ".gitignore", ".stylua.toml", "selene.toml"];
+/// Root files for tools: allowed, never packaged. `.h7-fork.toml` is
+/// where `h7 plugin fork` records a fork's upstream.
+const TOOL_FILES: &[&str] = &[
+    ".luaurc",
+    ".gitignore",
+    ".stylua.toml",
+    "selene.toml",
+    crate::host::FORK_FILE,
+];
 /// Root folders for tools: allowed and not looked into, never packaged.
 /// `.git` may also be a file (a worktree or a submodule). `types` holds
 /// the editor types `h7 plugin types` writes.
@@ -115,6 +124,8 @@ pub(crate) fn check(dir: &Path, m: &Manifest) -> Vec<Problem> {
             ("src", true) => src(&mut l, &dir.join("src")),
             ("tests", true) => tests(&mut l, &dir.join("tests")),
             ("assets", true) => assets(&mut l, &dir.join("assets")),
+            (PRESETS_DIR, true) => data(&mut l, dir, PRESETS_DIR),
+            (MODELS_DIR, true) => data(&mut l, dir, MODELS_DIR),
             ("init.luau", false) => l.bad(
                 "init.luau at the root is the old layout; the entry point is src/init.luau \
                  (`h7 plugin migrate` moves it)"
@@ -135,7 +146,56 @@ pub(crate) fn check(dir: &Path, m: &Manifest) -> Vec<Problem> {
     if wants_screenshot(m) && !root.iter().any(|e| e.name == "assets" && e.dir) {
         l.bad("assets/ is missing; a plugin that uses UI has at least one screenshot".into());
     }
+    shipped(&mut l, dir);
     l.out
+}
+
+/// `backends/` or `models/`: TOML files only, read by H7's own parsers.
+/// A Luau file there is refused: a backend is data, never code.
+fn data(l: &mut Layout<'_>, dir: &Path, sub: &str) {
+    for e in &entries(&dir.join(sub)).unwrap_or_default() {
+        let path = format!("{sub}/{}", e.name);
+        if !l.plain(&path, e) {
+            continue;
+        }
+        if !e.dir && e.name.ends_with(".luau") {
+            l.bad(format!(
+                "{path}: {sub}/ holds only .toml data; a plugin cannot add a backend with code"
+            ));
+        } else if e.dir || !e.name.ends_with(".toml") {
+            l.extra(&path, e);
+        }
+    }
+}
+
+/// The presets and model lists, read as the host reads them, and the
+/// scope each needs.
+fn shipped(l: &mut Layout<'_>, dir: &Path) {
+    match Shipped::read(dir) {
+        Err(problems) => {
+            for p in problems {
+                l.bad(p);
+            }
+        }
+        Ok(s) if !s.is_empty() => {
+            let tools = crate::catalog::uses(l.m, h7_services_api::registry::GRANTS)
+                .map(|u| u.tools)
+                .unwrap_or_default();
+            if !s.presets.is_empty() && !tools.contains(PRESET_SCOPE) {
+                l.bad(format!(
+                    "{PRESETS_DIR}/ holds presets; declare backends with scopes = [\"preset\"] \
+                     (the person is asked before a preset runs)"
+                ));
+            }
+            if !s.models.is_empty() && !tools.contains(MODELS_SCOPE) {
+                l.bad(format!(
+                    "{MODELS_DIR}/ holds model lists; declare the backends service \
+                     (backends = {{ version = \"^1\" }})"
+                ));
+            }
+        }
+        Ok(_) => {}
+    }
 }
 
 fn wants_screenshot(m: &Manifest) -> bool {

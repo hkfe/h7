@@ -169,7 +169,9 @@ pub fn uses(m: &Manifest, grants: &'static [ServiceGrant]) -> Result<Uses, UseEr
 /// events, and the param tools (`exec:<program>`, `net:<host>`) with the
 /// scope that holds their calls. Each `[hooks.<key>]` adds its point's
 /// scope (`hooks:check`), as a program adds `exec:<program>` (plugin API
-/// v3 8.4); a `hooks` entry under `[services]` is refused.
+/// v3 8.4); a `hooks` entry under `[services]` is refused. A
+/// `[schedule.<name>]` adds the Schedule service, `schedule:jobs` and
+/// `schedule:subscribe` (plugin API v3 23.5).
 pub fn uses_for(
     m: &Manifest,
     grants: &'static [ServiceGrant],
@@ -225,8 +227,30 @@ pub fn uses_for(
             out.forced = Some((HOOKS, scope.name));
         }
     }
+    if !m.schedule.is_empty() {
+        let no_such = || UseError::NoSuchService {
+            key: SCHEDULE.to_string(),
+        };
+        let grant = (grants.iter())
+            .find(|g| g.key == SCHEDULE)
+            .ok_or_else(no_such)?;
+        let scope = grant.scope(JOBS).ok_or_else(no_such)?;
+        let def = by_key(SCHEDULE).ok_or_else(no_such)?;
+        out.names.insert(def.name.to_string());
+        out.tools.insert(format!("{SCHEDULE}:{}", scope.name));
+        // The runtime opens the service's events when it builds the
+        // table, as for a listed service.
+        if EVENTS.iter().any(|e| e.service == grant.key) {
+            out.tools.insert(format!("{SCHEDULE}:subscribe"));
+        }
+    }
     Ok(out)
 }
+
+/// The `[services]` key of the schedule service, and the scope a
+/// `[schedule.<name>]` grants (plugin API v3 23.5).
+pub const SCHEDULE: &str = "schedule";
+pub const JOBS: &str = "jobs";
 
 /// The `[services]` key of the hook scopes (`server/services/schema/local/hooks.toml`).
 pub const HOOKS: &str = "hooks";
@@ -265,10 +289,14 @@ fn hook_scope(
 }
 
 /// The reason the person is shown for holding `tool`: its service's
-/// `why`, or for a hook scope (`hooks:check`) the `why` of the first
-/// `[hooks.<point>]` that needs it.
+/// `why`, for a hook scope (`hooks:check`) the `why` of the first
+/// `[hooks.<point>]` that needs it, and for `schedule:jobs` the `why` of
+/// the first job.
 pub fn why_of(m: &Manifest, tool: &str) -> Option<String> {
     let (key, _) = tool.split_once(':')?;
+    if key == SCHEDULE {
+        return m.schedule.values().next().map(|d| d.why.clone());
+    }
     if key != HOOKS {
         return m.services.get(key).and_then(|s| s.why.clone());
     }

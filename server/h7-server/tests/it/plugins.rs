@@ -18,7 +18,7 @@ use h7_store::StoreConfig;
 use h7_store::store::Store;
 use h7_warden::{Action, Classify};
 use prost::Message;
-use support::{paired_server, paired_server_in};
+use support::{paired_server, paired_server_in, paired_server_with};
 
 fn call(to: &str, method: &str) -> Letter {
     let body = Call {
@@ -204,6 +204,111 @@ fn answered<R: Message + Default>(answer: &Envelope) -> Result<R, String> {
         Some(ReplyResult::Ok(bytes)) => Ok(R::decode(bytes.as_slice()).unwrap()),
         other => Err(format!("{other:?}")),
     }
+}
+
+/// `h7 plugin dev` (plugin API v3 16.1): `plugins.dev_add` needs
+/// `plugins:dev`, which `*` leaves out. A client paired with the default
+/// `*` is refused by the Warden. The command line, paired with
+/// `*,plugins:dev`, adds the folder, sees it listed as a dev plugin, and
+/// removes it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_folders_need_plugins_dev_beside_the_star() {
+    use h7_services_api::pb::plugins as p;
+
+    let dev = tempfile::tempdir().unwrap();
+    let dir = h7_server::plugin_cmd::create("hi", dev.path()).unwrap();
+    let add = p::DevAddRequest {
+        dir: dir.display().to_string(),
+    }
+    .encode_to_vec();
+
+    let (_home, server, client) = paired_server(51).await;
+    let plugins = server.node.child("svc", "plugins").unwrap();
+    let refused = answered::<p::DevAddReply>(&client.call(&plugins, "dev_add", add.clone()).await);
+    let e = refused.expect_err("dev_add was not refused at the default pairing");
+    assert!(e.contains("h7/tool_not_granted"), "{e}");
+    server.stop().await;
+
+    let (_home, server, client) = paired_server_with(52, Some("*,plugins:dev")).await;
+    let plugins = server.node.child("svc", "plugins").unwrap();
+    let added: p::DevAddReply =
+        answered(&client.call(&plugins, "dev_add", add).await).expect("plugins.dev_add");
+    assert_eq!((added.name.as_str(), added.added), ("hi", true));
+    let list = p::ListRequest {}.encode_to_vec();
+    let listed: p::ListReply =
+        answered(&client.call(&plugins, "list", list.clone()).await).expect("plugins.list");
+    let hi = listed
+        .plugins
+        .iter()
+        .find(|x| x.name == "hi")
+        .expect("hi is listed");
+    assert_eq!(hi.origin, "dev");
+    let remove = p::DevRemoveRequest {
+        dir: dir.display().to_string(),
+    }
+    .encode_to_vec();
+    let removed: p::DevRemoveReply =
+        answered(&client.call(&plugins, "dev_remove", remove).await).expect("plugins.dev_remove");
+    assert_eq!(removed.name, "hi");
+    let listed: p::ListReply =
+        answered(&client.call(&plugins, "list", list).await).expect("plugins.list");
+    assert!(listed.plugins.iter().all(|x| x.name != "hi"), "{listed:?}");
+    server.stop().await;
+}
+
+/// Where `hi` was loaded from, as `plugins.list` says.
+async fn origin_of_hi(client: &support::Client, plugins: &Address) -> Option<String> {
+    let list = h7_services_api::pb::plugins::ListRequest {}.encode_to_vec();
+    let listed: h7_services_api::pb::plugins::ListReply =
+        answered(&client.call(plugins, "list", list).await).expect("plugins.list");
+    (listed.plugins.iter())
+        .find(|x| x.name == "hi")
+        .map(|x| x.origin.clone())
+}
+
+/// `h7 plugin fork` (plugin API v3 16.1): the folder `plugin fork`
+/// writes loads with `plugins.dev_add` in front of the installed copy, as
+/// a dev plugin, and the installed copy is back once it is taken out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_runs_in_front_of_the_installed_copy_until_it_is_taken_out() {
+    use h7_services_api::pb::plugins as p;
+
+    let home = tempfile::tempdir().unwrap();
+    let plugins_dir = home.path().join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    h7_server::plugin_cmd::create("hi", &plugins_dir).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let fork = work.path().join("my-hi");
+    let done = h7_server::plugin_cmd::fork(home.path(), "hi", &fork).unwrap();
+    assert_eq!(
+        (done.upstream.name.as_str(), done.upstream.version.as_str()),
+        ("hi", "0.1.0")
+    );
+    assert!(fork.join(h7_server::plugin_cmd::FORK_FILE).is_file());
+
+    let (_home, server, client) = paired_server_in(home, 53, Some("*,plugins:dev"), &[]).await;
+    let plugins = server.node.child("svc", "plugins").unwrap();
+    assert_eq!(
+        origin_of_hi(&client, &plugins).await.as_deref(),
+        Some("registry")
+    );
+    let dir = fork.display().to_string();
+    let add = p::DevAddRequest { dir: dir.clone() }.encode_to_vec();
+    let added: p::DevAddReply =
+        answered(&client.call(&plugins, "dev_add", add).await).expect("plugins.dev_add");
+    assert_eq!((added.name.as_str(), added.added), ("hi", true));
+    assert_eq!(
+        origin_of_hi(&client, &plugins).await.as_deref(),
+        Some("dev")
+    );
+    let remove = p::DevRemoveRequest { dir }.encode_to_vec();
+    let _: p::DevRemoveReply =
+        answered(&client.call(&plugins, "dev_remove", remove).await).expect("plugins.dev_remove");
+    assert_eq!(
+        origin_of_hi(&client, &plugins).await.as_deref(),
+        Some("registry")
+    );
+    server.stop().await;
 }
 
 /// The server path of a plugin tool (plugin API v3 14.1): the host lists

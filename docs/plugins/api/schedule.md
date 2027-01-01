@@ -4,7 +4,7 @@
 
 Timers and recurring jobs a plugin owns, kept by the server.
 
-Version 1.0.0. Declare it under `[services]` in `plugin.toml` as `schedule = "^1.0"`, then get it with `local Schedule = h7:GetService("Schedule")`.
+Version 1.0.0. Do not list it under `[services]` in `plugin.toml`: that is refused. Declare each job you set as `[schedule.<name>]` with a `why` instead, which grants `schedule:jobs` and the service, then get it with `local Schedule = h7:GetService("Schedule")`.
 
 Its types are in `devtools/docs/types/services/Schedule.d.luau` in the repo.
 
