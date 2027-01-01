@@ -49,7 +49,7 @@ Each kind's `Body`, as Luau sees it.
 | `catalog.plugin_commands_set` | `Plugin: string`, `Commands: { CatalogCommand }` | A plugin's whole contribution to the commands list (set_plugin_commands). |
 | `catalog.plugin_options_set` | `Plugin: string`, `Options: { CatalogOption }` | A plugin's whole contribution to the settings list (set_plugin_options), with no values. |
 | `catalog.provider_removed` | `Id: string` | A provider is gone; the catalog deriver removes its node and its models. |
-| `catalog.provider_set` | `Id: string`, `Label: string`, `Enabled: boolean`, `Reason: string?`, `Order: number`, `Models: { CatalogModelEntry }`, `Commands: { CatalogCommand }`, `TakesOver: boolean?`, `Default: boolean?`, `Accounts: { CatalogAccount }` | A provider's whole entry changed: its state, every model and every command. |
+| `catalog.provider_set` | `Id: string`, `Label: string`, `Enabled: boolean`, `Reason: string?`, `Order: number`, `Models: { CatalogModelEntry }`, `Commands: { CatalogCommand }`, `TakesOver: boolean?`, `Default: boolean?`, `Accounts: { CatalogAccount }`, `HookCoverage: { CatalogHookCoverage }` | A provider's whole entry changed: its state, every model and every command. |
 | `catalog.selected` | `Thread: string`, `Provider: string`, `Model: string`, `Options: { [string]: string }`, `Account: string?` | A thread's whole selection changed (select). |
 | `catalog.setting_changed` | `Id: string`, `Value: string` | A builtin setting's value changed (set). |
 | `catalog.settings_set` | `Settings: { CatalogOption }` | The settings list changed. |

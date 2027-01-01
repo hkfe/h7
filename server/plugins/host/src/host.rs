@@ -120,6 +120,9 @@ pub struct PluginHostConfig {
     /// Where the plugins' UI mounts and accents go: the state tree's
     /// ephemeral nodes (spec 9.6).
     pub ui: Arc<dyn crate::ui::UiSink>,
+    /// Where `Hooks:Coverage` reads how much each hook point sees on a
+    /// thread's backend: the catalog's providers (plugin API v3 8.6).
+    pub coverage: Arc<dyn h7_plugins_runtime::hooks::CoverageOf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -497,6 +500,7 @@ impl PluginHost {
             intents: Arc::default(),
             notices: cfg.notices.clone(),
             hooks: Arc::default(),
+            coverage: Arc::clone(&cfg.coverage),
             tools: Arc::default(),
             jobs: Arc::default(),
             threads: crate::events::Threads::default(),

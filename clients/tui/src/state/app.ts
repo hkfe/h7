@@ -244,6 +244,11 @@ export type OptionPick = { kind: "option"; option: OptionPicker; off?: BackendSt
  * (a multi) the places Space ticked, sent together on Enter; `preview` the
  * asking plugin's mount drawn under the list (`previewMount` finds it in
  * the replica), which hears each new highlight (`highlit`, the last sent).
+ *
+ * A picker provider (plugin API v3 9.3): `provider` is its mount, drawn in
+ * place of the rows (`providerMount` finds it). The window still moves,
+ * filters and answers over the ask's own choices; the provider hears the
+ * highlight and what is typed (`queried`, the last sent).
  */
 export type PromptPick = {
   kind: "pick"
@@ -259,6 +264,9 @@ export type PromptPick = {
   preview?: AskPreview
   previewMount?: () => MountView | undefined
   highlit?: number
+  provider?: AskPreview
+  providerMount?: () => MountView | undefined
+  queried?: string
 }
 export type PickerState = { kind: "chats"; picker: Picker<Chat> } | OptionPick | PromptPick
 
@@ -2408,6 +2416,7 @@ export class App {
           ...(piece.options.some((o) => o.group) ? { groups: piece.options.map((o) => o.group) } : {}),
           ...(piece.multi ? { ticked: new Set<number>() } : {}),
           ...(piece.preview ? { preview: piece.preview, previewMount: this.previewOf(piece.preview) } : {}),
+          ...(piece.provider ? { provider: piece.provider, providerMount: this.previewOf(piece.provider), queried: "" } : {}),
         }
         // An open picker (another question, the chats, an option) is not
         // replaced: the question waits until it closes.
@@ -2418,6 +2427,14 @@ export class App {
       }
       case "answered":
         this.answered(piece.ui_id)
+        break
+      case "pick_native":
+        // The provider failed: the question's own rows from now on.
+        for (const p of [this.picker, ...this.picks]) {
+          if (p?.kind !== "pick" || p.uiId !== piece.ui_id) continue
+          delete p.provider
+          delete p.providerMount
+        }
         break
       case "view":
         this.intentView(piece.op, piece.key, piece.view)
@@ -2472,10 +2489,17 @@ export class App {
     return () => this.uiMounts().find((m) => m.pluginName === p.plugin && m.id === p.mount)
   }
 
-  /** The shown question's preview hears its highlighted choice, once per move. */
+  /**
+   * The shown question's preview and picker provider hear its highlighted
+   * choice, once per move; the provider also hears what is typed.
+   */
   private highlight() {
     const state = this.picker
-    if (state?.kind !== "pick" || !state.preview || state.text) return
+    if (state?.kind !== "pick" || (!state.preview && !state.provider) || state.text) return
+    if (state.provider && state.queried !== state.list.filter) {
+      state.queried = state.list.filter
+      this.server.request({ type: "ui.query", ui_id: state.uiId, text: state.queried }).catch((error) => this.fail("could not update the picker", error))
+    }
     const on = state.list.highlighted()
     const value = on === undefined ? undefined : Number(on.value)
     if (value === undefined || value === state.highlit) return
