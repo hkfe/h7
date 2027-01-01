@@ -5,7 +5,7 @@
 // A notice with a code is drawn through present() (error codes spec 10.1).
 
 import { type DescField, type DescMessage, fromBinary, type Message } from "@bufbuild/protobuf"
-import { problemOf, type ProblemWarnings } from "@h7/client"
+import { loginOf, problemOf, type ProblemWarnings, routeOf } from "@h7/client"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Event } from "../../model"
@@ -21,6 +21,7 @@ export const KIND_NAMES: Readonly<Record<string, string>> = {
   approval: "approval_resolved",
   answer: "approval_resolved",
   closed: "ended",
+  backend_swapped: "swapped",
 }
 
 /** The 0.6 thread kinds the TUI shows. */
@@ -35,6 +36,8 @@ export const SHOWN: ReadonlySet<string> = new Set([
   "approval_cancelled",
   "usage",
   "limits",
+  "backend_swapped",
+  "route_changed",
   "goal",
   "notice",
   "user_message",
@@ -123,6 +126,13 @@ const ADAPT: Record<string, (m: Model, e: LogRecord) => Model> = {
   },
 }
 
+/** A change of session is what the window follows: another login, or a new chat on the same one. */
+function moved(e: th.RouteChangedEvent): Event[] {
+  const [from, to] = [routeOf(e.from), routeOf(e.route)]
+  if (e.kind !== th.RouteChange.SESSION || !to) return []
+  return [{ kind: "swapped", from: from ? loginOf(from) : "", backend: loginOf(to) } as unknown as Event]
+}
+
 /** A notice with a code as the TUI draws a problem: its words, level and key hints; undefined when it has no code. */
 export function codedNotice(n: th.NoticeEvent, warnings?: ProblemWarnings): Event | undefined {
   const code = n.code || n.problem?.code || ""
@@ -142,6 +152,7 @@ export function logDecoders(warnings?: ProblemWarnings): Decoders {
       const desc = schemas[`${pascal(k)}EventSchema`]
       if (desc?.kind !== "message") return []
       try {
+        if (k === "route_changed") return moved(fromBinary(th.RouteChangedEventSchema, entry.payload))
         if (k === "notice") {
           const coded = codedNotice(fromBinary(th.NoticeEventSchema, entry.payload), warnings)
           if (coded) return [coded]

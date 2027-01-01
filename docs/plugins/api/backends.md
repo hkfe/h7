@@ -24,18 +24,18 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 
 | Call | Returns | Needs | Errors |
 |---|---|---|---|
-| `Complete(backend: string?, model: string?, system: string?, prompt: string, max_tokens: number?)` | `Future<BackendsCompleteReply>` | `backends:complete`, tokens | `h7/backends_unknown`, `h7/backends_no_helper` |
+| `Complete(backend: string?, model: string?, system: string?, prompt: string, max_tokens: number?, thread: string?)` | `Future<BackendsCompleteReply>` | `backends:complete`, tokens | `h7/backends_unknown`, `h7/backends_no_helper` |
 | `Get(id: string)` | `Future<BackendsBackendInfo?>` | `backends:read` | - |
 | `List()` | `Future<{ BackendsBackendInfo }>` | `backends:read` | - |
 | `ModelLabel(backend: string, model: string)` | `Future<string>` | `backends:read` | - |
 
 ### Complete
 
-One helper completion, queued behind the helper limit (spec 10.1).
+One helper completion, queued behind the helper limit (spec 10.1). thread is the thread the text is from: the call runs on that thread's account. H7 cannot see where a caller has its text from: a plugin that names a thread must send no other thread's text. Once an account was added, a call that belongs to no thread is refused.
 
 ### Get
 
-One backend.
+One backend. An account's id gives the backend it is an account of.
 
 ### List
 

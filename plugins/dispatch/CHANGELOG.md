@@ -1,5 +1,9 @@
 # dispatch
 
+## 0.9.2
+
+- With several accounts of one agent: the model call says which thread it is for, so its text goes only to the account that thread is on, and an issue names the agent without the account.
+
 ## 0.9.1
 
 - Specs only: they run with H7's gates, and a declined consent for `git` is expected as a refusal again. No change in behaviour.

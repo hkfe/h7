@@ -21,6 +21,7 @@ bytes.workspace = true
 futures-util.workspace = true
 # The MCP endpoint's session tokens.
 getrandom.workspace = true
+h7-accounts = { path = "../accounts" }
 h7-backend-acp = { path = "../backends/acp" }
 h7-backend-claude = { path = "../backends/claude" }
 h7-backend-codex = { path = "../backends/codex" }
@@ -40,6 +41,7 @@ h7-services-api = { path = "../services/api" }
 h7-services-host = { path = "../services/host" }
 h7-statetree = { path = "../statetree" }
 h7-store = { path = "../store" }
+h7-svc-accounts = { path = "../services/impl/accounts" }
 h7-svc-activity = { path = "../services/impl/activity" }
 h7-svc-approvals = { path = "../services/impl/approvals" }
 h7-svc-backends = { path = "../services/impl/backends" }

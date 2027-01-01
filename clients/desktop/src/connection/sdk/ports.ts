@@ -6,14 +6,15 @@
 // is catalog.select, a setting catalog.set.
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, clearNotice, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
-import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import { Address, clearNotice, followEvent, forkThread, type H7Client, pinThread, renameThread, serviceAddress } from "@h7/client"
+import { accounts as accountsSvc, backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, secrets as secretsSvc, threads as threadsSvc, thread as threadSvc, type Transport, usage as usageSvc } from "@h7/client/gen"
 import { CreatedEventSchema, SessionStartedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Chat, SendResult } from "../../model"
 import { CLIENT_VERSION } from "../version"
 import { ServerError } from "../errors"
 import { storedChatOf } from "../read_only"
+import { limitsOf } from "./facts"
 import { forAgent } from "./intents"
 import { Stored } from "./stored"
 import type { LogRecord, Ports } from "./types"
@@ -130,6 +131,8 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
   const threads = new threadsSvc.ThreadsClient(t)
   const commands = new commandsSvc.CommandsClient(t)
   const backends = new backendsSvc.BackendsClient(t)
+  const accounts = new accountsSvc.AccountsClient(t)
+  const usage = new usageSvc.UsageClient(t)
   const catalog = new catalogSvc.CatalogClient(t)
   const secrets = new secretsSvc.SecretsClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
@@ -290,6 +293,15 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     swapBackend: async (address, backend) => {
       const { swapped } = await thread(address).swapBackend({ backend })
       if (!swapped) throw new ServerError("unavailable", "the agent was not changed")
+    },
+    accounts: async () => (await accounts.list({})).accounts.map(({ id, backend, name, state, billing, isDefault, removed }) => ({ id, backend, name, state, billing, isDefault, removed })),
+    checkAccounts: async (backend) => void (await accounts.check({ backend })),
+    onAccounts: (fn) => followEvent(t, "accounts", "changed", fn, fn),
+    planLimits: async () => new Map((await usage.limits({})).limits.map((l) => [l.backend, limitsOf(l)])),
+    onPlanLimits: (fn) => followEvent(t, "usage", "limits_changed", fn, fn),
+    useAccount: async (req) => {
+      const { moved, needsOk, pending } = await thread(req.thread).useAccount({ account: req.account, accepted: [...req.accepted] })
+      return { moved, needsOk, pending }
     },
     set: async (id, value) => {
       await catalog.set({ id, value })

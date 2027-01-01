@@ -21,6 +21,7 @@
 // agents". Enter opens an agent; Esc there comes back.
 
 import type { Agent, Cell, Column, Row, Span, Style, Todo, UiPiece } from "../../model"
+import { providerOf } from "../../state/accounts"
 import { byFolder, folderLabel } from "../../state/folders"
 import type { BackendState, UiMessage } from "../port"
 
@@ -276,8 +277,9 @@ export class AgentsLists {
 
   /** "Codex · idle": the agent it runs on, unless that is Claude Code, then what it is doing. */
   private onAgent(t: ThreadInfo, now: Span[]): Span[] {
-    if (t.backend === "" || t.backend === "claude") return now
-    let name = this.names.get(t.backend) ?? t.backend
+    const agent = providerOf(t.backend)
+    if (agent === "" || agent === "claude") return now
+    let name = this.names.get(agent) ?? agent
     if ([...name].length > 16) name = `${[...name].slice(0, 15).join("")}…`
     return now.length === 0 ? [sp(name, "t3")] : [sp(`${name} · `, "t3"), ...now]
   }

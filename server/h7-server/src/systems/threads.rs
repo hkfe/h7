@@ -45,6 +45,7 @@ use h7_threads::hooks::HookChains;
 use h7_threads::host::{BackendHost, CliFactory, EngineFactory, McpSessions, ProgramFor};
 use h7_threads::keeper::{KeeperConfig, SysinfoProbe};
 use h7_threads::limits::{HelperQueue, rate_gate};
+use h7_threads::logins::Logins;
 use h7_threads::msg::ThreadKind;
 use h7_threads::pool::{PoolConfig, ProcessPool};
 use h7_threads::route::{Route, RouteFollower};
@@ -662,6 +663,9 @@ impl System for ThreadsSystem {
                 ctx.store.clone(),
                 Arc::new(h7_backend_services::SchemaCodec::new()),
             );
+            let logins = Logins::open(&core.home, std::env::vars_os());
+            logins.watch();
+            host = host.with_logins(logins);
             // Only the backends `config.toml` turns on (Claude Code always).
             let switches = Switches::read(&core.home);
             // A summary the outgoing session cannot write comes from its
@@ -704,7 +708,8 @@ impl System for ThreadsSystem {
             .with_budgets(self.budgets.clone())
             .with_helpers(helper_clis)
             .with_isolation(self.isolation)
-            .with_tools(Arc::new(WardenTools::new(core.warden.clone())));
+            .with_tools(Arc::new(WardenTools::new(core.warden.clone())))
+            .with_shield(super::logins::shield(&core.home));
             let deps = match &self.services {
                 Some(s) => deps.with_follower(Arc::new(CatalogFollower::start(Arc::downgrade(s)))),
                 None => deps,

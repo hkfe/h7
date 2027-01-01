@@ -59,13 +59,19 @@ impl Snapshot {
             weekly: weekly.map(|w| w.0),
             resets_at_ms: blocks.and_then(|w| w.1).filter(|_| limited),
             limited,
+            paid_extra: !limited && self.pays_for_more() && self.used_up(),
         }
+    }
+
+    /// Whether a window of the plan is used up.
+    fn used_up(&self) -> bool {
+        let full = |minutes| self.window(minutes).is_some_and(|w| w.0 >= 1.0);
+        full(FIVE_HOURS) || full(WEEK)
     }
 
     /// Whether a window is used up, and nothing more is paid for.
     fn full(&self) -> bool {
-        let full = |minutes| self.window(minutes).is_some_and(|w| w.0 >= 1.0);
-        !self.pays_for_more() && (full(FIVE_HOURS) || full(WEEK))
+        !self.pays_for_more() && self.used_up()
     }
 
     /// Whether `value` (this snapshot as Codex sent it) names a limit that

@@ -264,7 +264,9 @@ impl ThreadActor {
         prior: Option<&seed::Summary>,
     ) -> Option<Made> {
         let from = input.from;
-        if !self.deps.helpers.has(&from.backend) {
+        // It runs on the backend's main login: only text of that one may go
+        // there. A thread on an added account takes H7's own cut.
+        if from.account.is_some() || !self.deps.helpers.has(&from.backend) {
             return None;
         }
         let known = input.known;

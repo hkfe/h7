@@ -11,33 +11,32 @@
 //! as in 0.5, a call while the backend's plan limit is hit fails with
 //! `h7/limited` before anything runs ([`PlanLimits`]), so a plugin does not
 //! spend its retries on a CLI that will refuse.
+//!
+//! The `backends` service says which login a call runs on; the limit is the
+//! one of that login, and its CLI starts with the environment of that login
+//! ([`HelperLogins::place`]), or not at all.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use h7_backend_runtime::BoxFuture;
 use h7_backend_runtime::helper::{
     self, HelperAnswer, HelperAsk, HelperCli, HelperError, HelperUsage,
 };
-use h7_kernel::{Address, genesis_hash};
 use h7_services_api::errors::BackendsError;
 use h7_services_api::pb::backends as b;
-use h7_services_api::pb::thread as t;
 use h7_services_api::pb::usage as u;
 use h7_services_api::rt;
-use h7_services_host::follow::{FollowError, FollowSink};
 use h7_services_host::{CallCtx, now_ms};
-use h7_store::catchup::CatchUp;
-use h7_store::frame::StoredEntry;
-use h7_store::store::Store;
-use h7_svc_backends::Helper;
+use h7_svc_backends::{Helper, Login};
 use h7_svc_usage::PluginLedger;
 use h7_threads::limits::HelperQueue;
 use h7_warden::{Budgets, Vault, budget_chain};
-use prost::Message;
 
+use super::helper_logins::HelperLogins;
+use super::plan_limits::PlanLimits;
 use crate::error::ServerError;
 
 /// Helper calls that run at once, for every plugin together (0.5's
@@ -53,139 +52,17 @@ pub const DEFAULT_BACKEND: &str = "claude";
 /// The code of a helper call refused while its backend's plan limit is hit.
 pub const LIMITED: &str = h7_errors::codes::BACKEND_LIMITED.as_str();
 
-/// How long a hit limit that names no reset time holds: the plan's short
-/// (5-hour) window, as in 0.5. A newer report replaces it sooner.
-pub const UNKNOWN_RESET: Duration = Duration::from_secs(5 * 60 * 60);
-
-/// The last plan limits each backend reported (`thread.limits` in any of
-/// its threads' logs), by backend id: a log follower keeps it, in memory
-/// like 0.5's.
-pub struct PlanLimits {
-    store: Arc<Store>,
-    /// Each thread's backend, from its `thread.created`.
-    backend_of: Mutex<HashMap<String, String>>,
-    /// The last report by backend id.
-    last: Mutex<BTreeMap<String, Report>>,
+/// Why a backend gave no answer.
+#[derive(Debug)]
+pub enum AskError {
+    /// The login cannot be used: nothing was started.
+    Login(rt::ServiceError),
+    Run(HelperError),
 }
 
-/// One backend's last plan limits report.
-#[derive(Clone, Copy)]
-struct Report {
-    limited: bool,
-    resets_at_ms: Option<u64>,
-    /// When it was reported (its log entry's time).
-    at_ms: u64,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl PlanLimits {
-    pub fn new(store: Arc<Store>) -> Arc<PlanLimits> {
-        Arc::new(PlanLimits {
-            store,
-            backend_of: Mutex::new(HashMap::new()),
-            last: Mutex::new(BTreeMap::new()),
-        })
-    }
-
-    /// `backend` reported `ev` at `at_ms`; a later report replaces an
-    /// earlier one, an older one is ignored.
-    pub fn seen(&self, backend: &str, ev: &t::LimitsEvent, at_ms: u64) {
-        let mut last = lock(&self.last);
-        if last.get(backend).is_some_and(|r| r.at_ms > at_ms) {
-            return;
-        }
-        let report = Report {
-            limited: ev.limited,
-            resets_at_ms: ev.resets_at_ms,
-            at_ms,
-        };
-        last.insert(backend.to_owned(), report);
-    }
-
-    /// When `backend`'s hit limit resets, if it is hit at `now_ms`: its last
-    /// report said so and the reset it named (else [`UNKNOWN_RESET`] after
-    /// the report) has not come.
-    pub fn limited_until(&self, backend: &str, now_ms: u64) -> Option<u64> {
-        let last = lock(&self.last);
-        let r = last.get(backend).copied()?;
-        let hold = u64::try_from(UNKNOWN_RESET.as_millis()).unwrap_or(u64::MAX);
-        let until = r
-            .resets_at_ms
-            .unwrap_or_else(|| r.at_ms.saturating_add(hold));
-        (r.limited && now_ms < until).then_some(until)
-    }
-
-    /// The backend of `thread`: remembered, else from its first entry.
-    async fn backend(&self, thread: &Address) -> Result<Option<String>, FollowError> {
-        let key = thread.to_string();
-        if let Some(b) = lock(&self.backend_of).get(&key) {
-            return Ok(Some(b.clone()));
-        }
-        let first = self
-            .store
-            .logs()
-            .catch_up(thread, 0, genesis_hash(thread), 1)
-            .await?;
-        let CatchUp::Entries { entries, .. } = first else {
-            return Ok(None);
-        };
-        let backend = entries.first().and_then(created_backend);
-        if let Some(b) = &backend {
-            lock(&self.backend_of).insert(key, b.clone());
-        }
-        Ok(backend)
-    }
-}
-
-fn created_backend(e: &StoredEntry) -> Option<String> {
-    (e.entry.kind == "thread.created")
-        .then(|| t::CreatedEvent::decode(e.entry.payload.as_ref()).ok())
-        .flatten()
-        .map(|ev| ev.backend)
-        .filter(|b| !b.is_empty())
-}
-
-impl FollowSink for PlanLimits {
-    fn name(&self) -> &'static str {
-        "plan_limits"
-    }
-
-    fn entries<'a>(
-        &'a self,
-        thread: &'a Address,
-        entries: &'a [StoredEntry],
-    ) -> rt::BoxFuture<'a, Result<(), FollowError>> {
-        Box::pin(async move {
-            for e in entries {
-                if let Some(b) = created_backend(e) {
-                    lock(&self.backend_of).insert(thread.to_string(), b);
-                    continue;
-                }
-                if e.entry.kind != "thread.limits" {
-                    continue;
-                }
-                // An undecodable payload is skipped: a bad entry must not
-                // stall the follower.
-                let Ok(ev) = t::LimitsEvent::decode(e.entry.payload.as_ref()) else {
-                    continue;
-                };
-                if let Some(backend) = self.backend(thread).await? {
-                    self.seen(&backend, &ev, e.entry.time_ms);
-                }
-            }
-            Ok(())
-        })
-    }
-
-    fn reset<'a>(&'a self, _thread: &'a Address) -> rt::BoxFuture<'a, Result<(), FollowError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn done<'a>(&'a self) -> rt::BoxFuture<'a, Result<(), FollowError>> {
-        Box::pin(async { Ok(()) })
+impl From<HelperError> for AskError {
+    fn from(e: HelperError) -> AskError {
+        AskError::Run(e)
     }
 }
 
@@ -193,22 +70,35 @@ impl FollowSink for PlanLimits {
 pub trait Asker: Send + Sync + 'static {
     /// The model a call that names none uses.
     fn small_model(&self) -> &str;
-    fn ask<'a>(&'a self, ask: &'a HelperAsk) -> BoxFuture<'a, Result<HelperAnswer, HelperError>>;
+    /// `login` is the only login this may start a process on.
+    fn ask<'a>(
+        &'a self,
+        login: &'a Login,
+        ask: &'a HelperAsk,
+    ) -> BoxFuture<'a, Result<HelperAnswer, AskError>>;
 }
 
 /// A backend's CLI, run once per call in `cwd` with the vault's secrets
-/// and stopped after `timeout`.
+/// and stopped after `timeout`. `cwd` is the H7 home, whose `config.toml`
+/// may name the program.
 pub struct CliAsker {
     cli: Arc<dyn HelperCli>,
+    logins: Arc<HelperLogins>,
     vault: Arc<Vault>,
     cwd: PathBuf,
     timeout: Duration,
 }
 
 impl CliAsker {
-    pub fn new(cli: Arc<dyn HelperCli>, vault: Arc<Vault>, cwd: PathBuf) -> CliAsker {
+    pub fn new(
+        cli: Arc<dyn HelperCli>,
+        logins: Arc<HelperLogins>,
+        vault: Arc<Vault>,
+        cwd: PathBuf,
+    ) -> CliAsker {
         CliAsker {
             cli,
+            logins,
             vault,
             cwd,
             timeout: RUN_TIMEOUT,
@@ -221,21 +111,30 @@ impl Asker for CliAsker {
         self.cli.small_model()
     }
 
-    fn ask<'a>(&'a self, ask: &'a HelperAsk) -> BoxFuture<'a, Result<HelperAnswer, HelperError>> {
-        Box::pin(helper::ask(
-            self.cli.as_ref(),
-            ask,
-            &self.cwd,
-            &self.vault,
-            self.timeout,
-        ))
+    /// The login is checked here, when the call has its slot: it may have
+    /// waited, and the account may be gone since.
+    fn ask<'a>(
+        &'a self,
+        login: &'a Login,
+        ask: &'a HelperAsk,
+    ) -> BoxFuture<'a, Result<HelperAnswer, AskError>> {
+        Box::pin(async move {
+            let cli = self.cli.as_ref();
+            let mut launch = helper::prepare(cli, ask, &self.cwd)?;
+            if let Some(program) = crate::programs::program_for(&self.cwd, login.backend()) {
+                launch.spec.program = program;
+            }
+            launch.spec = (self.logins.place(login, launch.spec).await).map_err(AskError::Login)?;
+            Ok(helper::run(cli, ask, launch, &self.vault, self.timeout).await?)
+        })
     }
 }
 
 /// The backends that answer helper calls, by id, each run in `cwd` (the
-/// H7 home: a call belongs to no folder). The binary names the agents
-/// (spec 15, I4).
+/// H7 home: a call belongs to no folder) on the login `logins` places it.
+/// The binary names the agents (spec 15, I4).
 pub fn helper_askers(
+    logins: Arc<HelperLogins>,
     vault: Arc<Vault>,
     cwd: PathBuf,
 ) -> Result<BTreeMap<String, Arc<dyn Asker>>, ServerError> {
@@ -244,7 +143,7 @@ pub fn helper_askers(
     let mut askers: BTreeMap<String, Arc<dyn Asker>> = BTreeMap::new();
     askers.insert(
         DEFAULT_BACKEND.into(),
-        Arc::new(CliAsker::new(Arc::new(claude), vault, cwd)),
+        Arc::new(CliAsker::new(Arc::new(claude), logins, vault, cwd)),
     );
     Ok(askers)
 }
@@ -324,13 +223,22 @@ fn service_error(code: &str, message: String, next: Option<String>) -> BackendsE
 }
 
 impl Helper for QueuedHelper {
+    fn default_backend(&self) -> &str {
+        DEFAULT_BACKEND
+    }
+
+    fn answers(&self, backend: &str) -> bool {
+        self.askers.contains_key(backend)
+    }
+
     fn complete<'a>(
         &'a self,
         ctx: &'a CallCtx,
+        login: &'a Login,
         req: b::CompleteRequest,
     ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>> {
         Box::pin(async move {
-            let backend = req.backend.as_deref().unwrap_or(DEFAULT_BACKEND);
+            let backend = login.backend();
             let Some(asker) = self.askers.get(backend).cloned() else {
                 return Err(BackendsError::BackendsNoHelper {
                     why: format!(
@@ -342,7 +250,7 @@ impl Helper for QueuedHelper {
             if let Some(until) = self
                 .limits
                 .as_ref()
-                .and_then(|l| l.limited_until(backend, now_ms()))
+                .and_then(|l| l.limited_until(login.id(), now_ms()))
             {
                 return Err(service_error(
                     LIMITED,
@@ -359,7 +267,7 @@ impl Helper for QueuedHelper {
                 system: req.system,
                 max_tokens: req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
             };
-            match self.queue.run(asker.ask(&ask)).await {
+            match self.queue.run(asker.ask(login, &ask)).await {
                 Ok(Ok(answer)) => {
                     self.charge(ctx, &answer.usage, &ask.model).await;
                     Ok(b::CompleteReply {
@@ -368,7 +276,8 @@ impl Helper for QueuedHelper {
                         output_tokens: answer.usage.output_tokens,
                     })
                 }
-                Ok(Err(e)) => {
+                Ok(Err(AskError::Login(e))) => Err(BackendsError::Other(e)),
+                Ok(Err(AskError::Run(e))) => {
                     if let Some(usage) = e.usage() {
                         self.charge(ctx, usage, &ask.model).await;
                     }

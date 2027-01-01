@@ -175,23 +175,13 @@ GROUPS = {
         "sdk/ts/*", "server/kernel/proto/*", "server/wire/proto/*", "server/services/schema/*",
         "server/services/gen/*", "server/kernel/tests/golden/*", "server/wire/tests/golden/*",
     ],
-    # The desktop app: the page, its Rust core (a workspace of its own, so
-    # no Rust job builds it). The toolchain, lint and cargo settings of the
-    # root apply to every folder below. The installers name the licence of every crate the server
-    # has, so its crates run it. No other server change does. The recorded
-    # 0.5 event streams: clients/desktop/test/transcript.test.ts reads them.
+    # The desktop app on a pull request: the page and its Rust core (a
+    # workspace of its own, so no Rust job builds it). What else it builds
+    # with runs it on pushes only (DESKTOP_PUSH). The recorded 0.5 event
+    # streams: clients/desktop/test/transcript.test.ts reads them.
     "desktop": [
         "clients/desktop/*",
         "clients/desktop/test/fixtures/golden/*",
-        "Cargo.toml",
-        "Cargo.lock",
-        "server/*/Cargo.toml",
-        "rust-toolchain.toml",
-        "rust-toolchain",
-        ".cargo/*",
-        "clippy.toml",
-        "rustfmt.toml",
-        ".rustfmt.toml",
     ],
     # install.py, packaging/h7up and h7pkg, the devbox CLI, .github/scripts
     # and its tests, and what those tests read.
@@ -323,6 +313,25 @@ GROUPS = {
         ".github/scripts/release.py",
     ],
 }
+
+# What the desktop app also builds with, which runs `desktop` on pushes but
+# not on pull requests (most core pull requests touch a manifest, and the
+# desktop took 11 to 25 minutes on two or three systems for each). The
+# toolchain, lint and cargo settings of the root apply to every folder
+# below; the installers name the licence of every crate the server has.
+# Each push to staging that changes one runs the desktop job on every
+# system, so a break shows right after the merge.
+DESKTOP_PUSH = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "server/*/Cargo.toml",
+    "rust-toolchain.toml",
+    "rust-toolchain",
+    ".cargo/*",
+    "clippy.toml",
+    "rustfmt.toml",
+    ".rustfmt.toml",
+]
 
 # Paths that need no job: docs, the site, packaging and repo meta. Only the
 # tests read this list (every tracked path either plans a job or is here),
@@ -597,7 +606,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
     result = {}
     for key in ["rust", "tui", "sdk", "desktop", "python", "index", "luau", "docs", "actionlint"]:
-        paths = GROUPS[key] + (read if key == "rust" else [])
+        paths = GROUPS[key] + (read if key == "rust" else []) + (DESKTOP_PUSH if key == "desktop" and push else [])
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in files)
     # Per changed plugin: nothing to gate without a changed plugin path.
     # On pull requests only: plugins.yml reads the pull request (its files,

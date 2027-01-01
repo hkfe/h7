@@ -291,6 +291,28 @@ fn meet_results() {
     }
 }
 
+/// Taking a tool held by name away, as threads lose the right to choose
+/// accounts: the rest stays, and nothing is added.
+#[test]
+fn a_tool_is_taken_away() {
+    let use_it = h7_identity::ACCOUNTS_USE;
+    for (tools, left) in [
+        (Tools::All, Tools::All),
+        (Tools::from_list(["*", use_it]), Tools::All),
+        (
+            Tools::from_list(["*", use_it, "logs:read"]),
+            Tools::from_list(["*", "logs:read"]),
+        ),
+        (Tools::only([use_it, "Read"]), Tools::only(["Read"])),
+        (Tools::only(["Read"]), Tools::only(["Read"])),
+        (Tools::only([use_it]), Tools::only::<_, &str>([])),
+    ] {
+        let got = tools.without(use_it);
+        assert_eq!(got, left);
+        assert!(!got.allows(use_it) && got.is_within(&tools));
+    }
+}
+
 /// Which tool names a `Tools` value lets through.
 #[test]
 fn tools_allow() {
@@ -346,21 +368,21 @@ fn tools_allow() {
             true,
         ),
         (
-            "every tool leaves out thread:account",
+            "every tool leaves out accounts:use",
             Tools::All,
-            "thread:account",
+            "accounts:use",
             false,
         ),
         (
-            "every tool and server:stop still leaves out thread:account",
+            "every tool and server:stop still leaves out accounts:use",
             Tools::from_list(["*", "logs:read", "server:stop"]),
-            "thread:account",
+            "accounts:use",
             false,
         ),
         (
-            "every tool and thread:account allows it",
-            Tools::from_list(["*", "thread:account"]),
-            "thread:account",
+            "every tool and accounts:use allows it",
+            Tools::from_list(["*", "accounts:use"]),
+            "accounts:use",
             true,
         ),
         (
@@ -385,6 +407,24 @@ fn tools_allow() {
             "every tool and logs:read still leaves out server:stop",
             Tools::from_list(["*", "logs:read"]),
             "server:stop",
+            false,
+        ),
+        (
+            "every tool leaves out accounts:use",
+            Tools::All,
+            "accounts:use",
+            false,
+        ),
+        (
+            "every tool allows accounts:read",
+            Tools::All,
+            "accounts:read",
+            true,
+        ),
+        (
+            "logs:read beside every tool is not accounts:use",
+            Tools::from_list(["*", "logs:read"]),
+            "accounts:use",
             false,
         ),
         (

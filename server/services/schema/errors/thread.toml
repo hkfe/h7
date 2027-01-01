@@ -167,3 +167,12 @@ class = "grant"
 severity = "error"
 fixer = "author"
 retry = "no"
+
+[errors.thread_not_stopped]
+title = "A thread's old process was not stopped cleanly"
+next = "try again, or restart H7"
+doc = "The thread's last backend process has not ended yet, or the end of its conversation could not be written to the log. Until that is settled the thread starts nothing new and does not change its backend."
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "yes"

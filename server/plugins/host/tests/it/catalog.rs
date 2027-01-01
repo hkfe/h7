@@ -480,3 +480,22 @@ fn a_0_5_range_on_a_shared_key_keeps_the_0_5_vocabulary_in_schema_3() {
     let err = catalog::uses(&m, GRANTS).unwrap_err();
     assert_eq!(err.code(), "h7/plugin_service_version");
 }
+
+/// Which login pays is the person's choice: a plugin sees the accounts when
+/// it names the service, and can never choose one.
+#[test]
+fn a_plugin_reads_accounts_and_never_chooses_one() {
+    let got = uses("accounts = \"^1\"\n");
+    assert_eq!(
+        tools_of(&got, "accounts:"),
+        ["accounts:read", "accounts:subscribe"]
+    );
+    let why = refused("accounts = { version = \"^1\", scopes = [\"use\"] }\n").unwrap();
+    assert!(why.contains("no plugin may hold"), "{why}");
+    for (service, scopes) in [("thread", "\"control\""), ("catalog", "\"select\"")] {
+        let got = uses(&format!(
+            "{service} = {{ version = \"*\", scopes = [{scopes}] }}\n"
+        ));
+        assert!(tools_of(&got, "accounts:").is_empty(), "{service}");
+    }
+}

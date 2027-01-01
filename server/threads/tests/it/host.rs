@@ -143,6 +143,7 @@ impl EngineFactory for FakeFactory {
                 }),
                 events,
                 pid: Some(7),
+                paid_by: Vec::new(),
             })
         })
     }
@@ -162,6 +163,7 @@ fn request(start: SessionStart, fresh: bool) -> (HeatRequest, mpsc::Receiver<Ses
             fresh,
             children: Arc::new(NoChildren),
             tap,
+            shield: None,
         },
         rx,
     )
@@ -236,6 +238,7 @@ fn key() -> PoolKey {
     PoolKey {
         backend: "fake".into(),
         cwd: std::env::temp_dir(),
+        login: Default::default(),
     }
 }
 
@@ -677,4 +680,177 @@ fn the_thread_reads_the_kinds_plan_6b_writes() {
         m::MODE_CHANGED,
     ];
     assert_eq!(backend::ALL, theirs);
+}
+
+/// A CLI backend whose process writes its environment beside its program.
+#[cfg(unix)]
+mod environment {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use h7_backend_contract::BackendEvent;
+    use h7_backend_contract::rpc::RpcResponse;
+    use h7_backend_runtime::{LaunchSpec, Reaction, RpcOutbox, Sent};
+
+    use super::*;
+
+    const CHILD: &str = "H7_THREADS_ENV_TEST_CHILD";
+
+    struct Quiet(SessionStart);
+
+    impl CliDriver for Quiet {
+        fn launch(&self) -> Result<LaunchSpec, DriverError> {
+            let program = self.0.program.clone().unwrap();
+            Ok(LaunchSpec::from_start(program, Vec::new(), &self.0))
+        }
+        fn hello(&mut self, _rpc: &mut RpcOutbox) -> Vec<String> {
+            Vec::new()
+        }
+        fn feed(&mut self, _bytes: &[u8]) -> Vec<BackendEvent> {
+            Vec::new()
+        }
+        fn finish(&mut self) -> Vec<BackendEvent> {
+            Vec::new()
+        }
+        fn take_lines(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+        fn take_responses(&mut self) -> Vec<RpcResponse> {
+            Vec::new()
+        }
+        fn on_response(&mut self, _: Sent, _: RpcResponse, _: &mut RpcOutbox) -> Reaction {
+            Reaction::default()
+        }
+        fn input(&mut self, _: Input, _: &mut RpcOutbox) -> Result<Reaction, DriverError> {
+            Ok(Reaction::default())
+        }
+    }
+
+    struct QuietCli(BackendManifest);
+
+    impl Backend for QuietCli {
+        fn manifest(&self) -> &BackendManifest {
+            &self.0
+        }
+        fn parser(&self, _options: &ParserOptions) -> Option<Box<dyn StreamParser>> {
+            None
+        }
+    }
+
+    impl CliBackend for QuietCli {
+        fn driver(&self, start: &SessionStart) -> Result<Box<dyn CliDriver>, DriverError> {
+            Ok(Box::new(Quiet(start.clone())))
+        }
+    }
+
+    fn accounts_manifest() -> BackendManifest {
+        BackendManifest::parse(
+            r#"
+[backend]
+id = "agent"
+name = "Agent"
+kind = "cli"
+protocol = "agent-json"
+[install]
+program = "agent"
+nested_env = ["AGENTCODE"]
+[accounts]
+folder_env = "AGENT_HOME"
+login = ["login"]
+logout = ["logout"]
+status = ["status"]
+login_files = ["auth.json"]
+clear_env = ["VENDOR_*"]
+"#,
+        )
+        .unwrap()
+    }
+
+    /// The program: it writes the variables of this test to `<args>.env`
+    /// (`--version` for the version check, `` for a session), prints a
+    /// version, and ends.
+    fn agent(dir: &Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let file = dir.join("agent");
+        let script =
+            "#!/bin/sh\nenv | grep -E '^(AGENT|VENDOR_)' > \"$0$1.env\"\necho agent 1.2.3\n";
+        std::fs::write(&file, script).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    }
+
+    /// Starts `start` and returns what the version check and the session
+    /// saw. Each call has a factory of its own, so each runs the check.
+    async fn seen(dir: &Path, start: &SessionStart) -> [BTreeMap<String, String>; 2] {
+        let backend = Arc::new(QuietCli(accounts_manifest()));
+        let factory = CliFactory::new(backend, Arc::new(Vault::new()));
+        let mut run = factory.start(start).await.unwrap();
+        while let Some(event) = run.events.recv().await {
+            if matches!(event, SessionEvent::Exited { .. }) {
+                break;
+            }
+        }
+        ["agent--version.env", "agent.env"].map(|name| {
+            let text = std::fs::read_to_string(dir.join(name)).unwrap();
+            text.lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect()
+        })
+    }
+
+    // Real processes, in a child of this test binary that has the variables
+    // set: this process's own environment never changes.
+    #[tokio::test]
+    async fn main_keeps_the_servers_environment_and_an_account_gets_its_own() {
+        let vars = [
+            ("AGENTCODE", "1"),
+            ("AGENT_HOME", "/main/login"),
+            ("VENDOR_API_KEY", "main-key"),
+            ("VENDOR_NEW_THING", "x"),
+        ];
+        if std::env::var_os(CHILD).is_none() {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            // The machine's own, such as AGENT_TOOLSDIRECTORY on GitHub.
+            for (name, _) in std::env::vars_os() {
+                let name = name.to_string_lossy();
+                if name.starts_with("AGENT") || name.starts_with("VENDOR_") {
+                    child.env_remove(&*name);
+                }
+            }
+            let out = child
+                .args([
+                    "--exact",
+                    "host::environment::main_keeps_the_servers_environment_and_an_account_gets_its_own",
+                ])
+                .env(CHILD, "1")
+                .envs(vars)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut main = SessionStart::new("agent", dir.path());
+        main.program = Some(agent(dir.path()));
+        // All but the nested session's own.
+        let want = map(&vars[1..]);
+        assert_eq!(seen(dir.path(), &main).await, [want.clone(), want]);
+
+        let folder = dir.path().join("work login");
+        let names = std::env::vars_os().map(|(name, _)| name);
+        let (work, left_out) = main
+            .on_account(&accounts_manifest(), &folder, names)
+            .unwrap();
+        let want = map(&[("AGENT_HOME", folder.to_str().unwrap())]);
+        assert_eq!(seen(dir.path(), &work).await, [want.clone(), want]);
+        assert_eq!(left_out, ["VENDOR_API_KEY", "VENDOR_NEW_THING"]);
+    }
 }

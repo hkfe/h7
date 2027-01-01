@@ -583,6 +583,15 @@ impl seed::file::SessionFiles for Files {
 /// `files` is `None`), and starts that say on the tap whether they opened
 /// the chat asked for.
 async fn on_codex(files: Option<Arc<Files>>) -> Shop {
+    on_codex_with(files, |d| d, "one").await
+}
+
+/// [`on_codex`] with `more` on the thread's parts and `first` as the turn.
+async fn on_codex_with(
+    files: Option<Arc<Files>>,
+    more: impl FnOnce(h7_threads::actor::ThreadDeps) -> h7_threads::actor::ThreadDeps,
+    first: &str,
+) -> Shop {
     let backends = Arc::new(Mutex::new(Backends {
         early: true,
         ..Backends::default()
@@ -593,17 +602,17 @@ async fn on_codex(files: Option<Arc<Files>>) -> Shop {
             store: Arc::new(d.store.logs().clone()),
             backends: held,
         });
-        match files {
+        more(match files {
             Some(f) => d.with_session_files(f),
             None => d,
-        }
+        })
     })
     .await;
     let at = a("h7://you/laptop/thread/1");
     let mut s = Shop { rig, at, backends };
     let at = s.at.clone();
     created_on(&mut s.rig, &at, "codex").await;
-    s.say("one").await;
+    s.say(first).await;
     s
 }
 
@@ -633,6 +642,21 @@ async fn a_session_file_goes_in_place_of_the_text_seed() {
     assert_eq!(state(&s.rig, &s.at).await.seed_due, None);
     s.say("three").await;
     assert_eq!(s.last_sent(), ("three".into(), 0));
+}
+
+#[tokio::test]
+async fn a_session_file_does_not_say_where_the_logins_are() {
+    let home = std::env::temp_dir().join("h7-no-such-home");
+    let folder = home.join("accounts").join("k7fm2q9x");
+    let shield = Arc::new(h7_accounts::Shield::new(&home, Vec::new()));
+    let files = Arc::new(Files::default());
+    let first = format!("look in {}", folder.join("a.json").display());
+    let mut s = on_codex_with(Some(files.clone()), |d| d.with_shield(shield), &first).await;
+    s.swap("claude", None).await;
+    s.say("two").await;
+    let written = format!("{:?}", files.written.lock().unwrap());
+    assert!(written.contains("look in "), "{written}");
+    assert!(!written.contains("k7fm2q9x"), "{written}");
 }
 
 #[tokio::test]

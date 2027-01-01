@@ -9,8 +9,10 @@
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
+use h7_accounts::Shield;
 use h7_identity::Level;
 use h7_services_api::errors::FilesError;
 use h7_services_api::files::{self, FilesService};
@@ -42,8 +44,64 @@ pub const PROTECTED: &[&[&str]] = &[
     &[".h7"],
 ];
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Files;
+/// The service. With a [`Shield`] it also keeps the user's logins: a login
+/// file is never read or written through it, and a caller at I1 changes
+/// nothing in H7's home or a login folder, wherever its workspace is.
+#[derive(Debug, Default, Clone)]
+pub struct Files {
+    shield: Option<Arc<Shield>>,
+}
+
+impl Files {
+    pub fn guarded(shield: Arc<Shield>) -> Files {
+        Files {
+            shield: Some(shield),
+        }
+    }
+
+    /// `full` is resolved, `path` as the caller wrote it.
+    async fn check_login(
+        &self,
+        ctx: &CallCtx,
+        full: &Path,
+        path: &str,
+        write: bool,
+    ) -> Result<(), FilesError> {
+        let Some(shield) = self.shield.clone() else {
+            return Ok(());
+        };
+        let base = if write && ctx.runs_as() >= Level::I1 {
+            Some(ctx.workspace_root().map_err(FilesError::Other)?)
+        } else {
+            None
+        };
+        let full = full.to_owned();
+        let look = tokio::task::spawn_blocking(move || {
+            let login = shield.is_login(&full);
+            (login, base.is_some_and(|base| shield.guards(&full, &base)))
+        });
+        let (login, guarded) = look
+            .await
+            .map_err(|e| FilesError::Other(internal(e.to_string())))?;
+        if login {
+            return Err(FilesError::Other(rt::ServiceError::new(
+                h7_errors::codes::ACCOUNT_LOGIN_PROTECTED.as_str(),
+                format!("{path:?} holds a login"),
+                "nothing to do: the login is only for the provider's own program",
+            )));
+        }
+        if guarded {
+            return Err(FilesError::Other(rt::ServiceError::new(
+                h7_errors::codes::READ_ONLY.as_str(),
+                format!(
+                    "{path:?} is in a folder of H7 or of a login, which callers at I1 never write"
+                ),
+                "write it from an I0 thread, or pick another path",
+            )));
+        }
+        Ok(())
+    }
+}
 
 /// A failure of a call that declares `files_not_found`.
 fn io(path: &str, e: &std::io::Error) -> FilesError {
@@ -190,6 +248,7 @@ impl FilesService<CallCtx> for Files {
     ) -> rt::BoxFuture<'a, Result<f::ReadReply, FilesError>> {
         Box::pin(async move {
             let full = resolve(ctx, &req.path, false)?;
+            self.check_login(ctx, &full, &req.path, false).await?;
             let max = req.max_bytes.unwrap_or(MAX_READ).min(MAX_READ);
             let (content, size) = read_file(&full, &req.path, max).await?;
             Ok(f::ReadReply {
@@ -207,6 +266,7 @@ impl FilesService<CallCtx> for Files {
     ) -> rt::BoxFuture<'a, Result<f::ReadTextReply, FilesError>> {
         Box::pin(async move {
             let full = resolve(ctx, &req.path, false)?;
+            self.check_login(ctx, &full, &req.path, false).await?;
             // One byte past the cap: a file that grew since its length was
             // read is still caught.
             let (content, _) = read_file(&full, &req.path, MAX_READ + 1).await?;
@@ -296,6 +356,7 @@ impl FilesService<CallCtx> for Files {
         Box::pin(async move {
             let full = resolve(ctx, &req.path, true)?;
             check_protected(ctx, &full, &req.path)?;
+            self.check_login(ctx, &full, &req.path, true).await?;
             if tokio::fs::metadata(&full).await.is_ok_and(|m| m.is_dir()) {
                 return Err(FilesError::FilesIsDir { path: req.path });
             }
@@ -330,6 +391,7 @@ impl FilesService<CallCtx> for Files {
             // itself, never the file it points at.
             let full = unfollowed(ctx, &req.path)?.unwrap_or(full);
             check_protected(ctx, &full, &req.path)?;
+            self.check_login(ctx, &full, &req.path, true).await?;
             match tokio::fs::symlink_metadata(&full).await {
                 Err(e) if e.kind() == ErrorKind::NotFound => Ok(f::RemoveReply { removed: false }),
                 Err(e) => Err(io_any(&req.path, &e)),

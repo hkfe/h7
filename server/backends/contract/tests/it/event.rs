@@ -46,6 +46,7 @@ fn events_of_each_shape_round_trip_through_json() {
             weekly: None,
             resets_at_ms: Some(1_796_593_800_000),
             limited: true,
+            paid_extra: false,
         })),
         BackendEvent::sub(
             AgentId::new("toolu_outer"),

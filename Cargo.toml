@@ -9,6 +9,7 @@ members = [
     "server/backends/contract",
     "server/backends/runtime",
     "server/backends/services",
+    "server/accounts",
     "server/commands",
     "server/config",
     "server/errors",
@@ -30,6 +31,7 @@ members = [
     "server/services/gen",
     "server/services/gen/sample",
     "server/services/impl/git",
+    "server/services/impl/accounts",
     "server/services/impl/activity",
     "server/services/impl/approvals",
     "server/services/impl/backends",
@@ -121,6 +123,10 @@ regex-lite = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 ring = "0.17"
 rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+# An accent typed two ways is one name. In the tree already (url).
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
+# Whether two paths are one file on disk (walkdir uses it already).
+same-file = "1"
 schemars = "1"
 semver = "1"
 serde = { version = "1.0", features = ["derive"] }

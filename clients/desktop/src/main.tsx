@@ -6,7 +6,7 @@ import { render } from "solid-js/web"
 
 import { tauriNative } from "./connection/native"
 import { connectWire } from "./connection/wire"
-import { smoke } from "./smoke"
+import { noticeSaying, smoke } from "./smoke"
 import { App } from "./state/app"
 import { Start } from "./state/start"
 import { restoreSize } from "./state/zoom"
@@ -67,8 +67,9 @@ void invoke<{ version: string; smoke: boolean }>("app_info").then((info) => {
         found?.click()
         return found !== null
       },
-      copy: (selector) => {
-        const found = document.querySelector(selector)
+      notice: (words) => noticeSaying(document, words) !== undefined,
+      copy: (words) => {
+        const found = noticeSaying(document, words)
         if (!found) return undefined
         // The row itself, not only its words: those alone the page leaves to the browser.
         const row = document.createRange()

@@ -5,6 +5,7 @@
 //!
 //! `h7-server --help` lists its commands.
 
+pub mod account;
 pub mod args;
 pub mod backend_switch;
 pub mod boot;
@@ -116,8 +117,16 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
         Command::Plugin(cmd) => plugin_cmd::run(cmd),
         Command::Bug(opts) => bug::run(opts),
+        Command::Account(opts) => account::run(opts),
         Command::Explain(cmd) => explain::run(cmd),
     }
+}
+
+/// Says in the terminal why a command failed.
+pub fn tell(e: &h7_errors::H7Error) {
+    h7_trace::report(e);
+    // A red cross and "Error" first on a terminal; plain text otherwise.
+    eprintln!("{}", term::Term::stderr().error(&e.render()));
 }
 
 /// A run the person stopped with Ctrl+C, or that ended in `h7/cancelled`.

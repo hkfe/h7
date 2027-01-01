@@ -68,6 +68,7 @@ test("a pick sends the call its target means", async () => {
     { name: "thread option", target: EFFORT, value: "max", want: { method: "select", request: { thread: THREAD, options: { effort: "max" } } } },
     { name: "setting", target: THEME, value: "light", want: { method: "set", request: { id: "theme", value: "light" } } },
     { name: "model", target: MODEL, value: modelAt("a", "m1"), want: { method: "select", request: { thread: THREAD, provider: "a", model: "m1" } } },
+    { name: "model of the agent in use", target: MODEL, value: modelAt("b", "m1"), want: { method: "select", request: { thread: THREAD, provider: "b", model: "m1", keepLogin: true } } },
   ]
   for (const c of cases) {
     const { calls, catalog: server } = recorder()

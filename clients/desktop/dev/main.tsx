@@ -8,7 +8,7 @@
 // card or mode in a state (`ANSWERS` there; those that a system dialog comes
 // before are there after a second), `?show=<name>` a state that comes of
 // writing (`SHOWS` there) or what lies over a thread (`tasks`, `keys`,
-// `model`, `effort`, `lacks` or `tell`), `?link=reconnecting`, `stopped` or
+// `model`, `effort`, `account`, `lacks` or `tell`), `?link=reconnecting`, `stopped` or
 // `gone` shows the window without a server, and `?still` keeps everything
 // from moving, for a screenshot. `?empty` has no threads and no chats, as on
 // a new machine, and `?name=<name>` another user at the bottom of the
@@ -24,6 +24,7 @@
 import { render } from "solid-js/web"
 
 import type { Native } from "../src/connection/native"
+import { pickAccount } from "../src/state/accounts"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { watchPresence } from "../src/ui/presence"
@@ -92,6 +93,8 @@ async function lay(app: App, what: string | null) {
       // A picture may take longer than it shows.
       if (asked.has("still")) setInterval(() => app.tells.tell("Copied"), 3000)
       return
+    case "account":
+      return pickAccount(app)
     case "model":
     case "effort": {
       document.querySelector<HTMLElement>("button.model")?.click()

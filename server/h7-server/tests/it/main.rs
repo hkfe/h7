@@ -4,9 +4,15 @@
 //! Add a new test file here as a module, never as a new tests/*.rs
 //! (devtools/test-rules/check.py fails on one).
 
+#[path = "../support/providers.rs"]
+mod providers;
 #[path = "../support/mod.rs"]
 mod support;
 
+mod account;
+mod account_breaks;
+mod accounts;
+mod accounts_e2e;
 mod args;
 mod backend_switch;
 mod boot;
@@ -19,12 +25,15 @@ mod default_plugins;
 mod defaults;
 mod exit;
 mod explain;
+mod helper_logins;
 mod helpers;
 mod import05;
+mod logins;
 mod mcp;
 mod node;
 mod offers;
 mod pair;
+mod plan_limits;
 mod plugin_backends;
 mod plugin_cmd;
 mod plugin_settings;

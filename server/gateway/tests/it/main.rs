@@ -24,6 +24,7 @@ mod link;
 mod logsub;
 mod model_logsub;
 mod model_prompt;
+mod model_treesub;
 mod prompt;
 mod queue;
 mod rate;

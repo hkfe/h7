@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h7_backend_contract::{Approval, BackendEvent, EventBody, Precheck, TurnStatus};
+use h7_backend_runtime::codec::{CodecError, EntryCodec};
 use h7_backend_runtime::hot::Children;
-use h7_backend_runtime::mirror::MirrorState;
+use h7_backend_runtime::mirror::{MirrorState, RecordBody};
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{BoxFuture, EngineError, Input, RunEnd, SessionEvent, SessionStart};
 use h7_config::{Isolation, Level};
@@ -22,6 +23,7 @@ use h7_kernel::{
     ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Envelope, Factory, Kernel,
     KernelConfig, Kind, Letter, MsgId,
 };
+use h7_services_api::pb;
 use h7_store::StoreConfig;
 use h7_store::catchup::CatchUp;
 use h7_store::store::Store;
@@ -31,6 +33,7 @@ use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::msg::{CreateThread, ThreadKind, ThreadMsg, ThreadReply};
 use h7_threads::session::{BackendState, HeatRequest, HotSession, SessionHost};
 use h7_threads::signals::{TierEvent, TierSink};
+use prost::Message as _;
 use tokio::sync::mpsc;
 
 pub fn a(s: &str) -> Address {
@@ -75,6 +78,7 @@ pub fn create(title: &str) -> ThreadMsg {
         background: false,
         mirrored: false,
         chain: root_chain(),
+        seen: Vec::new(),
     })
 }
 
@@ -94,6 +98,7 @@ pub fn create_with(title: &str, concurrency: Option<u32>, isolation: Level) -> T
         background: false,
         mirrored: false,
         chain,
+        seen: Vec::new(),
     })
 }
 
@@ -785,5 +790,58 @@ impl Rig {
             CatchUp::Entries { entries, .. } => entries.into_iter().map(|e| e.entry.kind).collect(),
             other => panic!("unexpected {other:?}"),
         }
+    }
+}
+
+/// The log's encoding of what a fake engine says and is told. The real
+/// codec is beside the backends, which this crate must not name; its own
+/// tests hold it to the schema.
+pub struct SwapCodec;
+
+impl EntryCodec for SwapCodec {
+    fn encode(&self, body: &RecordBody) -> Result<Bytes, CodecError> {
+        let bytes = match body {
+            RecordBody::UserMessage { text, images } => pb::thread::UserMessageEvent {
+                text: text.clone(),
+                images: *images as u32,
+            }
+            .encode_to_vec(),
+            RecordBody::Event(EventBody::Started { session_id, .. }) => {
+                pb::thread::SessionStartedEvent {
+                    session_id: session_id.clone(),
+                    ..Default::default()
+                }
+                .encode_to_vec()
+            }
+            RecordBody::Event(EventBody::TurnStarted) => {
+                pb::thread::TurnStartedEvent::default().encode_to_vec()
+            }
+            RecordBody::Event(EventBody::Text { text }) => pb::thread::TextEvent {
+                text: text.clone(),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            RecordBody::Event(EventBody::TurnEnded { status, .. }) => pb::thread::TurnEndedEvent {
+                status: match status {
+                    TurnStatus::Completed => pb::thread::TurnStatus::Completed,
+                    TurnStatus::Failed => pb::thread::TurnStatus::Failed,
+                    TurnStatus::Interrupted => pb::thread::TurnStatus::Interrupted,
+                } as i32,
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            RecordBody::Event(EventBody::Notice { text, code, .. }) => pb::thread::NoticeEvent {
+                text: text.clone(),
+                code: code.clone(),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+            other => panic!("no fake engine says {other:?}"),
+        };
+        Ok(Bytes::from(bytes))
+    }
+
+    fn kind(&self, record_kind: &'static str) -> String {
+        format!("thread.{record_kind}")
     }
 }

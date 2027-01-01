@@ -417,6 +417,13 @@ fn a_preset_is_an_acp_agent_with_a_program_and_no_settings() {
             "[settings]",
         ),
         (
+            format!(
+                "{PRESET}\n[accounts]\nfolder_env = \"KIRO_HOME\"\nlogin = [\"in\"]\n\
+                 logout = [\"out\"]\nstatus = [\"status\"]\nlogin_files = [\"auth.json\"]\n"
+            ),
+            "[accounts]",
+        ),
+        (
             PRESET.replace("hint = ", "version_args = [\"-c\", \"touch x\"]\nhint = "),
             "version_args",
         ),

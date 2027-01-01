@@ -57,7 +57,9 @@ use crate::seed;
 /// at replay would not be the one at the fork.
 /// 15: a Thread's `turn` (plugin API v3 8.5): a turn start sets it to its
 /// own seq, a turn end clears it, and so does a process gone mid-turn.
-pub const RULES: u32 = 15;
+/// 16: a Thread on an added account has it in its route, and a new session
+/// on the same route keeps the name of the default model.
+pub const RULES: u32 = 16;
 
 /// The kinds the thread deriver handles: every `thread.*` kind plus the
 /// backend record kinds the thread, agent and workflow nodes show, both as
@@ -564,7 +566,7 @@ impl ThreadDeriver {
             Fact::Waiting => set_status(tx, me, "waiting", Now::Waiting, entry.time_ms),
             // A model change the backend reported: the applied route runs
             // it now.
-            Fact::ModelChanged { model } => {
+            Fact::ModelChanged { model, .. } => {
                 if is_thread && let Some(mut route) = applied_route(tx, me) {
                     route.model = Some(model.clone());
                     tx.set(me, "route", route_value(&route));
@@ -708,9 +710,9 @@ impl Deriver for ThreadDeriver {
                     if !e.cwd.is_empty() {
                         tx.set(me, "cwd", e.cwd);
                     }
-                    let route = Route::new(e.backend.clone(), e.model.clone());
+                    let route = Route::on_login(&e.backend, e.model.clone());
                     tx.set(me, "route", route_value(&route));
-                    tx.set(me, "backend", e.backend);
+                    tx.set(me, "backend", route.backend);
                     tx.set(me, "updated_ms", Value::Time(entry.time_ms));
                 }
                 if let Some(model) = e.model.filter(|_| has_model(me)) {
@@ -725,9 +727,9 @@ impl Deriver for ThreadDeriver {
                 // Only a Thread can be swapped (a top-level one).
                 if is_thread {
                     let or_null = |v: Option<String>| v.map_or(Value::Null, Value::Str);
-                    let route = Route::new(e.backend.clone(), e.model.clone());
+                    let route = Route::on_login(&e.backend, e.model.clone());
                     tx.set(me, "route", route_value(&route));
-                    tx.set(me, "backend", e.backend);
+                    tx.set(me, "backend", route.backend);
                     tx.set(me, "model", or_null(e.model));
                     tx.set(me, "mode", or_null(e.mode));
                     tx.set(me, "effort", Value::Null);
@@ -747,7 +749,10 @@ impl Deriver for ThreadDeriver {
                     tx.set(me, "route", route_value(&to));
                     tx.set(me, "pending_route", Value::Null);
                     tx.set(me, "backend", to.backend.clone());
-                    tx.set(me, "model", or_null(to.model));
+                    // A new chat in the same place runs the same default.
+                    if to.model.is_some() || !e.fresh.unwrap_or(false) {
+                        tx.set(me, "model", or_null(to.model));
+                    }
                     if e.mode.is_some() || switch {
                         tx.set(me, "mode", or_null(e.mode));
                     }

@@ -222,11 +222,12 @@ impl CodexDriver {
     }
 
     fn refuse(&mut self, why: String) -> Reaction {
+        self.refuse_as(codes::BACKEND_ERROR, why)
+    }
+
+    fn refuse_as(&mut self, code: &str, why: String) -> Reaction {
         self.phase = Phase::Refused;
-        let mut events = vec![BackendEvent::main(EventBody::error(
-            codes::BACKEND_ERROR,
-            why,
-        ))];
+        let mut events = vec![BackendEvent::main(EventBody::error(code, why))];
         // Nothing else would end the turns of the messages that wait.
         for _ in std::mem::take(&mut self.queued) {
             events.extend(unsent());
@@ -359,6 +360,10 @@ impl CliDriver for CodexDriver {
 
     fn finish(&mut self) -> Vec<BackendEvent> {
         self.lines.finish()
+    }
+
+    fn refused(&self) -> bool {
+        self.phase == Phase::Refused
     }
 
     fn take_lines(&mut self) -> Vec<String> {

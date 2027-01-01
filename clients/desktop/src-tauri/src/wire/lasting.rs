@@ -98,24 +98,29 @@ pub fn mode(thread: &str, mode: &str, label: &str, named: &str) -> Question {
     }
 }
 
-/// Another coding agent for `thread`: it gets the conversation, and only
-/// the user ever changes it. `from` is empty when it is not known.
-pub fn agent(thread: &str, from: &str, to: &str, named: &str) -> Question {
-    let name = |id: &str| match id {
+/// What a dialog calls the coding agent `id`.
+pub fn provider_name(id: &str) -> String {
+    match id {
         "claude" => "Claude Code".to_owned(),
         "codex" => "Codex".to_owned(),
         id => quoted(id, NAME).text,
-    };
-    let to_name = name(to);
+    }
+}
+
+/// Another coding agent for `thread`: it gets the conversation, and only
+/// the user ever changes it. `from` is empty when it is not known.
+pub fn agent(thread: &str, from: &str, to: &str, named: &str) -> Question {
+    let to_name = provider_name(to);
     let left = match from {
         "" => String::new(),
-        from => format!(" {} no longer answers here.", name(from)),
+        from => format!(" {} no longer answers here.", provider_name(from)),
     };
     Question {
         title: format!("Go on with {to_name} in this chat?"),
         text: format!(
             "{named}\n\nYour next message sends this conversation to {to_name}, \
-             which goes on with it.{left} You can change back at any time."
+             which goes on with it.{left} It is the {to_name} account this chat used last, \
+             else your main one. You can change back at any time."
         ),
         yes: "Change agent".into(),
         about: format!("agent {thread} {from} {to}"),

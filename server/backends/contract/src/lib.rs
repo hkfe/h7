@@ -2,6 +2,7 @@
 //! backend in, normalized [`BackendEvent`]s out. Pure: no processes and no
 //! I/O. Only `server/backends/` names an agent (spec 11, 15).
 
+mod accounts;
 pub mod agents;
 pub mod catalog;
 pub mod codes;
@@ -15,6 +16,7 @@ pub mod rpc;
 pub mod testing;
 pub mod tool_view;
 
+pub use accounts::{AccountEnv, AccountEnvError, Accounts, EnvChanges, Notes, Settings};
 pub use agents::{AgentTree, SpawnRequest};
 pub use catalog::{
     CommandSource, ModelOption, OptionChoice, OptionKind, ProviderCommand, ProviderModel, Risk,

@@ -39,7 +39,7 @@ use prost::Message;
 use crate::actor::{Delivery, ThreadActor};
 use crate::approve::now_ms;
 use crate::kinds::thread as tk;
-use crate::msg::{Say, ThreadReply};
+use crate::msg::Say;
 
 /// The point the thread runs after a turn.
 pub const ON_STOP: &str = "turn.on_stop";
@@ -434,8 +434,8 @@ impl ThreadActor {
         };
         let origin = t::SendOrigin::Continue;
         let delivery = self.send_now(ctx, say, MsgId::generate(), origin).await?;
-        if let Delivery::Refused(ThreadReply::Failed { code, message }) = delivery {
-            self.notice(code, message);
+        if let Delivery::Refused(e) = delivery {
+            self.notice(e.code(), e.to_string());
         }
         Ok(())
     }

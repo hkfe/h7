@@ -48,12 +48,12 @@ doc = "Who wrote a context summary."
 values = { outgoing_session = 1, outgoing_helper = 2, cut = 3 }
 
 [types.Route]
-doc = "What runs a thread's turns. Unset model: the backend's default. Unset account: the backend's default login."
+doc = "What runs a thread's turns. Unset model: the backend's default. Unset account: the backend's default login; in set_route, the account the thread has, and an empty one is the default login."
 fields = { backend = { n = 1, type = "string" }, model = { n = 2, type = "string?" }, account = { n = 3, type = "string?" } }
 
 [types.QueueItem]
-doc = "One queued message as the queue record keeps it: what the Thread node shows (tree.QueuedMessage) and its images, stored as blobs by hash."
-fields = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, text = { n = 3, type = "string" }, hashes = { n = 4, type = "list<bytes>" }, media_types = { n = 5, type = "list<string>" } }
+doc = "One queued message as the queue record keeps it: what the Thread node shows (tree.QueuedMessage) and its images, stored as blobs by hash. held: it was written for an account the thread did not move to, so only queue_send_now sends it."
+fields = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, text = { n = 3, type = "string" }, hashes = { n = 4, type = "list<bytes>" }, media_types = { n = 5, type = "list<string>" }, held = { n = 6, type = "bool?" } }
 
 [types.ToolView]
 doc = "One tool call in a few words, the same for every backend: Run cargo test, Read src/lib.rs. Paths in target inside the thread's folder are relative to it. command and paths are the call's input in a form every backend shares: hooks and rules read them, never a backend's own input field."
@@ -167,13 +167,40 @@ doc = "Deprecated: use catalog.select. Removed in 0.7."
 args = { backend = { n = 1, type = "string" }, model = { n = 2, type = "string?" } }
 returns = { swapped = { n = 1, type = "bool" } }
 requires = { tool = "thread:control" }
+errors = ["h7/thread_account_needs_ok"]
+
+[calls.use_account]
+doc = """
+Moves the thread to an account, by the user's own choice: an account's id, or
+a backend's own id for its main login. As set_route, and a model that was
+chosen stays when the backend is the same. fresh starts a new session there
+with the whole conversation, also on the account the thread is on. When
+needs_ok is not empty nothing changed: it has the ids of the accounts whose
+text would go there and the user has not agreed to, and sentences about
+settings files that can make somebody else pay. Ask the user, then call again
+with that list in accepted; what was accepted is kept. For the account the
+thread is on, without fresh, it only asks and moves nothing."""
+returns = { moved = { n = 1, type = "bool" }, needs_ok = { n = 2, type = "list<string>" }, pending = { n = 3, type = "bool", doc = "The thread is busy: it moves when its turn ends." } }
+requires = { tool = "accounts:use" }
+errors = ["h7/thread_cannot_swap", "h7/thread_account_signed_out"]
+
+[calls.use_account.args]
+account = { n = 1, type = "string" }
+model = { n = 2, type = "string?" }
+accepted = { n = 3, type = "list<string>" }
+fresh = { n = 4, type = "bool" }
+
+[calls.account]
+doc = "The account the thread is on: its id, or a backend's own id for its main login. told has every account that got a message of this conversation, and the one the thread is on: moving the thread or starting an agent sends text of all of them."
+returns = { account = { n = 1, type = "string" }, told = { n = 2, type = "list<string>" } }
+requires = { tool = "accounts:read" }
 
 [calls.set_route]
 doc = "Runs the thread on another backend, model or account. While the thread is busy the route waits (pending) and applies when it is not. Asking for the applied route clears a pending one. Clients reach this through catalog.select."
-args = { route = { n = 1, type = "Route" }, mode = { n = 2, type = "string?", doc = "The mode to run with on the new route; unset keeps today's carry rule." }, effort = { n = 3, type = "string?", doc = "The effort on the new route; unset is the target's default." }, caller = { n = 4, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." } }
+args = { route = { n = 1, type = "Route" }, mode = { n = 2, type = "string?", doc = "The mode to run with on the new route; unset keeps today's carry rule." }, effort = { n = 3, type = "string?", doc = "The effort on the new route; unset is the target's default." }, caller = { n = 4, type = "intents.Caller?", doc = "Stamped by the gateway; a client-sent value is replaced." }, keep_account = { n = 5, type = "bool?", doc = "Refuse a route that changes the thread's account, whatever the caller holds. The catalog asks so for a caller without accounts:use." }, keep_login = { n = 6, type = "bool?", doc = "Refuse a route on another login than the one the thread runs on or waits for, also one of another backend: the caller did not mean to change it." } }
 returns = { changed = { n = 1, type = "bool" }, pending = { n = 2, type = "bool" }, asked = { n = 3, type = "bool", doc = "A hook asked the person to confirm; the answer decides later." } }
 requires = { tool = "thread:control" }
-errors = ["h7/thread_route_unknown", "h7/thread_route_mirrored", "h7/thread_route_child", "h7/thread_route_denied", "h7/thread_route_account", "h7/thread_closed"]
+errors = ["h7/thread_route_unknown", "h7/thread_route_mirrored", "h7/thread_route_child", "h7/thread_route_denied", "h7/thread_route_account", "h7/thread_route_changed", "h7/thread_closed"]
 
 [calls.rename]
 doc = "Renames the thread. The title is one line; an empty one is h7/bad_argument."
@@ -209,11 +236,11 @@ requires = { tool = "thread:send" }
 errors = ["h7/thread_queue_changed"]
 
 [calls.queue_send_now]
-doc = "Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending."
+doc = "Sends a queued message now: at once when no turn runs, else first at this turn's end. A paused queue goes on sending. A held message, written for an account the thread could not move to, needs accounts:use too."
 args = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" } }
 returns = {}
 requires = { tool = "thread:send", tokens = true }
-errors = ["h7/thread_queue_changed", "h7/thread_closed"]
+errors = ["h7/thread_queue_changed", "h7/thread_queue_held", "h7/thread_closed"]
 
 [calls.fork]
 doc = "Starts a new thread that continues this one's conversation, up to an entry (unset: all of it). The new thread forks the backend's session on its first message; a backend that cannot fork, a thread with no session yet, or an entry before the newest is refused with h7/thread_cannot_fork."
@@ -370,10 +397,10 @@ log = true
 fields = { output_tokens = { n = 1, type = "u64" } }
 
 [events.limits]
-doc = "The account's usage limits as the backend reports them."
+doc = "The account's usage limits as the backend reports them. limited holds until resets_at_ms has passed. paid_extra: the plan's limit is used up and turns go on with paid extra usage. They are those of the backend the thread is on: thread.backend_swapped to another one ends them."
 visibility = "replicated"
 log = true
-fields = { session = { n = 1, type = "f64?" }, weekly = { n = 2, type = "f64?" }, resets_at_ms = { n = 3, type = "time?" }, limited = { n = 4, type = "bool" } }
+fields = { session = { n = 1, type = "f64?" }, weekly = { n = 2, type = "f64?" }, resets_at_ms = { n = 3, type = "time?" }, limited = { n = 4, type = "bool" }, paid_extra = { n = 5, type = "bool?" } }
 
 [events.compacted]
 doc = "The conversation was compacted."
@@ -382,10 +409,11 @@ log = true
 fields = { pre_tokens = { n = 1, type = "u64" }, post_tokens = { n = 2, type = "u64" } }
 
 [events.model_changed]
-doc = "The model changed. Written only when a backend reports a model change; H7's own changes write route_changed."
+doc = "The model changed. Written only when a backend reports a model change; H7's own changes write route_changed. asked: older entries only: a person or client chose it."
+summary = "The model changed: {model}"
 visibility = "replicated"
 log = true
-fields = { model = { n = 1, type = "string" } }
+fields = { model = { n = 1, type = "string" }, asked = { n = 2, type = "bool?" } }
 
 [events.mode_changed]
 doc = "The mode changed."
@@ -400,10 +428,10 @@ log = true
 fields = { effort = { n = 1, type = "string" } }
 
 [events.backend_swapped]
-doc = "The thread moved to another backend (swap_backend). Not written since thread 1.6.0; still read. Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far."
+doc = "The thread moved to another backend (swap_backend). Not written since thread 1.6.0; still read. Its next session starts on it, with the model and the mode named here (unset: the backend's default) and the default effort; the first message it sends there carries the conversation so far. fresh: a new session starts there, also when from and backend are the same."
 visibility = "replicated"
 log = true
-fields = { backend = { n = 1, type = "string" }, from = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, mode = { n = 4, type = "string?" } }
+fields = { backend = { n = 1, type = "string" }, from = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, mode = { n = 4, type = "string?" }, fresh = { n = 5, type = "bool?" } }
 
 [events.handoff]
 doc = "How the conversation reaches the backend a thread moved to (backend_swapped). carries says what goes with the next message: whole (the conversation so far), missed (what the backend's earlier chat lacks) or nothing (a slash command). The swap is settled when the turn of a message that carried it completes; a message with no such entry before it, in an older log, carried it. refused is about the message before this entry: the backend did not take it."
@@ -423,7 +451,7 @@ doc = "The thread runs on this route from its next turn. kind = session: the nex
 summary = "The thread moved to another route ({kind}), by {by}"
 visibility = "replicated"
 log = true
-fields = { route = { n = 1, type = "Route" }, from = { n = 2, type = "Route" }, kind = { n = 3, type = "RouteChange" }, by = { n = 4, type = "string" }, mode = { n = 5, type = "string?", doc = "The mode the thread runs with on the new route." }, effort = { n = 6, type = "string?", doc = "The effort on the new route; unset is the target's default." } }
+fields = { route = { n = 1, type = "Route" }, from = { n = 2, type = "Route" }, kind = { n = 3, type = "RouteChange" }, by = { n = 4, type = "string" }, mode = { n = 5, type = "string?", doc = "The mode the thread runs with on the new route." }, effort = { n = 6, type = "string?", doc = "The effort on the new route; unset is the target's default." }, fresh = { n = 7, type = "bool?", doc = "A new session starts there, also when from and route are the same; one the thread had there is given up." } }
 
 [events.context_summary]
 doc = "Plain text that stands for every entry up to covers_to_seq when a seed does not fit. Rolls in the summary at prior_seq, if any."
@@ -482,10 +510,10 @@ log = true
 fields = { path = { n = 1, type = "string" }, before = { n = 2, type = "bytes?" }, after = { n = 3, type = "bytes?" } }
 
 [events.created]
-doc = "The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session); fork_behind: that session may lack messages of the thread it came from."
+doc = "The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false. A fork names the thread it came from (forked_from, from_seq) and the backend session it forks on its first message (fork_session); fork_behind: that session may lack messages of the thread it came from; person: as in thread.tier. seen: the logins whose text a fork or a child thread starts with."
 visibility = "replicated"
 log = true
-fields = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" }, workspace = { n = 5, type = "string?" }, parent = { n = 6, type = "address?" }, forked_from = { n = 7, type = "address?" }, from_seq = { n = 8, type = "u64?" }, kind = { n = 9, type = "string?" }, mode = { n = 10, type = "string?" }, background = { n = 11, type = "bool?" }, chain = { n = 12, type = "list<bytes>" }, mirrored = { n = 13, type = "bool?" }, fork_session = { n = 14, type = "string?" }, fork_behind = { n = 15, type = "bool?" } }
+fields = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" }, workspace = { n = 5, type = "string?" }, parent = { n = 6, type = "address?" }, forked_from = { n = 7, type = "address?" }, from_seq = { n = 8, type = "u64?" }, kind = { n = 9, type = "string?" }, mode = { n = 10, type = "string?" }, background = { n = 11, type = "bool?" }, chain = { n = 12, type = "list<bytes>" }, mirrored = { n = 13, type = "bool?" }, fork_session = { n = 14, type = "string?" }, fork_behind = { n = 15, type = "bool?" }, seen = { n = 16, type = "list<string>" }, person = { n = 17, type = "u32?" } }
 
 [events.renamed]
 doc = "The thread was renamed."
@@ -524,10 +552,10 @@ log = true
 fields = { title = { n = 1, type = "string" } }
 
 [events.tier]
-doc = "The thread changed tier: hot (backend running), warm (stopped, session kept) or cold (parked)."
+doc = "The thread changed tier: hot (backend running), warm (stopped, session kept) or cold (parked). person: hot on a login that another person or folder took over since, how often: a chat goes on only where it was made."
 visibility = "replicated"
 log = true
-fields = { tier = { n = 1, type = "string" }, reason = { n = 2, type = "string" } }
+fields = { tier = { n = 1, type = "string" }, reason = { n = 2, type = "string" }, person = { n = 3, type = "u32?" } }
 
 [events.rule_added]
 doc = "A session approval rule kept with don't ask again."
@@ -536,10 +564,10 @@ log = true
 fields = { scope = { n = 1, type = "string" }, rule = { n = 2, type = "string" } }
 
 [events.child_spawned]
-doc = "The thread started (or queued) a child thread."
+doc = "The thread started (or queued) a child thread. prompted: with a first message, which its own log has only once it got it; empty: not known."
 visibility = "replicated"
 log = true
-fields = { child = { n = 1, type = "address" }, kind = { n = 2, type = "string" }, title = { n = 3, type = "string" }, queued = { n = 4, type = "bool" } }
+fields = { child = { n = 1, type = "address" }, kind = { n = 2, type = "string" }, title = { n = 3, type = "string" }, queued = { n = 4, type = "bool" }, prompted = { n = 5, type = "bool?" } }
 
 [events.child_done]
 doc = "A child thread finished; its tokens count against this thread's budget."
@@ -653,6 +681,39 @@ severity = "warn"
 fixer = "none"
 retry = "yes"
 
+[errors.thread_cannot_swap]
+title = "The thread cannot move to the account"
+doc = "use_account was refused: the thread is busy, or its conversation cannot move."
+message = "{why}"
+next = "nothing was changed"
+fields = { why = { n = 1, type = "string" } }
+class = "state"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.thread_account_needs_ok]
+title = "This move needs your word first"
+doc = "Text of the conversation would go to an account, or somebody else might pay, and the user has not agreed to that."
+message = "{why}"
+next = "{how}"
+fields = { why = { n = 1, type = "string" }, how = { n = 2, type = "string" } }
+class = "state"
+severity = "warn"
+fixer = "person"
+retry = "no"
+
+[errors.thread_account_signed_out]
+title = "Nobody is signed in on the account"
+doc = "The provider's own program says that nobody is signed in on the account."
+message = "{name} is signed out. Nothing was sent."
+next = "on the computer H7 runs on: h7 account login {account}"
+fields = { name = { n = 1, type = "string" }, account = { n = 2, type = "string" } }
+class = "setup"
+severity = "error"
+fixer = "person"
+retry = "yes"
+
 [errors.thread_no_request]
 title = "Nothing is waiting for that answer"
 doc = "No open approval or question has this id."
@@ -695,11 +756,33 @@ severity = "error"
 fixer = "person"
 retry = "no"
 
+[errors.thread_queue_held]
+title = "The message is held for another account"
+doc = "The message was written for an account the thread was to move to, and the move failed. Only the person sends it from another one: that needs accounts:use besides thread:send."
+message = "queued message {id} was written for another account, so sending it needs accounts:use"
+next = "send it from your own H7 window, or withdraw it"
+fields = { thread = { n = 1, type = "string" }, id = { n = 2, type = "string" } }
+class = "grant"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[errors.thread_route_changed]
+title = "The thread moved meanwhile"
+doc = "The pick was made for the login the thread ran on before. It is refused, so that it does not move the thread back."
+message = "this thread now goes on with {on}, so the pick for {to} was not made"
+next = "read the thread's route again and pick on it"
+fields = { on = { n = 1, type = "string" }, to = { n = 2, type = "string" } }
+class = "state"
+severity = "warn"
+fixer = "none"
+retry = "yes"
+
 [errors.thread_route_account]
-title = "Changing the account needs thread:account"
-doc = "A route that moves the thread to another account needs thread:account besides thread:control. The person's own H7 window holds it; no plugin or agent does, and `*` leaves it out."
-message = "moving this thread to {to} changes its account, which needs thread:account"
-next = "change the account from your own H7 window, or pair this device again with --tools '*,thread:account'"
+title = "Changing the account needs accounts:use"
+doc = "A route that moves the thread to another account needs accounts:use besides thread:control. The person's own H7 window holds it; no plugin or agent does, and `*` leaves it out."
+message = "moving this thread to {to} changes its account, which needs accounts:use"
+next = "change the account from your own H7 window, or pair this device again with --tools '*,accounts:use'"
 fields = { to = { n = 1, type = "string" } }
 class = "grant"
 severity = "error"
@@ -750,13 +833,8 @@ doc = "Send messages to threads and change their queues, from your token budget.
 sensitive = true
 
 [scopes.control]
-doc = "Stop turns and change a thread's model, mode, effort or route. A mode can skip approvals. Changing the account also needs thread:account."
+doc = "Stop turns and change a thread's model, mode, effort or route. A mode can skip approvals. Changing the account also needs accounts:use."
 sensitive = true
-
-[scopes.account]
-doc = "Move a thread to another account, which decides whose login and plan pays for its turns. Only the person's own windows hold it: no plugin or agent does, and `*` leaves it out."
-sensitive = true
-grantable = false
 
 [scopes.approve]
 doc = "Answer approvals and questions in threads. A plugin that sends could approve what it asked, so no plugin holds it."

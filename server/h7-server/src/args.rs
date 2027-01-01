@@ -50,6 +50,8 @@ pub enum Command {
     Plugin(crate::plugin_cmd::PluginCommand),
     /// `bug`: a scrubbed bug report written on this machine (`h7 bug`).
     Bug(crate::bug::BugOptions),
+    /// `account`: the logins of the providers (`h7 account`).
+    Account(crate::account::AccountOptions),
     /// `explain`: what an error code means (`h7 explain`).
     Explain(crate::explain::ExplainCommand),
 }
@@ -64,9 +66,9 @@ usage:
   h7-server check [--home <dir>]         check the home and config.toml, then exit
   h7-server pair <name> <key hex> [--tools a,b|*] [--isolation I0|I1|I2] [--home <dir>]
                                          let a client key link as client/<name>;
-                                         * leaves out logs:read (/log), server:stop (h7 stop) and
-                                         thread:account (changing a thread's account): add them,
-                                         *,logs:read,server:stop,thread:account
+                                         * leaves out logs:read (/log), server:stop (h7 stop)
+                                         and accounts:use (/account): name them beside it,
+                                         *,logs:read,server:stop,accounts:use
   h7-server unpair <name> [--home <dir>]
                                          remove the pairing of client/<name>
   h7-server import-0.5 <backup folder> [--home <dir>]
@@ -76,6 +78,8 @@ usage:
                                          ProtoWire frames (file or stdin) as JSON lines
   h7-server bug [--list] [--crash <id>] [--with-log] [--out <file>] [--issue] [--home <dir>]
                                          write a scrubbed bug report on this machine (h7 bug); sends nothing
+  h7-server account <command> [--home <dir>]
+                                         add, list and change the logins H7 knows (h7 account help)
   h7-server --self-test <dir>            serve <dir>/home on a pipe of its own, dial it, stop";
 
 fn usage(why: impl Into<String>) -> ServerError {
@@ -134,6 +138,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
             _ => Err(usage("import-0.5 takes a backup-0.5-<time> folder")),
         },
         "bug" => Ok(Command::Bug(crate::bug::parse(rest)?)),
+        "account" => Ok(Command::Account(crate::account::parse(rest)?)),
         "explain" => Ok(Command::Explain(crate::explain::parse(rest)?)),
         "wire" => match rest.split_first() {
             Some((sub, words)) if sub == "dump" => wire_dump(words),

@@ -4,6 +4,42 @@
 
 use crate::Code;
 
+/// `h7/account_bad_folder`
+pub const ACCOUNT_BAD_FOLDER: Code = Code::new("h7/account_bad_folder");
+
+/// `h7/account_bad_name`
+pub const ACCOUNT_BAD_NAME: Code = Code::new("h7/account_bad_name");
+
+/// `h7/account_is_main`
+pub const ACCOUNT_IS_MAIN: Code = Code::new("h7/account_is_main");
+
+/// `h7/account_list_changed`
+pub const ACCOUNT_LIST_CHANGED: Code = Code::new("h7/account_list_changed");
+
+/// `h7/account_list_not_saved`
+pub const ACCOUNT_LIST_NOT_SAVED: Code = Code::new("h7/account_list_not_saved");
+
+/// `h7/account_list_unreadable`
+pub const ACCOUNT_LIST_UNREADABLE: Code = Code::new("h7/account_list_unreadable");
+
+/// `h7/account_login_protected`
+pub const ACCOUNT_LOGIN_PROTECTED: Code = Code::new("h7/account_login_protected");
+
+/// `h7/account_main_changed`
+pub const ACCOUNT_MAIN_CHANGED: Code = Code::new("h7/account_main_changed");
+
+/// `h7/account_missing`
+pub const ACCOUNT_MISSING: Code = Code::new("h7/account_missing");
+
+/// `h7/account_not_ready`
+pub const ACCOUNT_NOT_READY: Code = Code::new("h7/account_not_ready");
+
+/// `h7/account_not_writable`
+pub const ACCOUNT_NOT_WRITABLE: Code = Code::new("h7/account_not_writable");
+
+/// `h7/account_unknown`
+pub const ACCOUNT_UNKNOWN: Code = Code::new("h7/account_unknown");
+
 /// `h7/activity_bad_app_id`
 pub const ACTIVITY_BAD_APP_ID: Code = Code::new("h7/activity_bad_app_id");
 
@@ -75,6 +111,9 @@ pub const BACKEND_INPUT_REFUSED: Code = Code::new("h7/backend_input_refused");
 
 /// `h7/backend_limited`
 pub const BACKEND_LIMITED: Code = Code::new("h7/backend_limited");
+
+/// `h7/backend_login_refused`
+pub const BACKEND_LOGIN_REFUSED: Code = Code::new("h7/backend_login_refused");
 
 /// `h7/backend_manifest`
 pub const BACKEND_MANIFEST: Code = Code::new("h7/backend_manifest");
@@ -965,11 +1004,20 @@ pub const SVC_LOG_TOO_LONG: Code = Code::new("h7/svc_log_too_long");
 /// `h7/svc_no_outbound`
 pub const SVC_NO_OUTBOUND: Code = Code::new("h7/svc_no_outbound");
 
+/// `h7/thread_account_needs_ok`
+pub const THREAD_ACCOUNT_NEEDS_OK: Code = Code::new("h7/thread_account_needs_ok");
+
+/// `h7/thread_account_signed_out`
+pub const THREAD_ACCOUNT_SIGNED_OUT: Code = Code::new("h7/thread_account_signed_out");
+
 /// `h7/thread_bad_message`
 pub const THREAD_BAD_MESSAGE: Code = Code::new("h7/thread_bad_message");
 
 /// `h7/thread_cannot_fork`
 pub const THREAD_CANNOT_FORK: Code = Code::new("h7/thread_cannot_fork");
+
+/// `h7/thread_cannot_swap`
+pub const THREAD_CANNOT_SWAP: Code = Code::new("h7/thread_cannot_swap");
 
 /// `h7/thread_closed`
 pub const THREAD_CLOSED: Code = Code::new("h7/thread_closed");
@@ -995,14 +1043,23 @@ pub const THREAD_NO_REQUEST: Code = Code::new("h7/thread_no_request");
 /// `h7/thread_not_created`
 pub const THREAD_NOT_CREATED: Code = Code::new("h7/thread_not_created");
 
+/// `h7/thread_not_stopped`
+pub const THREAD_NOT_STOPPED: Code = Code::new("h7/thread_not_stopped");
+
 /// `h7/thread_queue_changed`
 pub const THREAD_QUEUE_CHANGED: Code = Code::new("h7/thread_queue_changed");
 
 /// `h7/thread_queue_full`
 pub const THREAD_QUEUE_FULL: Code = Code::new("h7/thread_queue_full");
 
+/// `h7/thread_queue_held`
+pub const THREAD_QUEUE_HELD: Code = Code::new("h7/thread_queue_held");
+
 /// `h7/thread_route_account`
 pub const THREAD_ROUTE_ACCOUNT: Code = Code::new("h7/thread_route_account");
+
+/// `h7/thread_route_changed`
+pub const THREAD_ROUTE_CHANGED: Code = Code::new("h7/thread_route_changed");
 
 /// `h7/thread_route_child`
 pub const THREAD_ROUTE_CHILD: Code = Code::new("h7/thread_route_child");

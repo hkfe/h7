@@ -152,46 +152,26 @@ fn a_new_thread_starts_reports_itself_and_asks_for_limits_and_models() {
     }
 }
 
-#[test]
-fn resume_asks_for_the_thread_without_its_turns_and_falls_back_to_a_new_one() {
+/// A driver told to go on with the chat `t-old`, and the request it sent
+/// for that.
+fn reopening(fork: bool) -> (CodexDriver, RpcOutbox, Value) {
     let mut start = SessionStart::new("codex", "/w");
     start.resume = Some("t-old".into());
+    start.fork = fork;
     let mut d = driver(&start);
     let mut rpc = RpcOutbox::new(false);
     let init = parse(&d.hello(&mut rpc)[0]);
-    let (_, sent) = from_codex(&mut d, &mut rpc, json!({"id": init["id"], "result": {}}));
-    assert_eq!(sent[1]["method"], "thread/resume");
-    assert_eq!(sent[1]["params"]["threadId"], "t-old");
-    assert_eq!(sent[1]["params"]["excludeTurns"], true);
-    let (events, retry) = from_codex(
-        &mut d,
-        &mut rpc,
-        json!({"id": sent[1]["id"], "error": {"code": -32603, "message": "no such thread"}}),
-    );
-    assert!(matches!(&events[0], EventBody::Notice { .. }));
-    assert_eq!(retry[0]["method"], "thread/start");
+    let (_, mut sent) = from_codex(&mut d, &mut rpc, json!({"id": init["id"], "result": {}}));
+    (d, rpc, sent.remove(1))
 }
 
 #[test]
-fn a_refused_fork_is_unsupported_and_starts_a_new_thread() {
-    let mut start = SessionStart::new("codex", "/w");
-    start.resume = Some("t-old".into());
-    start.fork = true;
-    let mut d = driver(&start);
-    let mut rpc = RpcOutbox::new(false);
-    let init = parse(&d.hello(&mut rpc)[0]);
-    let (_, sent) = from_codex(&mut d, &mut rpc, json!({"id": init["id"], "result": {}}));
-    assert_eq!(sent[1]["method"], "thread/fork");
-    let (events, retry) = from_codex(
-        &mut d,
-        &mut rpc,
-        json!({"id": sent[1]["id"], "error": {"code": -32601, "message": "unknown method"}}),
-    );
-    assert!(
-        matches!(&events[0], EventBody::Notice { code: Some(code), .. } if code == codes::UNSUPPORTED),
-        "{events:?}"
-    );
-    assert_eq!(retry[0]["method"], "thread/start");
+fn resume_asks_for_the_thread_without_its_turns() {
+    let (_, _, sent) = reopening(false);
+    assert_eq!(sent["method"], "thread/resume");
+    assert_eq!(sent["params"]["threadId"], "t-old");
+    assert_eq!(sent["params"]["excludeTurns"], true);
+    assert_eq!(reopening(true).2["method"], "thread/fork");
 }
 
 #[test]

@@ -6,10 +6,11 @@
 
 import { afterEach, expect, test } from "bun:test"
 import { create, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
-import { H7Error } from "@h7/client"
-import { BackendSwappedEventSchema, LimitsEventSchema, ToolCallEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
+import { CODES, H7Error } from "@h7/client"
+import { BackendSwappedEventSchema, RouteChange, RouteChangedEventSchema, LimitsEventSchema, ToolCallEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 import type { FakeGateway } from "@h7/client/testing"
 
+import type { Facts, PlanLimits } from "../src/connection/sdk/facts"
 import { logDecoders } from "../src/connection/sdk/decode"
 import type { Event } from "../src/model"
 import { limitParts } from "../src/state/facts"
@@ -71,6 +72,38 @@ test("the plan's limits show as they are reported, and a limited thread says unt
   // Another agent has its own limits.
   w.gw.append(one, "thread.backend_swapped", toBinary(BackendSwappedEventSchema, create(BackendSwappedEventSchema, { backend: "codex" })))
   await waitFor(() => !w.has(".usage"), "the other agent")
+  // As the server writes a move now; another model alone keeps them.
+  limits(w.gw, one, { session: 0.5, limited: false })
+  await waitFor(() => w.has(".usage"), "the new agent's limits")
+  const changed = (kind: RouteChange) => w.gw.append(one, "thread.route_changed", toBinary(RouteChangedEventSchema, create(RouteChangedEventSchema, { route: { backend: "claude" }, from: { backend: "codex" }, kind, by: "person" })))
+  changed(RouteChange.MODEL)
+  await Bun.sleep(50)
+  expect(w.has(".usage")).toBe(true)
+  changed(RouteChange.SESSION)
+  await waitFor(() => !w.has(".usage"), "the agent moved to")
+})
+
+test("the limits belong to the login: a chat shows what another one on it was told, and a moved one those of its new login", async () => {
+  const w = await world()
+  const [one] = w.threads as [string, string]
+  const facts = w.app.link.facts as Facts
+  w.gw.set(one, "Thread", "backend", "claude", one)
+  await facts.learn(async () => new Map([["claude", { session: 0.42, limited: false }], ["codex", { weekly: 0.18, limited: false }]]))
+  await waitFor(() => w.text(".usage") === "5h 42%", "the login's limits")
+  // Its log said less, before.
+  limits(w.gw, one, { session: 0.3, limited: false })
+  await Bun.sleep(50)
+  expect(w.text(".usage")).toBe("5h 42%")
+  w.gw.set(one, "Thread", "backend", "codex", one)
+  await waitFor(() => w.text(".usage") === "week 18%", "the other login's")
+  // An answer that comes late is older; a server that cannot say leaves what was known.
+  let late = (_: Map<string, PlanLimits>) => {}
+  const slow = facts.learn(() => new Promise((resolve) => (late = resolve)))
+  await facts.learn(async () => new Map([["codex", { weekly: 0.2, limited: false }]]))
+  late(new Map())
+  await slow
+  await facts.learn(() => Promise.reject(new Error("no such call")))
+  await waitFor(() => w.text(".usage") === "week 20%", "the newest")
 })
 
 test("a limit whose reset has passed holds nothing up; one days off has its day", () => {
@@ -173,6 +206,31 @@ test("a notice the server takes back leaves the chat, also of a chat opened agai
   expect(said()).toEqual(["assistant", "a bad rule"])
   w.gw.remove(`${NODE}/limits/main/notice/n2`, "Notice")
   await waitFor(() => said().length === 1, "the other gone")
+})
+
+test("what the server keeps twice shows once, as the one that can be cleared, whichever comes first", async () => {
+  const w = await world(0)
+  const texts = () => w.app.session.notices.map(({ text, id }) => [text, id])
+  const both = (n: number, message: string) => {
+    const [service, limits] = [`${NODE}/svc/notices/notice/n${n}`, `${NODE}/limits/main/notice/n${n}`]
+    for (const at of [service, limits]) w.gw.set(at, "Notice", "code", "h7/account_list_changed")
+    return { service: () => raise(w.gw, service, message), limits: () => raise(w.gw, limits, `${NODE}/svc/accounts: ${message}`), at: service, twin: limits }
+  }
+  const shown = (message: string) => `${message} [h7/account_list_changed]\n${CODES["h7/account_list_changed"].next}`
+  const one = both(1, "an account was added")
+  one.limits()
+  await waitFor(() => texts().length === 1, "the first")
+  one.service()
+  await waitFor(() => texts()[0]?.[1] === one.at, "the one that can be cleared")
+  expect(texts()).toEqual([[shown("an account was added"), one.at]])
+  const two = both(2, "the default was changed")
+  two.service()
+  two.limits()
+  await waitFor(() => texts().length === 2, "the second")
+  // Only in the limits, or of a part that says something else: it shows.
+  raise(w.gw, `${NODE}/limits/main/notice/n3`, `${NODE}/svc/exec: the default was changed`)
+  await waitFor(() => texts().length === 3, "one of its own")
+  expect(texts().slice(0, 2)).toEqual([[shown("an account was added"), one.at], [shown("the default was changed"), two.at]])
 })
 
 test("one that comes again with other words changes in place", async () => {

@@ -40,6 +40,13 @@ pub enum ServerError {
     /// `h7 bug` could not write or file its report.
     #[error(transparent)]
     Bug(#[from] crate::bug::BugError),
+    /// `h7 account`: accounts.toml, a login folder or a name.
+    #[error(transparent)]
+    Account(#[from] h7_accounts::AccountsError),
+    /// The command did not do what was asked and has said so in full:
+    /// only the exit code is left.
+    #[error("the command did not finish")]
+    Said,
     #[error(transparent)]
     Coded(#[from] H7Error),
     #[error(transparent)]
@@ -67,6 +74,8 @@ impl Coded for ServerError {
             ServerError::Start { .. } => codes::SERVER_START,
             ServerError::Unencodable => codes::SERVER_UNENCODABLE,
             ServerError::Bug(_) => codes::BUG_REPORT,
+            ServerError::Account(e) => Coded::code(e),
+            ServerError::Said => codes::SERVER_USAGE,
             ServerError::Coded(e) => e.code(),
             ServerError::Plugin(e) => e.code(),
         }
@@ -92,6 +101,12 @@ impl Coded for ServerError {
             ServerError::Bug(_) => {
                 Some("nothing was sent; fix the cause and run h7 bug again".into())
             }
+            // Its own next step is for a chat.
+            ServerError::Account(h7_accounts::AccountsError::Unknown { .. }) => {
+                Some("h7 account list shows them".into())
+            }
+            ServerError::Account(e) => Some(e.next_step()),
+            ServerError::Said => None,
             ServerError::Coded(e) => e.next_step().map(str::to_string),
             ServerError::Plugin(e) => e.next_step(),
         }

@@ -18,10 +18,11 @@ use serde_json::Value;
 use crate::ThreadError;
 use crate::actor::{SelfMsg, ThreadActor};
 use crate::approval::gate::{
-    Before, Final, GateRequest, Offer, RuleScope, SUMMARY_TURN, Verdicts, ask_hooks, before,
-    compose,
+    Before, Eligible, Final, GateRequest, Offer, RuleScope, SUMMARY_TURN, Verdicts, ask_hooks,
+    before, compose,
 };
 use crate::approval::kept::{KeptRules, eligible, offer};
+use crate::approval::logins::{Touch, touches};
 use crate::approval::rules::{PATCH, Rule};
 use crate::codes;
 use crate::grants::IssuedGrant;
@@ -274,6 +275,14 @@ fn summary(tool: &str, input: &Value) -> String {
     }
 }
 
+/// Why a tool call on one of the user's logins is denied.
+fn login_protected() -> String {
+    format!(
+        "{}: this holds one of the user's logins",
+        codes::LOGIN_PROTECTED
+    )
+}
+
 fn timed_out_why() -> String {
     format!("{}: nobody answered in time", codes::APPROVAL_TIMED_OUT)
 }
@@ -381,6 +390,31 @@ impl ThreadActor {
             .await
     }
 
+    /// What a tool call touches of the user's logins and settings.
+    fn touch(&self, tool: &str, input: &Value, cwd: &Path) -> Touch {
+        let shield = self.deps.shield.as_ref();
+        shield.map_or(Touch::None, |shield| touches(shield, tool, input, cwd))
+    }
+
+    /// The kept rules that cover a call, and the rule its card offers.
+    /// Neither for a call that is asked every time, whatever was kept.
+    fn covered(
+        &self,
+        touch: Touch,
+        kept: &KeptRules,
+        tool: &str,
+        input: &Value,
+        cwd: &Path,
+    ) -> (Vec<Eligible>, Option<Offer>) {
+        if touch == Touch::Ask {
+            return (Vec::new(), None);
+        }
+        (
+            eligible(kept, &self.deps.rules, cwd, tool, input),
+            offer(tool, input, self.deps.keep_rules),
+        )
+    }
+
     /// The gate: the Warden, then kept rules, plugin hooks and a prompt.
     pub(crate) async fn gate(
         &mut self,
@@ -458,12 +492,21 @@ impl ThreadActor {
                     return Ok(());
                 }
                 let cwd = self.cwd();
+                let touch = self.touch(&tool, &input, &cwd);
+                if touch == Touch::Login {
+                    self.answer(Input::Approval {
+                        request_id,
+                        approval: Approval::Deny(login_protected()),
+                        mode: None,
+                    })
+                    .await;
+                    return Ok(());
+                }
                 let kept = KeptRules {
                     session: self.state.session_rules.clone(),
                     config: self.deps.kept.config.clone(),
                 };
-                let el = eligible(&kept, &self.deps.rules, &cwd, &tool, &input);
-                let off = offer(&tool, &input, self.deps.keep_rules);
+                let (el, off) = self.covered(touch, &kept, &tool, &input, &cwd);
                 let call = tool_use_id;
                 // The person already answered this call's card: one card
                 // per call (plugin API v3 8.6).
@@ -544,15 +587,25 @@ impl ThreadActor {
                 // `PreToolUse`): the chain runs once for the call, and an
                 // ask comes back as an approval request that reuses it.
                 let cwd = self.cwd();
+                let touch = self.touch(&tool, &input, &cwd);
+                if touch == Touch::Login {
+                    self.answer(Input::Precheck {
+                        request_id,
+                        precheck: Precheck::Deny(login_protected()),
+                    })
+                    .await;
+                    return Ok(());
+                }
                 let kept = KeptRules {
                     session: self.state.session_rules.clone(),
                     config: self.deps.kept.config.clone(),
                 };
+                let (el, off) = self.covered(touch, &kept, &tool, &input, &cwd);
                 let req = GateRequest {
                     thread: self.me.clone(),
                     request_id: request_id.clone(),
-                    eligible: eligible(&kept, &self.deps.rules, &cwd, &tool, &input),
-                    offer: offer(&tool, &input, self.deps.keep_rules),
+                    eligible: el,
+                    offer: off,
                     tool,
                     input,
                     cwd,

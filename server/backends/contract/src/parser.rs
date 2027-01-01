@@ -142,6 +142,13 @@ impl<H: LineHandler> Lines<H> {
         &mut self.handler
     }
 
+    /// The backend was given the next prompt, so a turn begins, whenever it
+    /// says something.
+    pub fn turn_begins(&mut self) -> Vec<BackendEvent> {
+        self.gate
+            .pass(vec![BackendEvent::main(EventBody::TurnStarted)])
+    }
+
     fn one(&mut self, line: Line) -> Vec<BackendEvent> {
         match line {
             Line::Text(text) => self.handler.line(&text),

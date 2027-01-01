@@ -220,6 +220,7 @@ async fn a_spend_limit_stops_it() {
         cwd: std::env::temp_dir(),
         background: false,
         mirrored: false,
+        seen: Vec::new(),
         chain,
     });
     assert!(matches!(

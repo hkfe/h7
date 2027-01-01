@@ -312,6 +312,24 @@ fn offers_name_only_scopes_the_rule_means_the_same_in() {
     assert_eq!(offer("AskUserQuestion", &json!({}), true), None);
 }
 
+/// Until the accounts, `.codex` was a folder like any other: "don't ask
+/// again" for an edit in a project's `.codex` wrote this rule.
+#[test]
+fn a_rule_for_a_codex_folder_from_before_does_not_break_the_others() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("rules.json");
+    let text = r#"{"format":1,"folders":{},"global":[{"tool":"Glob"},{"files":{"tool":"Edit","dir":"/work/app/.codex"}}]}"#;
+    std::fs::write(&path, text).unwrap();
+    let shared = SharedRules::open(path);
+    assert_eq!(shared.error(), None);
+    assert!(
+        shared
+            .scoped(home.path())
+            .1
+            .contains(&Rule::Tool("Glob".into()))
+    );
+}
+
 /// A plugin host whose `tool.check` chain answers `reply` (or never),
 /// with `fail` as its holders' strictest `fail` choice, counting runs.
 struct Chains {

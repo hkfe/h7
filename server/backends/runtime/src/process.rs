@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use h7_backend_contract::{BackendEvent, EventBody, TurnStatus, Usage};
 use h7_warden::Vault;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::{ChildStderr, ChildStdin};
+use tokio::process::{Child, ChildStderr, ChildStdin};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -21,8 +21,8 @@ use crate::io_tap::{self, IoStream, LineSplit};
 use crate::launch::{self, SpawnError};
 use crate::rpc::RpcOutbox;
 use crate::session::{
-    BoxFuture, CliDriver, Engine, EngineError, Input, Observed, Reaction, RunEnd, SessionEvent,
-    SessionStart,
+    BoxFuture, CliDriver, Engine, EngineError, Input, Life, Observed, Reaction, RunEnd,
+    SessionEvent, SessionStart, Stopped,
 };
 use crate::tree::ProcessTree;
 
@@ -33,6 +33,11 @@ pub struct ProcessOptions {
     pub tick: Duration,
     /// After the process exits, how long its last output may take.
     pub exit_drain: Duration,
+    /// How long a killed process may take to be gone, before a stop says
+    /// that it is not confirmed.
+    pub kill_wait: Duration,
+    /// How long a process whose session was refused may take to end.
+    pub refused_grace: Duration,
     pub stderr_tail: usize,
     pub channel: usize,
 }
@@ -43,6 +48,8 @@ impl Default for ProcessOptions {
             stall: Duration::from_secs(60),
             tick: Duration::from_secs(1),
             exit_drain: Duration::from_secs(2),
+            kill_wait: Duration::from_secs(5),
+            refused_grace: Duration::from_secs(2),
             stderr_tail: 8192,
             channel: 1024,
         }
@@ -62,6 +69,8 @@ pub struct CliEngine {
     done: oneshot::Receiver<RunEnd>,
     /// The process that runs now: a fallback launch has its own.
     pid: Arc<AtomicU32>,
+    life: Life,
+    kill_wait: Duration,
 }
 
 /// A pid shared with the run loop; 0 is none.
@@ -96,6 +105,7 @@ impl CliEngine {
         let (ctl_tx, ctl_rx) = mpsc::channel(64);
         let (stop_tx, stop_rx) = watch::channel(None);
         let (done_tx, done_rx) = oneshot::channel();
+        let (over, life) = Life::new();
         let rpc = RpcOutbox::new(driver.jsonrpc_version());
         let observed = Observed::new(start);
         let program = spec.program.display().to_string();
@@ -111,11 +121,13 @@ impl CliEngine {
             pid,
             live: live.clone(),
             out_split: LineSplit::default(),
+            killed: Arc::new(AtomicBool::new(false)),
+            lost: false,
             fallback,
             kept,
         };
         tokio::spawn(async move {
-            let end = run.run(spawned, ctl_rx).await;
+            let end = run.run(spawned, ctl_rx, over).await;
             let _ = done_tx.send(end);
         });
         Ok((
@@ -124,6 +136,8 @@ impl CliEngine {
                 stop: stop_tx,
                 done: done_rx,
                 pid: live,
+                life,
+                kill_wait: options.kill_wait,
             },
             events_rx,
         ))
@@ -150,9 +164,18 @@ impl Engine for CliEngine {
         })
     }
 
+    fn life(&self) -> Option<Life> {
+        Some(self.life.clone())
+    }
+
     fn stop(self: Box<Self>, grace: Duration) -> BoxFuture<'static, RunEnd> {
         let CliEngine {
-            ctl, stop, done, ..
+            ctl,
+            stop,
+            done,
+            life,
+            kill_wait,
+            ..
         } = *self;
         // The stop is asked now, not when the future is first polled, and
         // before `ctl` drops: a closed `ctl` with no stop asked reads as a
@@ -164,9 +187,18 @@ impl Engine for CliEngine {
         Box::pin(async move {
             // Kept until the run ends: a dropped watch sender also reads as a stop.
             let _stop = stop;
+            if !life.wait_over(grace.saturating_add(kill_wait)).await {
+                return RunEnd {
+                    stopped: Stopped::NotConfirmed,
+                    ..RunEnd::default()
+                };
+            }
             // `Err` only if the run task panicked: its events channel closed
             // without `Exited`, and the session id is lost (no warm resume).
-            done.await.unwrap_or_default()
+            done.await.unwrap_or(RunEnd {
+                stopped: Stopped::Killed,
+                ..RunEnd::default()
+            })
         })
     }
 }
@@ -238,15 +270,57 @@ fn lost_input(program: &str, lost: usize) -> BackendEvent {
 }
 
 /// Waits for a stop, then its grace, then kills the tree.
-fn stopper(tree: Arc<ProcessTree>, mut stop: StopSignal) -> JoinHandle<()> {
+fn stopper(
+    tree: Arc<ProcessTree>,
+    mut stop: StopSignal,
+    killed: Arc<AtomicBool>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let grace = match stop.wait_for(Option::is_some).await {
             Ok(grace) => grace.unwrap_or_default(),
             Err(_) => return,
         };
         tokio::time::sleep(grace).await;
+        killed.store(true, Ordering::SeqCst);
         tree.kill();
     })
+}
+
+/// Waits for the process apart from the run loop, so that its end is known
+/// whatever happens to that. Without the loop it kills the process.
+/// `replaced`: a fallback launch may take its place, so the loop says when
+/// it is over, unless the loop is gone.
+fn reaper(
+    mut child: Child,
+    tree: Arc<ProcessTree>,
+    over: Arc<watch::Sender<bool>>,
+    replaced: bool,
+) -> oneshot::Receiver<Option<ExitStatus>> {
+    let (mut tx, rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let status = tokio::select! {
+            status = child.wait() => status,
+            () = tx.closed() => {
+                tree.kill();
+                let _ = child.start_kill();
+                child.wait().await
+            }
+        };
+        // At once: whatever the CLI left running dies before its process
+        // group id could be reused by an unrelated process.
+        tree.kill();
+        // Also after a wait that failed: there is no such child any more, or
+        // it was killed just now. Nobody would be told of its end later.
+        let _ = child.start_kill();
+        let ended = status.ok();
+        if !replaced {
+            over.send_replace(true);
+        }
+        if tx.send(ended).is_err() {
+            over.send_replace(true);
+        }
+    });
+    rx
 }
 
 /// Keeps the last `limit` bytes of a stream, and hands its lines to the
@@ -306,6 +380,19 @@ fn wait_text(wait: Duration) -> String {
     }
 }
 
+fn not_found(event: &BackendEvent) -> bool {
+    matches!(&event.body, EventBody::Notice { code: Some(code), .. }
+        if code == h7_backend_contract::codes::SESSION_NOT_FOUND)
+}
+
+/// Never, without a time.
+async fn until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// The driver's fallback launch, ready to start.
 struct Fallback {
     command: tokio::process::Command,
@@ -325,6 +412,8 @@ struct Ended {
     status: Option<ExitStatus>,
     /// It was asked to stop, or its engine was dropped.
     expected: bool,
+    /// Its driver told already why the session was refused or lost.
+    told: bool,
     stderr_tail: String,
 }
 
@@ -342,6 +431,10 @@ struct Run {
     live: Arc<AtomicU32>,
     /// Stdout's lines for the debug tap.
     out_split: LineSplit,
+    /// Set once a stop's grace was over.
+    killed: Arc<AtomicBool>,
+    /// The driver said that the session does not exist: why it ended.
+    lost: bool,
     /// Started at most once, in place of the process that runs. Dropped
     /// once the session started: its environment holds the vault's secrets.
     fallback: Option<Fallback>,
@@ -356,6 +449,7 @@ impl Run {
     /// Reports one event: waits on a full channel while running; once a stop
     /// is asked, never waits (what does not fit is dropped).
     async fn emit(&mut self, event: BackendEvent) {
+        self.lost |= not_found(&event);
         self.observed.observe(&event);
         // A session that started has no use for a fallback.
         if event.agent.is_none() && matches!(event.body, EventBody::Started { .. }) {
@@ -413,8 +507,14 @@ impl Run {
         self.fallback.is_some() && self.driver.relaunch_due()
     }
 
-    async fn run(mut self, spawned: launch::Spawned, mut ctl: mpsc::Receiver<Ctl>) -> RunEnd {
-        let mut ended = self.run_process(spawned, &mut ctl).await;
+    async fn run(
+        mut self,
+        spawned: launch::Spawned,
+        mut ctl: mpsc::Receiver<Ctl>,
+        over: watch::Sender<bool>,
+    ) -> RunEnd {
+        let over = Arc::new(over);
+        let mut ended = self.run_process(spawned, &mut ctl, &over).await;
         let due = !ended.expected && self.relaunch_due();
         let fallback = self.fallback.take();
         self.drop_fallback();
@@ -431,7 +531,8 @@ impl Run {
                     // Its chat is gone: a later resume must not ask for it.
                     self.observed.session_id = None;
                     self.driver.relaunched();
-                    ended = self.run_process(next, &mut ctl).await;
+                    self.lost = false;
+                    ended = self.run_process(next, &mut ctl, &over).await;
                 }
                 Err(e) => {
                     let text = format!("{program} could not start again: {e}");
@@ -442,6 +543,10 @@ impl Run {
                     .await;
                 }
             }
+        }
+        // Nothing starts in its place any more.
+        if ended.status.is_some() {
+            over.send_replace(true);
         }
         let lost = self.kept.lost.swap(0, Ordering::SeqCst);
         if lost > 0 {
@@ -456,9 +561,10 @@ impl Run {
         &mut self,
         spawned: launch::Spawned,
         ctl: &mut mpsc::Receiver<Ctl>,
+        over: &Arc<watch::Sender<bool>>,
     ) -> Ended {
         let launch::Spawned {
-            mut child,
+            child,
             tree,
             stdin,
             mut stdout,
@@ -466,6 +572,7 @@ impl Run {
             ..
         } = spawned;
         let tree = Arc::new(tree);
+        let mut exit = reaper(child, tree.clone(), over.clone(), self.fallback.is_some());
         let (stderr_tail, stderr_task) = tail_of(
             stderr,
             self.options.stderr_tail,
@@ -484,7 +591,7 @@ impl Run {
             self.program.clone(),
             self.pid,
         );
-        let stopper = stopper(tree.clone(), self.stop.clone());
+        let stopper = stopper(tree.clone(), self.stop.clone(), self.killed.clone());
         self.lines = Some(lines_tx);
         let hello = self.driver.hello(&mut self.rpc);
         self.write(hello);
@@ -495,8 +602,14 @@ impl Run {
         let mut ctl_open = true;
         let mut stdout_open = true;
         let mut dropped = false;
+        // When a refused session is killed, if it does not end by itself.
+        let mut refused: Option<tokio::time::Instant> = None;
         let mut replacing = false;
         let status: Option<ExitStatus> = loop {
+            if refused.is_none() && self.driver.refused() {
+                refused = Some(tokio::time::Instant::now() + self.options.refused_grace);
+                self.lines = None;
+            }
             tokio::select! {
                 read = stdout.read(&mut buf), if stdout_open => match read {
                     Ok(0) | Err(_) => stdout_open = false,
@@ -552,12 +665,18 @@ impl Run {
                         self.emit(BackendEvent::main(EventBody::warn(codes::STALLED, text))).await;
                     }
                 },
-                status = child.wait() => break status.ok(),
+                () = until(refused) => {
+                    refused = Some(tokio::time::Instant::now() + self.options.refused_grace);
+                    tree.kill();
+                }
+                status = &mut exit => break status.unwrap_or_default(),
             }
         };
-        // At once: whatever the CLI left running dies before its process
-        // group id could be reused by an unrelated process.
-        tree.kill();
+        // After a stop nothing takes its place: whoever waits for the end
+        // need not wait for the last output.
+        if status.is_some() && self.stopping() {
+            over.send_replace(true);
+        }
         stopper.abort();
         self.lines = None;
         writer.abort();
@@ -599,6 +718,7 @@ impl Run {
         Ended {
             status,
             expected,
+            told: refused.is_some() || self.lost,
             stderr_tail: tail,
         }
     }
@@ -608,9 +728,10 @@ impl Run {
         let Ended {
             status,
             expected,
+            told,
             stderr_tail: tail,
         } = ended;
-        if !expected {
+        if !expected && !told {
             let last = tail
                 .lines()
                 .rev()
@@ -654,6 +775,38 @@ impl Run {
         while let Ok(Ctl::Input(_, reply)) = ctl.try_recv() {
             let _ = reply.send(Err(EngineError::Gone));
         }
-        self.observed.run_end(None)
+        let mut end = self.observed.run_end(None);
+        if self.killed.load(Ordering::SeqCst) {
+            end.stopped = Stopped::Killed;
+        }
+        end
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_answers_in_time_also_when_the_process_does_not_go() {
+        let (ctl, _ctl) = mpsc::channel(1);
+        let (_done, done) = oneshot::channel();
+        let (over, life) = Life::new();
+        let engine = Box::new(CliEngine {
+            ctl,
+            stop: watch::channel(None).0,
+            done,
+            pid: Arc::new(AtomicU32::new(0)),
+            life: life.clone(),
+            kill_wait: Duration::from_secs(5),
+        });
+        let asked = tokio::time::Instant::now();
+        let end = engine.stop(Duration::from_secs(2)).await;
+        assert_eq!(end.stopped, Stopped::NotConfirmed);
+        assert_eq!(asked.elapsed().as_secs(), 7);
+        // It can still be seen to go later.
+        assert!(!life.over());
+        over.send_replace(true);
+        assert!(life.over());
     }
 }

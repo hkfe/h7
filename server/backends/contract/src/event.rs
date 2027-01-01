@@ -399,6 +399,10 @@ pub struct Limits {
     pub resets_at_ms: Option<u64>,
     /// The backend refuses turns until the reset.
     pub limited: bool,
+    /// The plan's limit is used up and turns go on with paid extra usage.
+    /// Never set while `limited`.
+    #[serde(default)]
+    pub paid_extra: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
