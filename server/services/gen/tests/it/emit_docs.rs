@@ -570,7 +570,8 @@ fn the_reference_has_a_page_per_service_a_plugin_can_use() {
             "docs/plugins/api/net.md",
             "docs/plugins/api/thread.md",
             "docs/plugins/api/tree.md",
-            "docs/plugins/api/ui.md"
+            "docs/plugins/api/ui.md",
+            "docs/plugins/api/error-classes.md"
         ]
     );
     for f in &pages {
@@ -582,6 +583,9 @@ fn the_reference_has_a_page_per_service_a_plugin_can_use() {
     assert!(index.contains("| [Bin](bin.md) | 1.2.0 | Keeps bins. |\n"));
     assert!(!index.contains("Hidden"));
     assert!(!index.contains("[Plugin]"));
+    // No thread event envelope in this schema, so no events page to link.
+    assert!(!index.contains("events.md"));
+    assert!(index.contains("[Error classes](error-classes.md)"));
     assert!(index.contains("| [Tree](tree.md) | 1.0.0 | Tree. |\n"));
     let tree = file(&pages, "docs/plugins/api/tree.md");
     assert!(tree.contains("## Signals\n"));

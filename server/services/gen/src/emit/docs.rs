@@ -3,8 +3,8 @@
 //! under `--out`. Two outputs are committed instead. The reference page of
 //! every error code is at `docs/errors.md` (error codes spec 13), and
 //! `--errors-page` writes it. The plugin author reference ([`reference`]),
-//! an index and a page per service a plugin can use, is under
-//! `docs/plugins/api`. Generated from the same IR as the code, so they
+//! an index, a page per service a plugin can use, the thread events page
+//! and the error classes page, is under `docs/plugins/api`. Generated from the same IR as the code, so they
 //! cannot drift.
 
 use std::collections::BTreeMap;
@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 use h7_errors_model::{Class, Fixer, Retry, Severity, Show, Word};
 use heck::ToUpperCamelCase;
 
-use crate::emit::dluau;
+use crate::emit::dluau::{self, THREAD_EVENTS};
 use crate::emit::rust_grants::{methods, param_kind};
 use crate::emit::{HEADER_LINE, OutFile, first_line, log_kind, summary};
 use crate::errlock::{ErrorsLock, release};
@@ -1031,6 +1031,14 @@ pub const ADDRESSED: &[&str] = &["Thread"];
 /// point's scope, and reaches the service as `h7.Hooks`.
 const HOOKS: &str = "Hooks";
 
+/// The reference page of the thread events a plugin reads (plugin API v3
+/// 16.4), without `.md`. No service has this key.
+pub const EVENTS_PAGE: &str = "events";
+
+/// The reference page of the error classes, without `.md`. No service has
+/// this key.
+pub const CLASSES_PAGE: &str = "error-classes";
+
 /// Services whose plugin table the plugin runtime writes, by name, with
 /// the file under `server/plugins/runtime/types` that types it. The plugin
 /// runtime's tests check each file declares the service.
@@ -1067,7 +1075,7 @@ pub fn reference(ir: &Ir) -> Vec<OutFile> {
     services.sort_by(|a, b| a.key.cmp(&b.key));
     let mut out = vec![OutFile {
         path: format!("{REFERENCE_DIR}/index.md"),
-        contents: reference_index(&services),
+        contents: reference_index(ir, &services),
     }];
     for s in services {
         out.push(OutFile {
@@ -1075,6 +1083,16 @@ pub fn reference(ir: &Ir) -> Vec<OutFile> {
             contents: reference_page(ir, s),
         });
     }
+    if let Some(page) = events_page(ir) {
+        out.push(OutFile {
+            path: format!("{REFERENCE_DIR}/{EVENTS_PAGE}.md"),
+            contents: page,
+        });
+    }
+    out.push(OutFile {
+        path: format!("{REFERENCE_DIR}/{CLASSES_PAGE}.md"),
+        contents: classes_page(),
+    });
     out
 }
 
@@ -1082,7 +1100,7 @@ fn reference_head(from: &str, title: &str) -> String {
     format!("{REFERENCE_MARK} from {from}. Do not edit. -->\n\n# {title}\n\n")
 }
 
-fn reference_index(services: &[&Service]) -> String {
+fn reference_index(ir: &Ir, services: &[&Service]) -> String {
     let mut o = reference_head("server/services/schema", "Plugin API reference");
     o.push_str("Every service a plugin can use. Declare it under `[services]` in `plugin.toml`, then get it with `h7:GetService(name)`. Each page says what the service does, the scopes a plugin can hold for it and what they ask the person, its calls and its errors.\n\n");
     if services.iter().any(|s| s.name == HOOKS) {
@@ -1111,6 +1129,21 @@ fn reference_index(services: &[&Service]) -> String {
         }
         o.push('\n');
     }
+    if services.iter().any(|s| s.name == HOOKS) {
+        o.push_str(
+            "[Hooks](hooks.md#points) lists every hook point with its input and its verdicts. ",
+        );
+    }
+    if ir.message(THREAD_EVENTS.0, THREAD_EVENTS.1).is_some() {
+        let _ = write!(
+            o,
+            "[Thread events]({EVENTS_PAGE}.md) lists every log kind `Threads.Events` hands a plugin. "
+        );
+    }
+    let _ = writeln!(
+        o,
+        "[Error classes]({CLASSES_PAGE}.md) says what each class of error means.\n"
+    );
     o.push_str("[The test harness](testing.md) runs a plugin's specs. The pages of H7 0.5's plugin API are in `docs/archive/plugins-0.5` in the repo.\n");
     o
 }
@@ -1183,6 +1216,9 @@ fn reference_page(ir: &Ir, s: &Service) -> String {
     o.push_str(&reference_calls(ir, s));
     o.push_str(&reference_signals(ir, s));
     o.push_str(&hooks_section(s));
+    if s.name == HOOKS {
+        o.push_str(&points_section(ir));
+    }
     o.push_str(&errors_section(ir, s));
     o
 }
@@ -1273,5 +1309,209 @@ fn reference_signals(ir: &Ir, s: &Service) -> String {
             &marked(&e.doc, &e.stability),
         );
     }
+    o
+}
+
+/// The Points section of the Hooks page (plugin API v3 8.1 and 16.4): per
+/// point its rules, the input its handler gets, the verdicts it may answer,
+/// its manifest entry and a handler. Empty when no service has a point.
+fn points_section(ir: &Ir) -> String {
+    let points = ir.hooks();
+    if points.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from(
+        "## Points\n\nEach point is declared in the schema file of the thing it guards. `plugin.toml` names a point by its key, Luau by its dotted name.\n\n",
+    );
+    for (s, h) in points {
+        let _ = writeln!(o, "### {}\n", h.name);
+        let doc = marked(&h.doc, &h.stability);
+        let doc = doc.trim();
+        if !doc.is_empty() {
+            let _ = writeln!(o, "{doc}\n");
+        }
+        o.push_str("| Key | Scope | Chain | Deadline | On a fault |\n|---|---|---|---|---|\n");
+        let _ = writeln!(
+            o,
+            "| `{}` | `{}` | {}: {} | {} ms | `{}`; a plugin may pick {} |\n",
+            h.key,
+            h.scope,
+            combine_word(h.combine),
+            combine_meaning(h.combine),
+            h.deadline_ms,
+            h.fail,
+            code_list(&h.fail_choices)
+        );
+        let input = format!("{}{}", s.name, h.input);
+        let _ = writeln!(
+            o,
+            "Declared in `server/services/schema/{}`. The handler gets a `{input}`.\n",
+            s.file
+        );
+        if let Some(m) = s.message(&h.input) {
+            if !m.doc.trim().is_empty() {
+                let _ = writeln!(o, "{}\n", m.doc.trim());
+            }
+            o.push_str(&luau_fields(ir, m));
+        }
+        let _ = writeln!(
+            o,
+            "It answers a `{}{}`: {}.\n",
+            s.name,
+            h.verdict_type(),
+            code_span(&dluau::verdict_union(s, h))
+        );
+        let _ = writeln!(
+            o,
+            "```toml\n[hooks.{}]\nwhy = \"What your plugin does with it. H7 shows this at install.\"\nfail = \"{}\"\n```\n",
+            h.key, h.fail
+        );
+        let _ = writeln!(
+            o,
+            "```luau-fragment\nHooks:On(\"{}\", function(req: {input}): {}{}\n\treturn \"pass\"\nend)\n```\n",
+            h.name,
+            s.name,
+            h.verdict_type()
+        );
+    }
+    o
+}
+
+/// A message's fields as Luau sees them: a table of name, type and doc.
+fn luau_fields(ir: &Ir, m: &Message) -> String {
+    if m.fields.is_empty() {
+        return "It has no fields.\n\n".to_string();
+    }
+    let mut o = String::from("| Field | Type | What it is |\n|---|---|---|\n");
+    for f in &m.fields {
+        let doc = if f.doc.trim().is_empty() {
+            "-".to_string()
+        } else {
+            cell(&f.doc)
+        };
+        let _ = writeln!(
+            o,
+            "| `{}` | {} | {doc} |",
+            f.name.to_upper_camel_case(),
+            cell(&format!("`{}`", dluau::luau_type(ir, &f.ty)))
+        );
+    }
+    o.push('\n');
+    o
+}
+
+/// The Thread events page (plugin API v3 8.5 and 16.4): the envelope
+/// `Threads.Events` hands a plugin, its filter, and every log kind with its
+/// body. None without the envelope type in the schema.
+fn events_page(ir: &Ir) -> Option<String> {
+    let (key, name) = THREAD_EVENTS;
+    let s = ir.service(key)?;
+    let m = s.message(name)?;
+    let mut o = reference_head(
+        &format!("server/services/schema/{}", s.file),
+        "Thread events",
+    );
+    let _ = writeln!(o, "{}\n", m.doc.trim());
+    let _ = writeln!(
+        o,
+        "`{n}.Events:Connect(filter, fn, onError)` calls `fn` with each event that matches `filter`, until you disconnect it. It needs `{key}:read`, as `Transcript` does. A connection that falls 1,000 events behind is closed with `h7/svc_busy`: `onError` gets the code and the last seq `fn` was given, and the plugin may connect again and read what it missed with `Transcript`. Its types are in `devtools/docs/types/services/{n}.d.luau` in the repo.\n",
+        n = s.name
+    );
+    o.push_str("```luau\n--!strict\n");
+    let _ = writeln!(o, "local {n} = h7:GetService(\"{n}\")\n", n = s.name);
+    let _ = writeln!(
+        o,
+        "{n}.Events:Connect({{ Kinds = {{ \"turn_ended\" }} }}, function(ev: {n}Event)\n\tprint(ev.Kind, ev.Seq, ev.Turn)\nend)\n```\n",
+        n = s.name
+    );
+    o.push_str("## The envelope\n\n| Field | Type | What it is |\n|---|---|---|\n");
+    for f in &m.fields {
+        let field = f.name.to_upper_camel_case();
+        let (ty, doc) = match f.name.as_str() {
+            "body" => (
+                "table".to_string(),
+                "The entry's own fields, by its kind: see below.".to_string(),
+            ),
+            "kind" => (
+                "string".to_string(),
+                "The log kind: `thread.tool_result`.".to_string(),
+            ),
+            _ => (
+                dluau::luau_type(ir, &f.ty),
+                if f.doc.trim().is_empty() {
+                    "-".to_string()
+                } else {
+                    cell(&f.doc)
+                },
+            ),
+        };
+        let _ = writeln!(o, "| `{field}` | `{ty}` | {doc} |");
+    }
+    o.push('\n');
+    o.push_str("## The filter\n\n| Field | Type | What it is |\n|---|---|---|\n| `Kinds` | `{ string }?` | Log kinds. A name without a dot means `thread.<name>`. Unset means every kind. |\n| `Thread` | `string?` | One thread's address. Unset means every thread. |\n\n");
+    o.push_str("## Kinds\n\nEach kind's `Body`, as Luau sees it.\n\n| Kind | Body | What it is |\n|---|---|---|\n");
+    let wire = ir.wire();
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    for svc in &wire.services {
+        for e in dluau::plugin_events(ir, svc).into_iter().filter(|e| e.log) {
+            let Some(body) = svc.message(&e.message) else {
+                continue;
+            };
+            let fields = if body.fields.is_empty() {
+                "-".to_string()
+            } else {
+                body.fields
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "`{}: {}`",
+                            f.name.to_upper_camel_case(),
+                            dluau::luau_type(ir, &f.ty)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            rows.push((log_kind(svc, e), fields, cell(&first_sentence(&e.doc))));
+        }
+    }
+    rows.sort();
+    for (kind, fields, doc) in rows {
+        let _ = writeln!(o, "| `{kind}` | {} | {doc} |", cell(&fields));
+    }
+    o.push('\n');
+    Some(o)
+}
+
+/// A doc's first sentence, on one line.
+fn first_sentence(doc: &str) -> String {
+    let words = doc.split_whitespace().collect::<Vec<_>>().join(" ");
+    match words.find(". ") {
+        Some(i) => words[..=i].to_string(),
+        None => words,
+    }
+}
+
+/// The Error classes page (plugin API v3 16.4): what an error's class,
+/// retry and fixer say, from the same words as `docs/errors.md`.
+fn classes_page() -> String {
+    let mut o = reference_head("server/errors/model", "Error classes");
+    o.push_str("Every error a plugin gets is an `H7Error` table (`server/plugins/runtime/types/Core.d.luau` in the repo). Its `code` says what happened. Its `class` says what kind of failure it is, so act on the class, never on the text of a code or a message. `retry` says whether the same call may work later, and `fixer` who can fix it. Every code H7 declares, with its class, is in `docs/errors.md` in the repo, and `h7 explain <code>` prints one.\n\n");
+    o.push_str(
+        "A plugin's own codes, under `[errors]` in `plugin.toml`, take the same classes, all but `h7`, which is for bugs in H7.\n\n",
+    );
+    o.push_str("## Classes\n\n| Class | Meaning |\n|---|---|\n");
+    for c in Class::all() {
+        let _ = writeln!(o, "| `{}` | {} |", c.word(), class_row(*c).0);
+    }
+    o.push_str("\n## Retry\n\n| Retry | Meaning |\n|---|---|\n");
+    for r in Retry::all() {
+        let _ = writeln!(o, "| `{}` | {} |", r.word(), retry_badge(*r).1);
+    }
+    o.push_str("\n## Who fixes it\n\n| Fixer | Meaning |\n|---|---|\n");
+    for f in Fixer::all() {
+        let _ = writeln!(o, "| `{}` | {} |", f.word(), fixer_badge(*f).1);
+    }
+    o.push('\n');
     o
 }
