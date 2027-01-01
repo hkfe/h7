@@ -50,7 +50,6 @@ use h7_statetree::derive::Derivers;
 use h7_statetree::replicator::Replicator;
 use h7_statetree::traits::TreeRead;
 use h7_statetree::tree::View as TreeView;
-use h7_statetree::value::Value;
 use h7_svc_catalog::{Catalog, PluginOffer};
 use h7_svc_workspace::WorkspaceBook;
 use h7_warden::Classify;
