@@ -61,6 +61,7 @@ PATHS = [
     # Crates.
     ("server/threads/src/lib.rs", {"rust"}),
     ("devtools/lints/tests/it/imports.rs", {"rust"}),
+    ("devtools/lints/codes.py", {"python", "rust"}),
     ("devtools/test-support/src/lib.rs", {"rust"}),
     ("devtools/wire-chaos/src/lib.rs", {"rust"}),
     ("devtools/fake-claude/src/main.rs", {"rust"}),

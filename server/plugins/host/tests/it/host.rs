@@ -7,6 +7,7 @@ use crate::support;
 
 use std::path::Path;
 
+use h7_errors::once::Seen;
 use h7_kernel::Presence;
 use h7_kernel::budget::RestartPolicy;
 use h7_plugins_host::actor::Origin;
@@ -100,6 +101,12 @@ async fn a_stopped_plugin_lists_its_hold_and_next_step() {
     );
     assert!(p.next.starts_with("it restarts in 30 s"), "{}", p.next);
     assert_eq!((p.code.as_str(), p.restarts), ("h7/plugin_error", 1));
+    // The envelope beside the old strings, from the plugin.
+    let problem = p.problem.expect("a stopped plugin carries problem");
+    assert_eq!(
+        (problem.code.as_str(), problem.from.as_str()),
+        ("h7/plugin_error", "plugin:crash")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -149,6 +156,34 @@ async fn reload_revives_a_stopped_plugin_and_its_hold_starts_over() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_problem_is_heard_again_after_a_reload_and_for_a_new_version() {
+    let h = start_host(&["hello"], RestartPolicy::plugin()).await;
+    until("started", || {
+        h.store.last(&addr("hello"), "plugins.started")
+    })
+    .await;
+    let refuse = || {
+        h.books.with("hello", |b| {
+            b.refused("git:read", "h7/tool_not_granted", "declare git", 0)
+        })
+    };
+    assert_eq!(refuse(), Seen::First);
+    assert_eq!(refuse(), Seen::Counted, "loud once");
+    h.host.reload("hello").await.unwrap();
+    assert_eq!(refuse(), Seen::First, "a reload revives it: heard again");
+    let heads = (h.books.log("hello").into_iter())
+        .filter(|l| {
+            l.text
+                .starts_with("h7/plugin_refused hello was refused git:read")
+        })
+        .count();
+    assert_eq!(heads, 2);
+    // The version is in the key: another version's first is heard.
+    h.books.with("hello", |b| b.refusals_of("1.1.0"));
+    assert_eq!(refuse(), Seen::First);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn log_shows_the_lines_and_revives() {
     let h = start_host(&["crash"], RestartPolicy::plugin()).await;
     until("stopped", || {
@@ -195,6 +230,12 @@ async fn a_plugin_its_set_refuses_is_listed_broken_with_dep_missing() {
     assert_eq!(
         (user.status.as_str(), user.code.as_str()),
         ("broken", "h7/dep_missing")
+    );
+    // A renamed code: the old name in `code`, the new in `problem.code`.
+    let problem = user.problem.expect("a broken plugin carries problem");
+    assert_eq!(
+        (problem.code.as_str(), problem.from.as_str()),
+        ("h7/plugin_dep_missing", "plugin:user")
     );
     assert!(h.store.last(&addr("user"), "plugins.started").is_none());
 }

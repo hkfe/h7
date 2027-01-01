@@ -179,6 +179,7 @@ fn notice(code: &'static str) -> Notice {
         addr: a("h7://you/laptop/thread/9"),
         detail: "it broke".into(),
         next: "retry",
+        id: None,
     }
 }
 
@@ -200,6 +201,16 @@ async fn notices_become_tree_notices_once_per_window() {
         n.message.contains("thread/9") && n.message.contains("it broke"),
         "{}",
         n.message
+    );
+    // The envelope beside the old fields; the old level is its severity's.
+    let p = n.problem.as_ref().expect("the notice carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/store_trouble", "server")
+    );
+    assert_eq!(
+        (n.code.as_str(), n.level.as_str()),
+        ("h7/store_trouble", "error")
     );
 }
 
@@ -287,6 +298,31 @@ async fn an_address_that_works_again_takes_its_notices_back() {
     h.recovered(&a("h7://you/laptop/thread/9"));
     k.tick(3_000).await;
     assert_eq!(cleared().len(), 3);
+}
+
+#[tokio::test]
+async fn a_once_key_keeps_one_notice() {
+    let (mut k, h, act) = keeper(cfg());
+    let thread = a("h7://you/laptop/thread/9");
+    // Read the open notices first, so the keeper tracks the new ones.
+    h.recovered(&thread);
+    k.tick(1_000).await;
+    let once = || Notice {
+        id: Some("once-1".into()),
+        ..notice("h7/plugin_refused")
+    };
+    NoticeSink::notice(&h, once());
+    k.tick(2_000).await;
+    NoticeSink::notice(&h, once());
+    k.tick(40_000).await;
+    let raised: Vec<String> = (act.kinds(tree::NOTICE).iter())
+        .map(|p| pb::tree::NoticeEvent::decode(p.as_slice()).unwrap().id)
+        .collect();
+    assert_eq!(raised, ["once-1", "once-1"], "the id is the once key's");
+    h.recovered(&thread);
+    k.tick(41_000).await;
+    let cleared = act.kinds(tree::NOTICE_CLEARED);
+    assert_eq!(cleared.len(), 1, "one open notice, cleared once");
 }
 
 #[tokio::test]
@@ -494,8 +530,10 @@ async fn rss_jitter_is_not_recorded_every_second() {
     assert_eq!(last.hot_mb, 130);
 }
 
+/// `h7/keeper_lagging` is `show = "log"`: a slow tick goes to server.log
+/// and is never recorded as a notice (error codes spec 6.6).
 #[tokio::test]
-async fn a_slow_tick_raises_keeper_lagging() {
+async fn a_slow_tick_logs_keeper_lagging_but_records_no_notice() {
     let (k, h, act) = keeper(KeeperConfig {
         tick: Duration::from_millis(10),
         lag_after: Duration::ZERO,
@@ -503,17 +541,16 @@ async fn a_slow_tick_raises_keeper_lagging() {
     });
     let task = k.spawn(Arc::new(Silent));
     for _ in 0..250 {
-        if act
-            .notice_codes()
-            .iter()
-            .any(|c| c == codes::KEEPER_LAGGING)
-        {
+        if !act.adverts.lock().unwrap().is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    assert!(!act.adverts.lock().unwrap().is_empty(), "the keeper ticked");
+    // A few more slow ticks, each one late.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
-        act.notice_codes()
+        !act.notice_codes()
             .iter()
             .any(|c| c == codes::KEEPER_LAGGING),
         "{:?}",

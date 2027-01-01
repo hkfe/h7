@@ -1,0 +1,10 @@
+schema = 4
+name = "provider"
+version = "1.0.0"
+description = "Exports for the harness's two-plugin tests"
+
+[exports]
+version = "1.0.0"
+
+[load]
+eager = true

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use h7_identity::Level;
 use h7_kernel::notice::{Notice, NoticeSink};
 use h7_services_api::pb::notices as n;
+use h7_services_api::pb::problems;
 use h7_services_host::own_log::read_all;
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
@@ -30,6 +31,7 @@ fn raise_req(level: &str, code: &str, message: &str) -> n::RaiseRequest {
         code: code.into(),
         message: message.into(),
         next: String::new(),
+        problem: None,
     }
 }
 
@@ -78,6 +80,7 @@ async fn raise_list_clear() {
             code: "notes/sync_failed".into(),
             message: "sync failed".into(),
             next: "check the network".into(),
+            problem: None,
         },
     )
     .await
@@ -175,6 +178,7 @@ async fn text_is_one_line_and_cut() {
             code: "notes/a".into(),
             message: " a\r\nb ".into(),
             next: "c\nd".into(),
+            problem: None,
         },
     )
     .await
@@ -301,6 +305,94 @@ async fn kernel_notices_become_tree_notices() {
         ("restarted twice", "see /log")
     );
     assert_eq!(open[0].source, env.addr("thread/1").to_string());
+    let p = open[0]
+        .problem
+        .as_ref()
+        .expect("a kernel notice carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/actor_restarted", "server")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kernel_notice_about_a_plugin_is_from_that_plugin() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let log = env.addr("svc/notices");
+    let sink = NoticesSink::new(
+        Arc::clone(&store),
+        log.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    sink.notice(Notice::new(
+        "h7/plugin_error",
+        env.addr("plugin/notes"),
+        "notes stopped",
+        "see the plugin log",
+    ));
+    assert_eq!(wait_for(&store, &log, 1).await, 1);
+    let open = open_notices(&read_all(&store, &log, 10).await.unwrap());
+    // It agrees with the plugin's other carriers, and its old level is its
+    // severity's (`h7/plugin_error` is an error).
+    let p = open[0]
+        .problem
+        .as_ref()
+        .expect("a kernel notice carries problem");
+    assert_eq!(
+        (p.code.as_str(), p.from.as_str()),
+        ("h7/plugin_error", "plugin:notes")
+    );
+    assert_eq!(
+        (open[0].code.as_str(), open[0].level.as_str()),
+        ("h7/plugin_error", "error")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_once_key_is_one_notice_updated_in_place() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let log = env.addr("svc/notices");
+    let sink = NoticesSink::new(
+        Arc::clone(&store),
+        log.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    let plugin = env.addr("plugin/git");
+    let refused = |detail: &str| {
+        Notice::new("h7/plugin_refused", plugin.clone(), detail, "update it").with_id("once-1")
+    };
+    for (n, detail) in ["first", "second", "third"].into_iter().enumerate() {
+        sink.notice(refused(detail));
+        wait_for(&store, &log, n + 1).await;
+    }
+    // Another key, and a notice with no key: each is its own.
+    sink.notice(refused("other").with_id("once-2"));
+    wait_for(&store, &log, 4).await;
+    sink.notice(Notice::new(
+        "h7/plugin_error",
+        plugin.clone(),
+        "stopped",
+        "wait",
+    ));
+    wait_for(&store, &log, 5).await;
+    let open = open_notices(&read_all(&store, &log, 10).await.unwrap());
+    let ids: Vec<&str> = open.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(open.len(), 3, "{ids:?}");
+    let once = open.iter().find(|n| n.id == "once-1").unwrap();
+    assert_eq!(once.message, "third", "the open notice takes the new words");
+    // Once it is cleared (a start, a revive), the key raises it again.
+    sink.recovered(&plugin);
+    wait_for(&store, &log, 8).await;
+    sink.notice(refused("again"));
+    wait_for(&store, &log, 9).await;
+    let open = open_notices(&read_all(&store, &log, 20).await.unwrap());
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (open[0].id.as_str(), open[0].message.as_str()),
+        ("once-1", "again")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -546,4 +638,141 @@ async fn the_hook_hears_of_every_entry() {
     sink.notice(Notice::new("h7/actor_restarted", thread, "x", "y"));
     let told = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await;
     assert_eq!(told.unwrap().unwrap(), log);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_known_code_gets_the_envelope_and_keeps_the_old_name() {
+    let env = TestEnv::new();
+    let svc = Notices::new(env.store());
+    let core = env.i0(&["*"]);
+    raise(&svc, &core, "h7/backend_limited").await.unwrap();
+    let open = list(&svc, &core, None).await;
+    assert_eq!(
+        open[0].code, "h7/limited",
+        "the old field keeps the old name"
+    );
+    let p = open[0].problem.clone().unwrap();
+    assert_eq!(p.code, "h7/backend_limited");
+    assert_eq!(p.from, "server");
+    assert_eq!(p.message, "something happened");
+    // A code H7 does not know goes without one.
+    let plugin = plugin_notes(&env);
+    raise(&svc, &plugin, "notes/x").await.unwrap();
+    let open = list(&svc, &plugin, None).await;
+    assert!(open[0].problem.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_raised_problem_fills_the_old_fields() {
+    let env = TestEnv::new();
+    let svc = Notices::new(env.store());
+    let plugin = plugin_notes(&env);
+    let req = n::RaiseRequest {
+        problem: Some(problems::Problem {
+            code: "notes/synced".into(),
+            message: "synced\nall of it".into(),
+            next: "nothing to do".into(),
+            severity: problems::Severity::Info as i32,
+            from: "server".into(),
+            ..problems::Problem::default()
+        }),
+        ..raise_req("error", "ignored/x", "ignored")
+    };
+    call::<n::RaiseReply>(&svc, &plugin, "raise", req)
+        .await
+        .unwrap();
+    let open = list(&svc, &plugin, None).await;
+    let x = &open[0];
+    assert_eq!(
+        (
+            x.level.as_str(),
+            x.code.as_str(),
+            x.message.as_str(),
+            x.next.as_str()
+        ),
+        ("info", "notes/synced", "synced all of it", "nothing to do")
+    );
+    assert_eq!(
+        x.problem.as_ref().unwrap().from,
+        "plugin:notes",
+        "the server stamps from"
+    );
+    // Its area is checked like a code's.
+    let other = n::RaiseRequest {
+        problem: Some(problems::Problem {
+            code: "other/x".into(),
+            message: "m".into(),
+            ..problems::Problem::default()
+        }),
+        ..raise_req("warn", "notes/x", "m")
+    };
+    assert_eq!(
+        call::<n::RaiseReply>(&svc, &plugin, "raise", other)
+            .await
+            .unwrap_err(),
+        "h7/notices_bad_notice"
+    );
+}
+
+/// A `show = "title"` code: the raise site's text reaches no window, in
+/// the envelope or the old fields (error codes spec 6.6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_codes_notice_shows_its_title() {
+    let env = TestEnv::new();
+    let svc = Notices::new(env.store());
+    let core = env.i0(&["*"]);
+    let req = raise_req("error", "h7/internal", "the map at 0x7f00 is empty");
+    call::<n::RaiseReply>(&svc, &core, "raise", req)
+        .await
+        .unwrap();
+    let title = h7_errors::global()
+        .get(h7_errors::codes::INTERNAL)
+        .unwrap()
+        .title;
+    let open = list(&svc, &core, None).await;
+    assert_eq!(open[0].message, title);
+    assert_eq!(open[0].problem.as_ref().unwrap().message, title);
+    assert!(!format!("{open:?}").contains("0x7f00"), "{open:?}");
+}
+
+/// A `show = "log"` code raised as a notice is dropped to the log: no
+/// entry is written, by a call or by the kernel.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_codes_notice_is_dropped_to_the_log() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let svc = Notices::new(Arc::clone(&store));
+    let core = env.i0(&["*"]);
+    let reply = raise(&svc, &core, "h7/gateway_client_gone").await.unwrap();
+    assert_eq!(reply.id, "");
+    assert!(list(&svc, &core, None).await.is_empty());
+    assert!(
+        read_all(&store, core.service(), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let log = env.addr("svc/notices");
+    let sink = NoticesSink::new(
+        Arc::clone(&store),
+        log.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    sink.notice(Notice::new(
+        "h7/keeper_lagging",
+        env.addr("keeper/main"),
+        "a tick took 3 s",
+        "nothing to do",
+    ));
+    sink.notice(Notice::new(
+        "h7/actor_restarted",
+        env.addr("thread/1"),
+        "restarted",
+        "see /log",
+    ));
+    assert_eq!(wait_for(&store, &log, 1).await, 1);
+    assert_eq!(wait_quiet(&store, &log).await, 1);
+    let open = open_notices(&read_all(&store, &log, 10).await.unwrap());
+    assert_eq!(open[0].code, "h7/actor_restarted");
 }

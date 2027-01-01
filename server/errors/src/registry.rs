@@ -76,30 +76,17 @@ impl ErrorSpec {
     /// value is never filled again, and a hole with no value stays as
     /// written.
     pub fn next_with(&self, args: &[(&str, &str)]) -> String {
-        let mut out = String::with_capacity(self.next.len());
-        let mut rest = self.next;
-        while let Some(open) = rest.find('{') {
-            out.push_str(&rest[..open]);
-            let after = &rest[open + 1..];
-            let value = after.find('}').and_then(|close| {
-                let key = &after[..close];
-                args.iter()
-                    .find(|(k, _)| *k == key)
-                    .map(|(_, v)| (*v, close))
-            });
-            match value {
-                Some((value, close)) => {
-                    out.push_str(value);
-                    rest = &after[close + 1..];
-                }
-                None => {
-                    out.push('{');
-                    rest = after;
-                }
-            }
-        }
-        out.push_str(rest);
-        out
+        fill(self.next, args)
+    }
+
+    /// `message`, filled as [`ErrorSpec::next_with`] fills `next`.
+    pub fn message_with(&self, args: &[(&str, &str)]) -> String {
+        fill(self.message, args)
+    }
+
+    /// `fix` filled the same way as [`ErrorSpec::next_with`].
+    pub fn fix_with(&self, args: &[(&str, &str)]) -> String {
+        fill(self.fix, args)
     }
 
     /// An error with this code and its filled next step.
@@ -136,6 +123,35 @@ impl ErrorSpec {
     pub fn broken_rules(&self) -> Vec<RuleError> {
         crate::rules::check(&self.decl())
     }
+}
+
+/// `template` with each `{key}` replaced by its value, in one pass: a
+/// value is never filled again, and a hole with no value stays as written.
+pub fn fill(template: &str, args: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let value = after.find('}').and_then(|close| {
+            let key = &after[..close];
+            args.iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| (*v, close))
+        });
+        match value {
+            Some((value, close)) => {
+                out.push_str(value);
+                rest = &after[close + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 pub const REGISTRY_INVALID: Code = crate::codes::REGISTRY_INVALID;

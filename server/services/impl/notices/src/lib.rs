@@ -4,6 +4,10 @@
 //! so the service and the tree agree by construction. The open set is a
 //! fold of that log ([`apply`]), cached in redb by `own_log::folded`: the
 //! service keeps no state in memory.
+//!
+//! A notice whose id is a once key's (error codes spec 11.2) is one
+//! problem: raised again while it is open, it updates the open notice
+//! instead of adding one ([`apply`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,7 +17,8 @@ use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::{Address, MsgId};
 use h7_services_api::errors::NoticesError;
 use h7_services_api::notices::{self, NoticesService};
-use h7_services_api::pb::{notices as n, tree};
+use h7_services_api::pb::{notices as n, problems as pp, tree};
+use h7_services_api::problem;
 use h7_services_api::rt;
 use h7_services_host::own_log::{append_event, folded};
 use h7_services_host::{CallCtx, Hosted};
@@ -85,23 +90,35 @@ pub fn open_notices(entries: &[StoredEntry]) -> Vec<n::Notice> {
     state.notices
 }
 
-/// Folds one entry into the open notices (oldest first). Entries of other
-/// kinds, payloads that do not decode and a second clear are ignored.
+/// Folds one entry into the open notices (oldest first). A raise with
+/// the id of an open notice updates its words and keeps its place and
+/// first time. Entries of other kinds, payloads that do not decode and a
+/// second clear are ignored.
 pub fn apply(state: &mut n::ListReply, e: &StoredEntry) {
     let open = &mut state.notices;
     match e.entry.kind.as_str() {
         RAISED => {
-            if let Ok(ev) = tree::NoticeEvent::decode(e.entry.payload.as_ref()) {
-                open.push(n::Notice {
-                    id: ev.id,
-                    level: ev.level,
-                    code: ev.code,
-                    message: ev.message,
-                    next: ev.next,
-                    at_ms: e.entry.time_ms,
-                    source: e.entry.actor.to_string(),
-                });
+            let Ok(ev) = tree::NoticeEvent::decode(e.entry.payload.as_ref()) else {
+                return;
+            };
+            if let Some(x) = open.iter_mut().find(|x| x.id == ev.id) {
+                x.level = ev.level;
+                x.code = ev.code;
+                x.message = ev.message;
+                x.next = ev.next;
+                x.problem = ev.problem;
+                return;
             }
+            open.push(n::Notice {
+                id: ev.id,
+                level: ev.level,
+                code: ev.code,
+                message: ev.message,
+                next: ev.next,
+                at_ms: e.entry.time_ms,
+                source: e.entry.actor.to_string(),
+                problem: ev.problem,
+            });
         }
         CLEARED => {
             if let Ok(ev) = tree::NoticeClearedEvent::decode(e.entry.payload.as_ref()) {
@@ -173,6 +190,74 @@ fn may_clear(ctx: &CallCtx, notice: &n::Notice) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Who raised a notice, as `Problem.from` names it.
+fn from_of(ctx: &CallCtx) -> String {
+    match ctx.plugin_name() {
+        Some(plugin) => format!("plugin:{plugin}"),
+        None => problem::FROM_SERVER.to_string(),
+    }
+}
+
+/// `req` with its envelope and old fields agreeing (error codes spec
+/// 9.3). With `problem` set, level, code, message and next come from it;
+/// the old code field keeps a renamed code's old name. Without it, a code
+/// H7's registry knows gets an envelope; another (a plugin's own) goes
+/// without one until plugin codes are read here. Either way `show` is
+/// applied first (spec 6.6), so the old fields never carry text it keeps
+/// back.
+fn with_problem(ctx: &CallCtx, mut req: n::RaiseRequest) -> n::RaiseRequest {
+    if let Some(p) = req.problem.take() {
+        req.problem = Some(problem::shown(p));
+    }
+    match req.problem.as_mut() {
+        Some(p) => {
+            p.from = from_of(ctx);
+            p.code = problem::current_code(&p.code).to_string();
+            p.message = one_line(&p.message);
+            p.next = one_line(&p.next);
+            req.level = problem::level_of(p.severity).to_string();
+            req.code = problem::legacy_code(&p.code).to_string();
+            req.message = p.message.clone();
+            req.next = p.next.clone();
+        }
+        None if problem::known(&req.code) => {
+            let p = problem::notice_problem(
+                &req.code,
+                &one_line(&req.message),
+                &one_line(&req.next),
+                None,
+                &from_of(ctx),
+            );
+            req.code = problem::legacy_code(&p.code).to_string();
+            req.message = p.message.clone();
+            req.problem = Some(p);
+        }
+        None => {}
+    }
+    req
+}
+
+/// Whether `req` goes to server.log instead of becoming a notice: its
+/// code is `show = "log"` (error codes spec 6.6). It is logged here.
+fn kept_in_log(req: &n::RaiseRequest, raised: &str) -> bool {
+    let Some(p) = req.problem.as_ref().filter(|p| problem::log_only(p)) else {
+        return false;
+    };
+    log_only_notice(p, raised);
+    true
+}
+
+/// Writes a notice kept from windows to server.log at its severity's
+/// level (error codes spec 6.3).
+fn log_only_notice(p: &pp::Problem, text: &str) {
+    let code = p.code.as_str();
+    match problem::level_of(p.severity) {
+        "info" => tracing::info!(code, "a notice for the log only: {text}"),
+        "warn" => tracing::warn!(code, "a notice for the log only: {text}"),
+        _ => tracing::error!(code, "a notice for the log only: {text}"),
+    }
+}
+
 /// The open notices of `log`, oldest first.
 async fn open_in(store: &Store, log: &Address) -> Result<Vec<n::Notice>, rt::ServiceError> {
     let key = format!("notices/open/{log}");
@@ -219,11 +304,24 @@ impl NoticesService<CallCtx> for Notices {
         req: n::RaiseRequest,
     ) -> rt::BoxFuture<'a, Result<n::RaiseReply, NoticesError>> {
         Box::pin(async move {
+            // The text as raised, for server.log when `show` keeps it back.
+            let raised = match &req.problem {
+                Some(p) => one_line(&p.message),
+                None => one_line(&req.message),
+            };
+            let req = with_problem(ctx, req);
             if !matches!(req.level.as_str(), "info" | "warn" | "error") {
                 return Err(bad("level is info, warn or error"));
             }
-            if !valid_code(&req.code) {
+            // The envelope's code is the current name; the old field may
+            // keep a renamed code's old name.
+            let current = (req.problem.as_ref()).map_or(req.code.as_str(), |p| p.code.as_str());
+            if !valid_code(current) {
                 return Err(bad("code is owner/snake_case"));
+            }
+            check_owner(ctx, current.to_string())?;
+            if kept_in_log(&req, &raised) {
+                return Ok(n::RaiseReply { id: String::new() });
             }
             let code = check_owner(ctx, req.code)?;
             let message = one_line(&req.message);
@@ -237,6 +335,7 @@ impl NoticesService<CallCtx> for Notices {
                 code,
                 message,
                 next: one_line(&req.next),
+                problem: req.problem,
             };
             append_event(
                 &self.store,
@@ -359,6 +458,16 @@ impl NoticesSink {
     }
 }
 
+/// Who a kernel notice is from: the plugin when it is about a plugin (a
+/// plugin stop, say), so it agrees with the plugin's other carriers; else
+/// the server.
+fn notice_from(addr: &Address) -> String {
+    match (addr.kind(), addr.id()) {
+        (Some("plugin"), Some(name)) => format!("plugin:{name}"),
+        _ => problem::FROM_SERVER.to_owned(),
+    }
+}
+
 impl NoticeSink for NoticesSink {
     fn notice(&self, notice: Notice) {
         let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
@@ -376,15 +485,27 @@ impl NoticeSink for NoticesSink {
         }
         let (store, log) = (Arc::clone(&self.store), self.log.clone());
         let hook = self.hook.clone();
+        let message = match one_line(&notice.detail) {
+            m if m.is_empty() => notice.code.to_owned(),
+            m => m,
+        };
+        let next = one_line(notice.next);
+        let from = notice_from(&notice.addr);
+        let envelope = problem::notice_problem(notice.code, &message, &next, None, &from);
+        // A `log` code never becomes a notice (error codes spec 6.6).
+        if problem::log_only(&envelope) {
+            log_only_notice(&envelope, &format!("{}: {message}", notice.addr));
+            drop(permit);
+            return;
+        }
+        let id = (notice.id.clone()).unwrap_or_else(|| MsgId::generate().to_string());
         let ev = tree::NoticeEvent {
-            id: MsgId::generate().to_string(),
-            level: "warn".into(),
-            code: notice.code.to_owned(),
-            message: match one_line(&notice.detail) {
-                m if m.is_empty() => notice.code.to_owned(),
-                m => m,
-            },
-            next: one_line(notice.next),
+            id,
+            level: problem::level_of(envelope.severity).into(),
+            code: problem::legacy_code(&envelope.code).to_string(),
+            message: envelope.message.clone(),
+            next,
+            problem: Some(envelope),
         };
         self.handle.spawn(async move {
             match append_event(&store, &log, &notice.addr, RAISED, &ev, None, 0).await {

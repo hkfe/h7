@@ -4,7 +4,7 @@
 
 State tree node types and the entries it derives from logs.
 
-Version 1.10.0. Declare it under `[services]` in `plugin.toml` as `tree = "^1.10"`, then get it with `local Tree = h7:GetService("Tree")`.
+Version 1.11.0. Declare it under `[services]` in `plugin.toml` as `tree = "^1.11"`, then get it with `local Tree = h7:GetService("Tree")`.
 
 Its types are in `devtools/docs/types/services/Tree.d.luau` in the repo.
 
@@ -12,7 +12,7 @@ Its types are in `devtools/docs/types/services/Tree.d.luau` in the repo.
 
 | Signal | Carries |
 |---|---|
-| `Notice` | `id: string`, `level: string`, `code: string`, `message: string`, `next: string` |
+| `Notice` | `id: string`, `level: string`, `code: string`, `message: string`, `next: string`, `problem: ProblemsProblem?` |
 | `NoticeCleared` | `id: string` |
 | `PromptClosed` | `id: string`, `outcome: string`, `answer: string?`, `by: string?` |
 | `PromptOpen` | `id: string`, `question: string`, `choices: { string }`, `timeout_ms: number?` |
