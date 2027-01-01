@@ -460,13 +460,12 @@ class LibraryTest(unittest.TestCase):
         self.build()
         # Through stdin, so a checkout with CRLF line ends runs it too.
         # Bytes, so Windows does not turn the line ends back into CRLF.
-        script = (ROOT / "devtools" / "scripts" / "check-site-links.sh").read_bytes().replace(b"\r", b"")
+        script = (ROOT / "scripts" / "check-site-links.sh").read_bytes().replace(b"\r", b"")
         run = subprocess.run(["bash", "-s", "."], input=script, cwd=site, capture_output=True)
         self.assertEqual(run.returncode, 0, (run.stderr + run.stdout).decode("utf-8", "replace"))
         self.assertIn(b"0 broken", run.stdout)
 
 
-@unittest.skipUnless(sys.version_info >= (3, 11), "build_index.py needs tomllib")
 class RepoTest(unittest.TestCase):
     def test_the_library_snapshot_builds_a_library(self):
         # The stable release builds the library from a snapshot of
