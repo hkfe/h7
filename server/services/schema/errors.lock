@@ -278,6 +278,9 @@
 "h7/plugin_flood" = { since = "0.6.0" }
 "h7/plugin_folder" = { since = "0.6.0" }
 "h7/plugin_header_mismatch" = { since = "0.6.0" }
+"h7/plugin_hook_bad_verdict" = { since = "0.6.0" }
+"h7/plugin_hook_fault" = { since = "0.6.0" }
+"h7/plugin_hook_timeout" = { since = "0.6.0" }
 "h7/plugin_incompatible" = { since = "0.6.0" }
 "h7/plugin_install" = { since = "0.6.0" }
 "h7/plugin_json_invalid" = { since = "0.6.0" }
@@ -391,6 +394,7 @@
 "h7/thread_cool_failed" = { since = "0.6.0" }
 "h7/thread_exists" = { since = "0.6.0" }
 "h7/thread_grant_failed" = { since = "0.6.0" }
+"h7/thread_hook_coverage" = { since = "0.6.0" }
 "h7/thread_no_reply" = { since = "0.6.0" }
 "h7/thread_no_request" = { since = "0.6.0" }
 "h7/thread_not_created" = { since = "0.6.0" }
