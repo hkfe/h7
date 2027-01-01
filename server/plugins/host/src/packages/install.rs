@@ -522,7 +522,7 @@ fn prepare(
             plugin: name.clone(),
             tool: s.tool(),
             doc: s.def.doc.to_string(),
-            why: manifest.services.get(s.key).and_then(|d| d.why.clone()),
+            why: crate::catalog::why_of(&manifest, &s.tool()),
         }));
         tools.extend(uses.tools);
         fetched.push(Fetched {

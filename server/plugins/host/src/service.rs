@@ -5,6 +5,12 @@
 //! of others, and its own subscription to `config.plugin_settings_saved`
 //! (each save gives the running plugin its new `Settings` values).
 //!
+//! While a lazy plugin has a `folder:` or `file:` trigger, it also follows
+//! `threads.appended`: a thread's `thread.created` or
+//! `thread.session_started` entry names the folder it opened in, and
+//! `PluginHost::opened` wakes the plugins whose trigger matches (plugin
+//! API v3 12).
+//!
 //! `list`, `log`, `reply` and subscriptions answer inside `handle`.
 //! `reload`, `install`, `update` and `remove` wait on a park, a start or a
 //! person, so they run on their own tasks and answer with `follow`:
@@ -20,13 +26,16 @@
 //! sends it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_errors::{Coded, codes};
-use h7_kernel::store::{BoxFuture, NewEntry};
-use h7_kernel::{ActorFault, Address, Behaviour, Body, Ctx, Kind, Letter, MsgId};
+use h7_kernel::store::{BoxFuture, NewEntry, Since};
+use h7_kernel::{
+    ActorFault, Address, Behaviour, Body, ChainHead, Ctx, Hash, Kind, Letter, LogEntry, MsgId,
+};
 use h7_plugins_runtime::faults::{Level, LogLine};
 use h7_services_api::pb::common::{Call, Event, call::Target};
 use h7_services_api::pb::config::PluginSettingsSavedEvent;
@@ -35,6 +44,8 @@ use h7_services_api::pb::plugins::{
     ReadOnlyRequest, ReloadRequest, RemoveRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
+use h7_services_api::pb::thread::{CreatedEvent, SessionStartedEvent};
+use h7_services_api::pb::threads::AppendedEvent;
 use h7_services_api::pb::tree::{PromptClosedEvent, PromptOpenEvent};
 use h7_services_api::registry;
 use h7_services_api::rt::{self, ServiceError};
@@ -71,6 +82,7 @@ impl h7_kernel::Factory for Factory {
             state: Arc::clone(&self.0),
             opens: HashMap::new(),
             settings: None,
+            threads: None,
         })
     }
 }
@@ -104,10 +116,59 @@ pub struct PluginsServiceActor {
     /// Our `config.plugin_settings_saved` subscription: its open and the
     /// config service's address.
     settings: Option<(MsgId, Address)>,
+    /// Our `threads.appended` subscription, while a lazy plugin has a
+    /// `folder:` or `file:` trigger: its open and the threads service's
+    /// address.
+    threads: Option<(MsgId, Address)>,
 }
 
 /// The config event that tells of a saved settings file.
 const SETTINGS_SAVED: &str = "plugin_settings_saved";
+
+/// The threads event that tells of a thread's new log entry.
+const APPENDED: &str = "appended";
+
+/// The log kinds that name the folder a thread opened in: its creation,
+/// and each backend session start (a resume, a route change).
+const OPENED_KINDS: &[&str] = &["thread.created", "thread.session_started"];
+
+/// The most entries read to find the one an `appended` event names: it
+/// is the last of `seq - from_seq`, which is 1 unless appends raced.
+const OPENED_READ: u64 = 16;
+
+/// The folder the thread entry `a` names (`cwd`), read from the thread's
+/// log at the position the event gives. `None` when the entry is not
+/// there or not one of [`OPENED_KINDS`].
+async fn opened_in(ctx: &Ctx, a: &AppendedEvent) -> Option<String> {
+    let thread: Address = a.thread.parse().ok()?;
+    let hash: [u8; 32] = a.from_hash.as_slice().try_into().ok()?;
+    let from = ChainHead {
+        seq: a.from_seq,
+        hash: Hash(hash),
+    };
+    let max = a
+        .seq
+        .checked_sub(a.from_seq)
+        .filter(|n| (1..=OPENED_READ).contains(n))?;
+    let max = usize::try_from(max).ok()?;
+    let Ok(Since::Entries { entries, .. }) = ctx.store().since(&thread, from, max).await else {
+        return None;
+    };
+    let entry = LogEntry::decode(entries.last()?).ok()?;
+    if entry.seq != a.seq || entry.kind != a.kind {
+        return None;
+    }
+    let cwd = match entry.kind.as_str() {
+        "thread.created" => CreatedEvent::decode(entry.payload.as_ref()).ok()?.cwd,
+        "thread.session_started" => {
+            SessionStartedEvent::decode(entry.payload.as_ref())
+                .ok()?
+                .cwd
+        }
+        _ => return None,
+    };
+    (!cwd.is_empty()).then_some(cwd)
+}
 
 /// The body's bytes: wire bytes, or a local prost value.
 fn bytes_of<T: Message + Default + 'static>(body: &Body) -> Option<Vec<u8>> {
@@ -347,6 +408,72 @@ impl PluginsServiceActor {
         }
     }
 
+    /// Follows `threads.appended` while a lazy plugin has a `folder:` or
+    /// `file:` trigger, and ends the subscription once none has. When it
+    /// cannot subscribe, those plugins load at start instead: a trigger
+    /// that cannot fire never leaves a silent lazy plugin.
+    fn subscribe_threads(&mut self, ctx: &Ctx) {
+        let st = Arc::clone(&self.state);
+        let plugins: BTreeSet<String> =
+            (st.folder_triggers().into_iter()).map(|(p, _)| p).collect();
+        if plugins.is_empty() {
+            if let Some((open, threads)) = self.threads.take() {
+                let _ = ctx.follow(threads, Kind::Cancel, open, Body::wire(Vec::new()));
+            }
+            return;
+        }
+        if self.threads.is_some() {
+            return;
+        }
+        let wake = st.is_ready();
+        let Ok(threads) = st.node.child("svc", "threads") else {
+            self.eager_instead(
+                &plugins,
+                "folder and file triggers: no threads service address; it loads at start",
+                wake,
+            );
+            return;
+        };
+        let call = Call {
+            target: Some(Target::Method("subscribe".into())),
+            args: APPENDED.as_bytes().to_vec(),
+        };
+        let open = ctx.letter(
+            threads.clone(),
+            Kind::StreamOpen,
+            Body::wire(call.encode_to_vec()),
+        );
+        let id = open.id;
+        match ctx.send_letter(open) {
+            Ok(_) => self.threads = Some((id, threads)),
+            Err(e) => {
+                let why = format!(
+                    "folder and file triggers: the threads subscription failed ({e}); it loads at start"
+                );
+                self.eager_instead(&plugins, &why, wake);
+            }
+        }
+    }
+
+    /// A thread got an entry: when it names the folder the thread opened
+    /// in, the lazy plugins whose `folder:` or `file:` trigger matches it
+    /// wake. The log is read off the actor's task.
+    fn on_appended(&self, ctx: &Ctx, letter: &Letter) {
+        let appended = bytes_of::<Event>(&letter.payload)
+            .and_then(|b| Event::decode(b.as_slice()).ok())
+            .and_then(|e| AppendedEvent::decode(e.body.as_slice()).ok());
+        let Some(appended) = appended else { return };
+        if !OPENED_KINDS.contains(&appended.kind.as_str()) {
+            return;
+        }
+        let (ctx, host) = (ctx.clone(), self.host());
+        tokio::spawn(async move {
+            if let Some(folder) = opened_in(&ctx, &appended).await {
+                host.opened(Path::new(&folder)).await;
+            }
+        });
+    }
+
     /// A settings file was saved: its plugin, if running, gets the values.
     fn on_settings_saved(&self, letter: &Letter) {
         let saved = bytes_of::<Event>(&letter.payload)
@@ -408,6 +535,14 @@ impl PluginsServiceActor {
             self.on_settings_saved(letter);
             return;
         }
+        if self
+            .threads
+            .as_ref()
+            .is_some_and(|(id, from)| *id == open && *from == letter.from)
+        {
+            self.on_appended(ctx, letter);
+            return;
+        }
         // Only the service we subscribed to fires the trigger.
         match self.opens.get(&open) {
             Some(w) if w.service == letter.from => {}
@@ -417,7 +552,9 @@ impl PluginsServiceActor {
             return;
         };
         self.cancel_trigger(ctx, open, &w.service);
+        let line = format!("loaded by event:{}.{}", w.key, w.event);
         for p in w.plugins {
+            (self.state.shared.books).with(&p, |b| b.write(Level::Info, &line));
             let host = self.host();
             tokio::spawn(async move {
                 if let Err(e) = host.ensure_plugin(&p).await {
@@ -446,6 +583,18 @@ impl PluginsServiceActor {
             self.settings = None;
             tracing::warn!(
                 "the config service ended the settings subscription; plugins read saved settings when they start"
+            );
+            return;
+        }
+        if self.threads.as_ref().is_some_and(|(id, _)| *id == open) {
+            self.threads = None;
+            let plugins: BTreeSet<String> = (self.state.folder_triggers().into_iter())
+                .map(|(p, _)| p)
+                .collect();
+            self.eager_instead(
+                &plugins,
+                "folder and file triggers: the threads service ended the subscription; it loads now",
+                true,
             );
             return;
         }
@@ -700,7 +849,9 @@ impl Behaviour for PluginsServiceActor {
             ctx.set_grant(self.state.grant.clone());
             *lock(&self.state.svc_ctx) = Some(ctx.clone());
             self.opens.clear();
+            self.threads = None;
             self.subscribe_triggers(ctx);
+            self.subscribe_threads(ctx);
             self.subscribe_settings(ctx);
             Ok(())
         })
@@ -717,6 +868,7 @@ impl Behaviour for PluginsServiceActor {
                 Kind::StreamOpen => self.on_open(ctx, &letter),
                 Kind::Event if letter.from == *ctx.addr() && letter.payload.is::<Retrigger>() => {
                     self.subscribe_triggers(ctx);
+                    self.subscribe_threads(ctx);
                 }
                 Kind::Event => self.on_event(ctx, &letter),
                 Kind::StreamClose => self.on_close(&letter),
