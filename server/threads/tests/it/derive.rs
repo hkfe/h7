@@ -1418,6 +1418,7 @@ fn swapped_to(backend: &str, from: &str) -> Vec<u8> {
         from: from.into(),
         model: None,
         mode: None,
+        fresh: None,
     }
     .encode_to_vec()
 }
