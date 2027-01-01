@@ -18,6 +18,11 @@ thinking = true
 mode_live = true
 model_live = true
 
+# Which tool calls H7's tool.check hook sees (plugin API v3 8.6): only
+# those the agent asks about (session/request_permission).
+[hooks]
+tool_check = "asked"
+
 [settings.command]
 type = "string"
 description = "The agent's program (for example gemini or opencode)"

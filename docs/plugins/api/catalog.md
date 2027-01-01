@@ -97,7 +97,7 @@ and settings.
 | `PluginCommandsSet` | `plugin: string`, `commands: { CatalogCommand }` |
 | `PluginOptionsSet` | `plugin: string`, `options: { CatalogOption }` |
 | `ProviderRemoved` | `id: string` |
-| `ProviderSet` | `id: string`, `label: string`, `enabled: boolean`, `reason: string?`, `order: number`, `models: { CatalogModelEntry }`, `commands: { CatalogCommand }`, `takes_over: boolean?`, `default: boolean?`, `accounts: { CatalogAccount }` |
+| `ProviderSet` | `id: string`, `label: string`, `enabled: boolean`, `reason: string?`, `order: number`, `models: { CatalogModelEntry }`, `commands: { CatalogCommand }`, `takes_over: boolean?`, `default: boolean?`, `accounts: { CatalogAccount }`, `hook_coverage: { CatalogHookCoverage }` |
 | `Selected` | `thread: string`, `provider: string`, `model: string`, `options: { [string]: string }`, `account: string?` |
 | `SettingChanged` | `id: string`, `value: string` |
 | `SettingsSet` | `settings: { CatalogOption }` |

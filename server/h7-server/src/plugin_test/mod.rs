@@ -15,6 +15,10 @@
 //! it, each with its own grant, so calls between them take the real
 //! export path ([`find_plugin`] says where each is found).
 //!
+//! `H7Test.new({ Dry = true })` runs it dry (plugin API v3 16.6), and
+//! [`dry_run`] runs a plugin dry on a scratch thread with no spec
+//! (`h7-server plugin dry-run`).
+//!
 //! See `docs/plugins/testing.md` for the spec API.
 
 mod codec;
@@ -31,7 +35,7 @@ use serde::Serialize;
 
 use self::harness::{Made, Plugin};
 
-pub use self::harness::EPOCH_MS;
+pub use self::harness::{DryTrace, EPOCH_MS, SCRATCH_THREAD};
 
 /// Why the specs could not run at all.
 #[derive(Debug, thiserror::Error)]
@@ -40,6 +44,8 @@ pub enum TestError {
     NotAPlugin { dir: PathBuf, problems: Vec<String> },
     #[error("{} has no tests: add tests/<name>.spec.luau", .0.display())]
     NoSpecs(PathBuf),
+    #[error("the dry run of {} did not finish: {why}", .dir.display())]
+    DryRun { dir: PathBuf, why: String },
     #[error("the tests folder of {} does not read", .dir.display())]
     Read {
         dir: PathBuf,
@@ -201,6 +207,30 @@ pub fn run(dir: &Path, filter: Option<&str>) -> Result<Report, TestError> {
         run_spec(&plugin, &spec, filter, &mut report);
     }
     Ok(report)
+}
+
+/// Runs the plugin at `dir` dry on a fake H7 (plugin API v3 16.6): it
+/// starts, then a scratch thread is made and runs one turn. Its reads go
+/// through with an empty success; every other call is held back and is
+/// in the trace.
+pub fn dry_run(dir: &Path) -> Result<DryTrace, TestError> {
+    let manifest =
+        h7_plugins_host::manifest::parse_dir(dir).map_err(|problems| TestError::NotAPlugin {
+            dir: dir.to_path_buf(),
+            problems: problems.iter().map(ToString::to_string).collect(),
+        })?;
+    let deps: Vec<String> = manifest.dependencies.keys().cloned().collect();
+    let plugin = Rc::new(Plugin {
+        dir: dir.to_path_buf(),
+        name: manifest.name,
+    });
+    let failed = |e: mlua::Error| TestError::DryRun {
+        dir: dir.to_path_buf(),
+        why: clean(&e),
+    };
+    let lua = Lua::new_with(StdLib::ALL_SAFE, LuaOptions::new()).map_err(failed)?;
+    h7_plugins_runtime::stdlib::harden(&lua).map_err(failed)?;
+    harness::dry_trace(&lua, plugin, &deps).map_err(failed)
 }
 
 /// The plugin `name` that a spec loads beside the plugin under test

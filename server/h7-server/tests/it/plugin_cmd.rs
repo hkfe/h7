@@ -305,6 +305,26 @@ fn migrate_parses() {
     assert!(p(&["plugin", "migrate", "--nope"]).is_err());
 }
 
+#[test]
+fn dry_run_parses() {
+    assert_eq!(
+        p(&["plugin", "dry-run", "x", "--json"]),
+        Ok(Command::Plugin(PluginCommand::DryRun {
+            dir: PathBuf::from("x"),
+            json: true,
+        }))
+    );
+    assert_eq!(
+        p(&["plugin", "dry-run"]),
+        Ok(Command::Plugin(PluginCommand::DryRun {
+            dir: PathBuf::from("."),
+            json: false,
+        }))
+    );
+    let err = p(&["plugin", "dry-run", "--nope"]).unwrap_err();
+    assert!(err.contains("plugin dry-run: unknown flag --nope"), "{err}");
+}
+
 /// What `plugin new` makes, written back as plugin API 2 (0.5 ranges, no
 /// floor, no scopes): the shape `migrate` takes.
 fn api_2_plugin(parent: &Path, name: &str) -> PathBuf {
