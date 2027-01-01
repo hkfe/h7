@@ -308,6 +308,6 @@ async fn a_fork_stops_the_installed_copy_until_it_is_taken_out() {
     assert_eq!(spec.origin, Origin::Registry);
     assert_eq!(trust_of(spec.origin, spec.tier), Some(Trust::Official));
     assert_eq!(spec.consents.scopes, agreed.scopes);
-    let lock = lockfile::read(home.path()).unwrap();
+    let lock = lockfile::read(&h.home).unwrap();
     assert_eq!(consents_of(&lock.plugins["hello"]).scopes, agreed.scopes);
 }
