@@ -1,10 +1,14 @@
 //! Dry run (plugin API v3 16.6): a per-plugin mode on the Warden's path.
 //!
-//! A call whose method is a read (no workspace write, no sensitive
-//! scope) goes through as usual. Every other call is not sent: it gets a
-//! schema-shaped empty success (the method's reply with every field at
-//! its default) and is recorded as a [`DryEffect`]. So is a call to
-//! another plugin's export, which may do anything: it answers `null`.
+//! A call whose method is a read goes through as usual: it writes in no
+//! workspace, needs no sensitive scope, spends no tokens, spawns nothing,
+//! and its scope is a basic one or a `read` scope. Every other call is
+//! not sent: it gets a schema-shaped empty success (the method's reply
+//! with every field at its default) and is recorded as a [`DryEffect`].
+//! So is a call to another plugin's export, which may do anything: it
+//! answers `null`. A held call whose scope the plugin's grant does not
+//! hold is refused as a real run refuses it, and is kept as a
+//! [`DryRefusal`], not an effect.
 //!
 //! The trace is evidence of what a plugin tries, not proof of what it
 //! will do. `h7 plugin dry-run`, the test harness (`h:Effects()`) and the
@@ -42,10 +46,23 @@ pub struct DryEffect {
     pub at_ms: u64,
 }
 
-/// One plugin's dry run: the effects it held back, in the order they came.
+/// One call a dry run refused: its grant does not hold the scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DryRefusal {
+    /// `<service>.<method>`.
+    pub method: String,
+    /// The scope it needed, `<key>:<scope>`.
+    pub tool: String,
+    /// The refusal code, `h7/tool_not_granted`.
+    pub code: String,
+}
+
+/// One plugin's dry run: the effects it held back and the calls it
+/// refused, each in the order they came.
 #[derive(Debug, Default)]
 pub struct DryRun {
     effects: Mutex<Vec<DryEffect>>,
+    refused: Mutex<Vec<DryRefusal>>,
 }
 
 impl DryRun {
@@ -55,6 +72,26 @@ impl DryRun {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The calls it refused so far, oldest first.
+    pub fn refused(&self) -> Vec<DryRefusal> {
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Records that `service.method` was refused `code` for want of `tool`.
+    pub(crate) fn refuse(&self, service: &str, method: &str, tool: &str, code: &str) {
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(DryRefusal {
+                method: format!("{service}.{method}"),
+                tool: tool.to_string(),
+                code: code.to_string(),
+            });
     }
 
     fn push(&self, effect: DryEffect) {
@@ -84,16 +121,17 @@ impl DryRun {
 }
 
 /// Whether `service.method` goes through in a dry run: a schema call that
-/// writes in no workspace and needs no sensitive scope. A call the schema
-/// does not know is not a read.
+/// writes in no workspace, spends no tokens, spawns nothing, and whose
+/// scope is not sensitive and is basic or a `read` scope. A call the
+/// schema does not know, or whose scope it does not know, is not a read.
 pub fn is_read(service: &str, method: &str) -> bool {
     let Some(info) = registry::method(service, method) else {
         return false;
     };
-    if writes_in_workspace(service, method) {
+    if writes_in_workspace(service, method) || info.requires.tokens || info.requires.spawns {
         return false;
     }
-    !scope_of_tool(info.requires.tool).is_some_and(|s| s.sensitive)
+    scope_of_tool(info.requires.tool).is_some_and(|s| !s.sensitive && (s.basic || s.name == "read"))
 }
 
 /// The success a held call gets: its reply message with every field at
@@ -181,6 +219,11 @@ impl DryGuard {
     pub fn effects(&self) -> Vec<DryEffect> {
         self.run.effects()
     }
+
+    /// The calls it refused so far, oldest first.
+    pub fn refused(&self) -> Vec<DryRefusal> {
+        self.run.refused()
+    }
 }
 
 impl Drop for DryGuard {
@@ -224,6 +267,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_call_that_spends_or_spawns_is_not_a_read() {
+        // Neither scope is sensitive, but each starts work on a backend.
+        assert!(!is_read("thread", "spawn_agent"));
+        assert!(!is_read("backends", "complete"));
+        for info in registry::METHODS {
+            if info.requires.tokens || info.requires.spawns {
+                assert!(
+                    !is_read(info.service, info.method),
+                    "{}.{}",
+                    info.service,
+                    info.method
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_that_changes_something_is_not_a_read() {
+        assert!(!is_read("thread", "rename"));
+        assert!(!is_read("thread", "fork"));
+        assert!(!is_read("storage", "set"));
+        assert!(!is_read("notify", "send"));
+        assert!(is_read("storage", "get"));
+        assert!(is_read("history", "list"));
     }
 
     #[test]
@@ -271,6 +341,8 @@ mod tests {
         if let Some(run) = run {
             run.call(&at, "files", "write", &[]);
             run.invoke(&at, "other", "Go");
+            run.refuse("files", "write", "files:write", "h7/tool_not_granted");
+            assert_eq!(run.refused()[0].tool, "files:write");
         }
         let methods: Vec<String> = guard.effects().into_iter().map(|e| e.method).collect();
         assert_eq!(methods, ["files.write", "plugin.invoke"]);

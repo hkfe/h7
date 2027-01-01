@@ -604,8 +604,10 @@ impl PumpParts {
 
     /// In a dry run (`dry`), a call that is not a read is recorded and
     /// settles with an empty success: the method's reply with every field
-    /// at its default, or a stream that ends at once. A call to another
-    /// plugin's export answers `null`. Everything else comes back to go on.
+    /// at its default, or a stream that ends at once. One whose scope the
+    /// grant does not hold is refused, as the Warden refuses it in a real
+    /// run, and is kept as a refusal. A call to another plugin's export
+    /// answers `null`. Everything else comes back to go on.
     fn dry_run(&self, out: Outgoing) -> Option<Outgoing> {
         let Some(dry) = &self.dry else {
             return Some(out);
@@ -619,6 +621,10 @@ impl PumpParts {
                 ref request,
                 ..
             } if !crate::dry::is_read(service, method) => {
+                if let Some((code, why)) = self.ungranted(dry, service, method) {
+                    self.failed(id, code, why);
+                    return None;
+                }
                 dry.call(at, service, method, request);
                 let bytes = crate::dry::empty_reply();
                 self.vm.post(move |vm| {
@@ -635,6 +641,10 @@ impl PumpParts {
                 ref request,
                 ..
             } if !crate::dry::is_read(service, method) => {
+                if let Some((code, why)) = self.ungranted(dry, service, method) {
+                    self.failed_stream(id, code, why);
+                    return None;
+                }
                 dry.call(at, service, method, request);
                 self.vm.post(move |vm| {
                     if let Some(vm) = vm {
@@ -661,6 +671,30 @@ impl PumpParts {
             }
             out => Some(out),
         }
+    }
+
+    /// In a dry run, the refusal of `service.method` when the plugin's
+    /// grant does not hold its scope, kept in `dry`. The check is at scope
+    /// level, as `checked` asks for consent.
+    fn ungranted(
+        &self,
+        dry: &crate::dry::DryRun,
+        service: &str,
+        method: &str,
+    ) -> Option<(&'static str, String)> {
+        let tool = registry::method(service, method)?.requires.tool;
+        if crate::catalog::scope_of_tool(tool).is_none() || self.grants.holds(tool) {
+            return None;
+        }
+        let r = Refusal::ToolNotGranted(tool.to_string());
+        dry.refuse(service, method, tool, r.code());
+        Some((
+            r.code(),
+            format!(
+                "{r}: {} may not call {service}.{method}; its grant does not hold {tool}",
+                self.name
+            ),
+        ))
     }
 
     async fn one(&mut self, out: Outgoing) {

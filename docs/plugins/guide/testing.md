@@ -148,7 +148,7 @@ expect(h:Invoke("LastText")):toBe("hello")
 
 ## Dry run
 
-`H7Test.new({ Dry = true })` runs your plugin dry. A call that only reads (it writes in no workspace and needs no sensitive scope) goes through as usual. Any other call is not done: your code gets an empty success, the reply with every field at its default, and `h:Effects()` lists the call. A call to another plugin's export is held back too, and gives `nil`. A held call asks for no consent and never reaches a fake:
+`H7Test.new({ Dry = true })` runs your plugin dry. A call that only reads goes through as usual: it writes in no workspace, spends no tokens, spawns nothing, and its scope is a basic or `read` scope that is not sensitive. Any other call is not done: your code gets an empty success, the reply with every field at its default, and `h:Effects()` lists the call. A call to another plugin's export is held back too, and gives `nil`. A held call asks for no consent and never reaches a fake. One whose scope your grant does not hold is refused `h7/tool_not_granted`, as in a real run, and is in `h:Refused()`, not `h:Effects()`:
 
 ```luau-fragment
 local h = H7Test.new({ Dry = true })
@@ -159,7 +159,7 @@ expect(#h:Calls("Files")):toBe(0)
 expect(h:Effects()[1].Method):toBe("files.write")
 ```
 
-`Method` is `<service>.<call>`, `Args` the call's arguments as JSON (secrets hidden, cut when long) and `At` the clock in Unix ms. `h7-server plugin dry-run [dir]` runs your plugin dry on a scratch thread with no spec and prints the same list. It shows what your plugin tries, not proof of what it will do.
+`Method` is `<service>.<call>`, `Args` the call's arguments as JSON (secrets hidden, cut when long) and `At` the clock in Unix ms. `h7 plugin dry-run [dir]` (or `h7-server plugin dry-run [dir]`) runs your plugin dry on a scratch thread with no spec and prints the same list, with the refusals and any errors in your plugin's log. The scratch thread's folder, `/work/dry-run`, is a workspace your plugin may read. It shows what your plugin tries, not proof of what it will do.
 
 ## Time
 

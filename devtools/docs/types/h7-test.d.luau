@@ -3962,8 +3962,10 @@ declare extern type H7TestHarness with
 	--- @since 3.0
 	function ExpectRefusal(self, code: string, fn: () -> ()): H7TestRefusal
 	--- In a dry run (H7Test.new({ Dry = true })), every call H7 held back,
-	--- oldest first. A read (no workspace write, no sensitive scope) goes
-	--- through; any other call gets an empty success and is listed here.
+	--- oldest first. A read (no workspace write, no tokens spent, nothing
+	--- spawned, and a basic or read scope that is not sensitive) goes
+	--- through; any other call gets an empty success and is listed here,
+	--- or is refused when the grant does not hold its scope.
 	--- Method is <service>.<call> (plugin.invoke for another plugin's
 	--- export), Args the call's arguments as JSON with secrets hidden, At
 	--- the clock in Unix ms. Raises when the H7Test is not dry.

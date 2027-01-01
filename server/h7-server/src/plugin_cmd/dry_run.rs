@@ -1,11 +1,12 @@
 //! `h7-server plugin dry-run [dir] [--json]` (plugin API v3 16.6): runs a
 //! plugin dry on a fake H7 and prints the trace.
 //!
-//! The plugin starts, then a scratch thread is made and runs one turn.
-//! A read (no workspace write, no sensitive scope) goes through and gets
-//! an empty success. Every other call is held back: the plugin gets an
-//! empty success, and the trace lists the call. The trace is evidence of
-//! what the plugin tries, not proof of what it will do.
+//! The plugin starts, then a scratch thread is made in a folder it may
+//! read and runs one turn. A read (see `h7_plugins_host::dry::is_read`)
+//! goes through and gets an empty success. Every other call is held
+//! back: the plugin gets an empty success, and the trace lists the call.
+//! The trace is evidence of what the plugin tries, not proof of what it
+//! will do.
 
 use std::path::Path;
 
@@ -37,11 +38,12 @@ pub fn to_json(t: &DryTrace) -> serde_json::Value {
         "effects": effects,
         "reads": t.reads,
         "refused": t.refused,
+        "faults": t.faults,
     })
 }
 
-/// The trace as text: a line per held call, in order, then the reads and
-/// the refusals.
+/// The trace as text: a line per held call, in order, then the reads,
+/// the refusals and the faults.
 pub fn render(t: &DryTrace, term: &Term) -> String {
     let mut out = String::new();
     let n = t.effects.len();
@@ -65,6 +67,11 @@ pub fn render(t: &DryTrace, term: &Term) -> String {
     }
     for r in &t.refused {
         let line = format!("refused: {r}");
+        out.push_str(&term.detail(&format!("  {line}"), &line));
+        out.push('\n');
+    }
+    for f in &t.faults {
+        let line = format!("fault: {f}");
         out.push_str(&term.detail(&format!("  {line}"), &line));
         out.push('\n');
     }
@@ -98,6 +105,7 @@ mod tests {
             ],
             reads: vec!["files.exists".into()],
             refused: Vec::new(),
+            faults: vec!["turn_ended: boom".into()],
             status: "running".into(),
         }
     }
@@ -113,6 +121,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("read: files.exists"), "{text}");
+        assert!(text.contains("fault: turn_ended: boom"), "{text}");
     }
 
     #[test]
@@ -121,5 +130,6 @@ mod tests {
         assert_eq!(j["effects"][0]["method"], "files.write");
         assert_eq!(j["effects"][1]["method"], "files.remove");
         assert_eq!(j["reads"][0], "files.exists");
+        assert_eq!(j["faults"][0], "turn_ended: boom");
     }
 }

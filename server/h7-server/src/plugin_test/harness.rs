@@ -1880,6 +1880,10 @@ pub(crate) fn h7test(lua: &Lua, plugin: Rc<Plugin>, made: Made) -> mlua::Result<
 /// The scratch thread `h7-server plugin dry-run` runs a plugin on.
 pub const SCRATCH_THREAD: &str = "thread/dry-run";
 
+/// The scratch thread's folder: a workspace the plugin may read, so its
+/// workspace reads there go through.
+pub const SCRATCH_FOLDER: &str = "/work/dry-run";
+
 /// What a dry run saw (plugin API v3 16.6).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DryTrace {
@@ -1893,6 +1897,8 @@ pub struct DryTrace {
     pub reads: Vec<String>,
     /// Its calls H7 refused, as `<code> <tool>`.
     pub refused: Vec<String>,
+    /// The errors in its log (a handler that raised, say), oldest first.
+    pub faults: Vec<String>,
     /// Where the plugin ended: `running`, or its status and why.
     pub status: String,
 }
@@ -1904,8 +1910,10 @@ fn scratch_entries(lua: &Lua) -> mlua::Result<Vec<(&'static str, Table)>> {
         t.raw_set(k, v)?;
         Ok(t)
     };
+    let created = text("Title", "dry run")?;
+    created.raw_set("Cwd", SCRATCH_FOLDER)?;
     Ok(vec![
-        ("created", text("Title", "dry run")?),
+        ("created", created),
         ("user_message", text("Text", "dry run")?),
         ("turn_started", lua.create_table()?),
         ("text", text("Text", "dry run")?),
@@ -1964,6 +1972,9 @@ pub(crate) fn dry_trace(lua: &Lua, plugin: Rc<Plugin>, deps: &[String]) -> mlua:
     let mut test = Test::new(Rc::clone(&plugin), opts)?;
     test.dry = true;
     test.empty_reads = true;
+    test.workspaces
+        .set(PathBuf::from(SCRATCH_FOLDER), false)
+        .map_err(|e| bad(format!("the scratch workspace: {e}")))?;
     let test = Rc::new(test);
     let ud = lua.create_userdata(TestRef(Rc::clone(&test)))?;
     let run = run_scratch(lua, &ud);
@@ -1983,6 +1994,13 @@ pub(crate) fn dry_trace(lua: &Lua, plugin: Rc<Plugin>, deps: &[String]) -> mlua:
                 .collect();
             trace.refused = (ours_refused(parts).iter())
                 .map(|r| format!("{} {}", r.code, r.tool))
+                .collect();
+            // The harness's own faults are the refusals above; a handler
+            // that raised is in the plugin's log.
+            trace.faults = (parts.host.log(&plugin.name).unwrap_or_default())
+                .into_iter()
+                .filter(|l| matches!(l.level, h7_plugins_runtime::faults::Level::Error))
+                .map(|l| l.text)
                 .collect();
             let info = parts
                 .host

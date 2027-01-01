@@ -162,6 +162,7 @@ fn a_dry_run_holds_back_what_is_not_a_read() {
             "dry > dry run > lets a read go through",
             "dry > dry run > lists every call it held back in order",
             "dry > dry run > holds back a call to another plugin's export",
+            "dry > dry run > refuses a held call its grant does not hold",
             "dry > dry run > is not dry unless asked",
         ]
     );
@@ -180,7 +181,10 @@ fn the_dry_run_command_runs_on_a_scratch_thread() {
     let methods: Vec<&str> = trace.effects.iter().map(|e| e.method.as_str()).collect();
     assert_eq!(methods, ["files.write"], "{:?}", trace.effects);
     assert!(trace.effects[0].args_summary.contains("turns.txt"));
-    assert!(trace.reads.is_empty(), "{:?}", trace.reads);
+    // It reads the thread's folder when the thread is made: the scratch
+    // thread's folder is a workspace it may read, so the read goes through.
+    assert_eq!(trace.reads, ["files.exists"], "{:?}", trace.refused);
+    assert!(trace.faults.is_empty(), "{:?}", trace.faults);
 }
 
 #[test]

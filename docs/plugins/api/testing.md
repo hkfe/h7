@@ -368,7 +368,7 @@ Since 3.0.
 function Effects(self): {H7TestEffect}
 ```
 
-In a dry run (H7Test.new({ Dry = true })), every call H7 held back, oldest first. A read (no workspace write, no sensitive scope) goes through; any other call gets an empty success and is listed here. Method is <service>.<call> (plugin.invoke for another plugin's export), Args the call's arguments as JSON with secrets hidden, At the clock in Unix ms. Raises when the H7Test is not dry.
+In a dry run (H7Test.new({ Dry = true })), every call H7 held back, oldest first. A read (no workspace write, no tokens spent, nothing spawned, and a basic or read scope that is not sensitive) goes through; any other call gets an empty success and is listed here, or is refused when the grant does not hold its scope. Method is <service>.<call> (plugin.invoke for another plugin's export), Args the call's arguments as JSON with secrets hidden, At the clock in Unix ms. Raises when the H7Test is not dry.
 
 Since 3.1.
 
@@ -783,10 +783,10 @@ Extra arguments are ignored, so expect(string.find(s, "x")) checks the first val
 ### `H7Test`
 
 ```luau
-declare H7Test: {new: (opts: {Now: number?, Plugins: {string}?}?) -> H7TestHarness, Error: (code: string, message: string?, next: string?) -> H7TestError}
+declare H7Test: {new: (opts: {Now: number?, Plugins: {string}?, Dry: boolean?}?) -> H7TestHarness, Error: (code: string, message: string?, next: string?) -> H7TestError}
 ```
 
-`new` makes a fake H7 for the plugin under test. `opts.Now` is the Unix ms its clock starts at. `opts.Plugins` names other plugins to load beside it, such as `{ "provider" }`: each loads with its own grant from its own manifest, as H7 loads it, so `Plugins:Get` and the calls between them go the real way, and a call of theirs that H7 refuses fails the spec as one of the plugin's would. A name is a folder next to the plugin under test (fixture plugins sit side by side), else one of the repo's `plugins/`. The plugin under test always loads, and the other methods act on it; Status and Log take another's name. Since 3.0.
+`new` makes a fake H7 for the plugin under test. `opts.Now` is the Unix ms its clock starts at. `opts.Plugins` names other plugins to load beside it, such as `{ "provider" }`: each loads with its own grant from its own manifest, as H7 loads it, so `Plugins:Get` and the calls between them go the real way, and a call of theirs that H7 refuses fails the spec as one of the plugin's would. A name is a folder next to the plugin under test (fixture plugins sit side by side), else one of the repo's `plugins/`. The plugin under test always loads, and the other methods act on it; Status and Log take another's name. `opts.Dry` runs the plugin under test dry (see Effects). Since 3.0; Dry since 3.1.
 
 ## Types
 

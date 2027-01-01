@@ -14,6 +14,8 @@ plugins = { version = "^1" }
 threads = { version = "^1" }
 # "write" asks for consent: a dry run never asks it.
 files = { version = "^1", scopes = ["write"] }
+# No scope: Notify:Send is not granted.
+notify = { version = "^1" }
 
 [load]
 eager = true
