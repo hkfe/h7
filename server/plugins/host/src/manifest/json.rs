@@ -184,6 +184,28 @@ pub fn to_json(m: &Manifest) -> J {
                 ("description", Some(J::from(c.description.clone()))),
                 ("usage", c.usage.clone().map(J::from)),
                 ("needs_thread", c.needs_thread.map(J::from)),
+                ("category", c.category.clone().map(J::from)),
+                ("aliases", (!c.aliases.is_empty()).then(|| json!(c.aliases))),
+                ("hidden", c.hidden.map(J::from)),
+                (
+                    "args",
+                    (!c.args.is_empty()).then(|| {
+                        J::Array(
+                            c.args
+                                .iter()
+                                .map(|a| {
+                                    object(vec![
+                                        ("name", Some(J::from(a.name.clone()))),
+                                        ("kind", Some(J::from(a.kind.clone()))),
+                                        ("required", a.required.then_some(J::Bool(true))),
+                                        ("complete", a.complete.then_some(J::Bool(true))),
+                                        ("doc", a.doc.clone().map(J::from)),
+                                    ])
+                                })
+                                .collect(),
+                        )
+                    }),
+                ),
             ]);
             (k.clone(), v)
         })
@@ -256,6 +278,12 @@ pub fn to_json(m: &Manifest) -> J {
             )
         })
         .collect();
+    let provides: Map<String, J> = (m.provides.iter())
+        .map(|(k, v)| (k.clone(), J::from(format!("{}.{}", v.major, v.minor))))
+        .collect();
+    let uses: Map<String, J> = (m.uses.iter())
+        .map(|(k, r)| (k.clone(), J::from(r.to_string())))
+        .collect();
     let load = if v3 {
         json!({"lazy": m.load.lazy, "on": m.load.on, "eager": m.load.eager, "memory": m.load.memory})
     } else {
@@ -289,6 +317,11 @@ pub fn to_json(m: &Manifest) -> J {
         ("keys", Some(J::Object(keys))),
         ("tools", v3.then_some(J::Object(tools))),
         ("hooks", (!hooks.is_empty()).then_some(J::Object(hooks))),
+        (
+            "provides",
+            (!provides.is_empty()).then_some(J::Object(provides)),
+        ),
+        ("uses", (!uses.is_empty()).then_some(J::Object(uses))),
         ("settings", Some(J::Object(settings))),
         (
             "settings_order",

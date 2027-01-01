@@ -48,9 +48,11 @@ name: Plugins publish
 # Every version is scanned before it is signed (design spec 17.8):
 # devtools/registry/scan.py looks for secrets, obfuscation (`loadstring`,
 # long encoded strings) and `net` hosts on its analytics list, and `pack`
-# runs `h7-server plugin check` (`--strict` once contract C7 lands). A
-# version that fails is held, with `scan = "failed: <reason>"` in the
-# index; the other plugins still publish.
+# runs `h7-server plugin check --strict` on each plugin that must start
+# on this H7 (`gates.py starts`) and the plain check on one marked
+# incompatible. A version that fails is held, with
+# `scan = "failed: <reason>"` in the index; the other plugins still
+# publish.
 on:
   push:
     branches: [staging]
@@ -60,6 +62,7 @@ on:
       - "devtools/plugins/sign_plugin.py"
       - "devtools/registry/revoke.py"
       - "devtools/registry/scan.py"
+      - "devtools/registry/gates.py"
       - "devtools/registry/analytics_hosts.txt"
       - ".github/workflows/plugins-publish.yml"
   # Runs on the default branch (staging). A tag pushed with GITHUB_TOKEN
@@ -138,11 +141,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/packed"
           # So the artifact exists with no plugins too (sign reads folders only).
           echo "$GITHUB_SHA" > "$RUNNER_TEMP/packed/COMMIT"
+          # The plugins that must start on this H7. One marked incompatible
+          # or removed gets the plain check, since it is not meant to start.
+          python3 devtools/registry/gates.py starts > "$RUNNER_TEMP/starts"
           for dir in plugins/*/; do
             name="$(basename "$dir")"
             [ -f "$dir/plugin.toml" ] || continue
             target/debug/h7-server plugin publish "$dir" --dry-run --out "$RUNNER_TEMP/packed/$name" > /dev/null
-            if ! target/debug/h7-server plugin check "$dir" > "$RUNNER_TEMP/check.txt" 2>&1; then
+            strict=()
+            if grep -qxF "plugins/$name" "$RUNNER_TEMP/starts"; then
+              strict=(--strict)
+            fi
+            if ! target/debug/h7-server plugin check "${strict[@]}" "$dir" > "$RUNNER_TEMP/check.txt" 2>&1; then
               cat "$RUNNER_TEMP/check.txt"
               cp "$RUNNER_TEMP/check.txt" "$RUNNER_TEMP/packed/$name/check-failed.txt"
             fi

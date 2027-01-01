@@ -1,5 +1,5 @@
--- A live value cannot pass between plugins yet (plugin API v3 spec 13.2),
--- so this export fails the load.
+-- A live value passes between plugins (plugin API v3 spec 13.2), so this
+-- export loads.
 h7:GetService("Plugins"):Export({
 	Count = h7.Root:Value(0),
 })

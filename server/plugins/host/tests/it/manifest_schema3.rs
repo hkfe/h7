@@ -440,6 +440,79 @@ fn a_command_may_declare_its_usage_and_that_it_needs_a_thread() {
 }
 
 #[test]
+fn a_command_declares_its_args_aliases_category_and_hidden() {
+    let m = read(
+        "[commands.review]\ndescription = \"Review\"\ncategory = \"git\"\naliases = [\"rv\"]\nhidden = false\n\
+         [commands.review.args.target]\nkind = \"choice\"\nrequired = true\ncomplete = true\ndoc = \"A branch\"\n\
+         [commands.review.args.base]\nkind = \"thread\"\n\
+         [commands.review.args.note]\n",
+    )
+    .unwrap();
+    let r = &m.commands["review"];
+    assert_eq!(
+        (r.category.as_deref(), r.aliases.as_slice(), r.hidden),
+        (Some("git"), &["rv".to_owned()][..], Some(false))
+    );
+    // In file order; kind is text when unset.
+    let args: Vec<(&str, &str, bool, bool, Option<&str>)> = r
+        .args
+        .iter()
+        .map(|a| {
+            (
+                a.name.as_str(),
+                a.kind.as_str(),
+                a.required,
+                a.complete,
+                a.doc.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        args,
+        [
+            ("target", "choice", true, true, Some("A branch")),
+            ("base", "thread", false, false, None),
+            ("note", "text", false, false, None),
+        ]
+    );
+    let json = to_json(&m);
+    assert_eq!(json["commands"]["review"]["aliases"][0], "rv");
+    assert_eq!(json["commands"]["review"]["args"][0]["complete"], true);
+}
+
+#[test]
+fn a_command_arg_and_alias_are_checked() {
+    let cmd = "[commands.review]\ndescription = \"d\"\n";
+    let bad_kind = format!("{cmd}[commands.review.args.target]\nkind = \"branch\"\n");
+    assert!(said(&bad_kind, &["commands", "review", "args", "target", "kind"]).contains("choice"));
+    let completes =
+        format!("{cmd}[commands.review.args.target]\nkind = \"path\"\ncomplete = true\n");
+    assert!(
+        said(
+            &completes,
+            &["commands", "review", "args", "target", "complete"]
+        )
+        .contains("only a choice")
+    );
+    let late =
+        format!("{cmd}[commands.review.args.a]\n[commands.review.args.b]\nrequired = true\n");
+    assert!(said(&late, &["commands", "review", "args", "b", "required"]).contains("after"));
+    let unknown = format!("{cmd}[commands.review.args.a]\nkinds = \"text\"\n");
+    assert!(read(&unknown).is_err());
+    let bad_alias = "[commands.review]\ndescription = \"d\"\naliases = [\"Bad Name\"]\n";
+    assert!(said(bad_alias, &["commands", "review", "aliases", "0"]).contains("command name"));
+    let own = "[commands.review]\ndescription = \"d\"\naliases = [\"review\"]\n";
+    assert!(said(own, &["commands", "review", "aliases", "0"]).contains("its own name"));
+    // One name runs one command of a plugin.
+    let other = "[commands.review]\ndescription = \"d\"\naliases = [\"rv\"]\n\
+                 [commands.rv]\ndescription = \"d\"\n";
+    assert!(said(other, &["commands", "review", "aliases", "0"]).contains("/rv"));
+    let twice = "[commands.a]\ndescription = \"d\"\naliases = [\"x\"]\n\
+                 [commands.b]\ndescription = \"d\"\naliases = [\"x\"]\n";
+    assert!(said(twice, &["commands", "b", "aliases", "0"]).contains("alias of /a"));
+}
+
+#[test]
 fn a_usage_names_its_own_command() {
     for usage in ["wt new", "/other <name>", "/wtx"] {
         let extra = format!("[commands.wt]\ndescription = \"d\"\nusage = \"{usage}\"\n");

@@ -109,6 +109,12 @@ pub struct Manifest {
     /// Plugin API 3: `[hooks.<key>]`, the hook points it uses, by schema
     /// key (`tool_check`). Declaring one grants the point's scope.
     pub hooks: BTreeMap<String, HookDecl>,
+    /// Plugin API 3: `[provides]`, the named interfaces it provides, by
+    /// name, with the version it gives (plugin API v3 13.2).
+    pub provides: BTreeMap<String, semver::Version>,
+    /// Plugin API 3: `[uses]`, the named interfaces it uses, by name, with
+    /// the range it takes.
+    pub uses: BTreeMap<String, semver::VersionReq>,
     /// In file order, which is the order of the settings form.
     pub settings: Vec<Setting>,
     pub errors: BTreeMap<String, ErrorDoc>,
@@ -168,6 +174,26 @@ pub struct Decl {
     pub usage: Option<String>,
     /// Schema 3: it runs only in a thread.
     pub needs_thread: Option<bool>,
+    /// Schema 3: the heading a client lists it under.
+    pub category: Option<String>,
+    /// Schema 3: other names it runs by, without the slash.
+    pub aliases: Vec<String>,
+    /// Schema 3: left out of the `/` menu; it still runs when typed.
+    pub hidden: Option<bool>,
+    /// Schema 3: its `[commands.<name>.args.<arg>]`, in file order.
+    pub args: Vec<ArgDecl>,
+}
+
+/// One argument of a command (plugin API v3 10.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArgDecl {
+    pub name: String,
+    /// text, choice, thread, path, model or option.
+    pub kind: String,
+    pub required: bool,
+    /// A choice the plugin completes through `plugin.complete`.
+    pub complete: bool,
+    pub doc: Option<String>,
 }
 
 /// A key: in schema 2 a key such as `ctrl+b`, in schema 3 an action with

@@ -753,6 +753,31 @@ fn commands_and_keys_match_their_handlers_both_ways() {
 }
 
 #[test]
+fn a_completer_needs_a_declared_command_with_an_arg_it_completes() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[commands.review]\ndescription = \"Review\"\n\
+                 [commands.review.args.target]\nkind = \"choice\"\ncomplete = true\n\
+                 [commands.go]\ndescription = \"Go\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Input = h7:GetService(\"Input\")\n\
+                Input:Command(\"review\", function() end)\n\
+                Input:Command(\"go\", function() end)\n\
+                Input:Complete(\"review\", function() return {} end)\n\
+                Input:Complete(\"go\", function() return {} end)\n\
+                Input:Complete(\"ghost\", function() return {} end)\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let undeclared: Vec<(String, u32)> = check_dir(&dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/check_binding_undeclared")
+        .map(|p| (p.level.as_str().to_string(), p.at.unwrap().1))
+        .collect();
+    assert_eq!(
+        undeclared,
+        [("warn".to_string(), 6), ("error".to_string(), 7)]
+    );
+}
+
+#[test]
 fn tools_are_active_and_each_declared_tool_needs_a_handler() {
     let root = tempfile::tempdir().unwrap();
     let extra = "[services]\ntools = { version = \"^1.0\", scopes = [\"register\"] }\n\

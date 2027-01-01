@@ -275,10 +275,30 @@ Since 3.0.
 ### `H7TestHarness:Answer`
 
 ```luau
-function Answer(self, prompt: string | H7TestIntent, value: string): ()
+function Answer(self, prompt: string | H7TestIntent, value: string | { string }): ()
 ```
 
-Answer an open ask as the person: its prompt address, or the ask intent from Intents. value is "yes" or "no" for a confirm, a choice's Id for a pick, the text for a text. An ask that is not open raises an error.
+Answer an open ask as the person: its prompt address, or the ask intent from Intents. value is "yes" or "no" for a confirm, a choice's Id for a pick, the text for a text, and a list of Ids for a multi (sent as the JSON list a window sends). An ask that is not open raises an error. An answer the server refuses, off the ask's Pattern or not a list of its choices, raises h7/gateway_bad_request and the ask stays open.
+
+Since 3.0.
+
+### `H7TestHarness:Page`
+
+```luau
+function Page(self, prompt: string | H7TestIntent, query: string?, page: number?): { Choices: { { Id: string, Label: string, Detail: string? } }, More: boolean }
+```
+
+One page of a paged ask, as the spec's window asks for it: the ask's Source runs with query (default "") and page (default 1, the first). An ask that is not open, or has no Source, raises h7/prompt_unknown; a Source that fails raises h7/plugin_error.
+
+Since 3.0.
+
+### `H7TestHarness:Complete`
+
+```luau
+function Complete(self, command: string, arg: string, partial: string?, thread: string?): { { Id: string, Label: string, Detail: string? } }
+```
+
+One argument's completions, as the spec's window asks for them through plugin.complete: the completer Input:Complete registered for command runs with arg, partial (default "") and thread. A command with no completer gives none; a completer that fails raises h7/plugin_error.
 
 Since 3.0.
 

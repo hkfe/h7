@@ -619,6 +619,10 @@ pub fn builtins() -> Builtins {
                 needs_thread: b.needs_thread.then_some(true),
                 arg_option: b.arg_option.map(str::to_owned),
                 shadowed_by: None,
+                args: Vec::new(),
+                aliases: Vec::new(),
+                category: None,
+                hidden: None,
             }
         })
         .collect();

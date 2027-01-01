@@ -342,26 +342,73 @@ end
 --- @since 2.0
 export type ViewRef = string | { Thread: string } | { Picker: string }
 
---- A question for the person. A pick needs Choices.
+--- One answer a pick or a multi offers.
+--- @since 2.0
+export type Choice = {
+	Id: string,
+	Label: string,
+	Detail: string?,
+	--- The heading the window lists it under.
+	--- @since 3.0
+	Group: string?,
+	--- More words a search finds it by. At most 16.
+	--- @since 3.0
+	Keywords: { string }?,
+}
+
+--- One page of a paged ask's choices: at most 200, and whether a next
+--- page has more.
+--- @since 3.0
+export type AskPage = {
+	Choices: { Choice },
+	More: boolean?,
+}
+
+--- A question for the person. A pick and a multi need Choices or a Source.
 --- @since 2.0
 export type AskSpec = {
-	Form: "confirm" | "pick" | "text",
+	--- "multi" (since 3.0): the person picks any number of the choices.
+	Form: "confirm" | "pick" | "multi" | "text",
 	--- At most 4096 bytes.
 	Question: string,
-	--- pick only: at most 64.
-	Choices: { { Id: string, Label: string, Detail: string? } }?,
+	--- pick and multi only: at most 200. Page a longer list with Source.
+	Choices: { Choice }?,
+	--- pick and multi only, instead of Choices: gives one page of the
+	--- choices for what the person typed (empty for all). Page 1 is the
+	--- first. A window asks for pages from the first, with an empty query,
+	--- until one has no More or it has listed enough; the TUI lists up to
+	--- 1,000 and says when more are left. It may wait.
+	--- @since 3.0
+	Source: ((query: string, page: number) -> AskPage)?,
 	Default: string?,
 	Placeholder: string?,
 	TimeoutMs: number?,
+	--- pick and multi only: the id of one of this plugin's mounts, which
+	--- the window draws beside the list. It hears the highlighted id as a
+	--- UI event, and redraws as the highlight moves.
+	--- @since 3.0
+	Preview: string?,
+	--- text only: a regex the whole answer must match, at most 512 bytes.
+	--- The window checks it before it sends, and the server checks it again.
+	--- @since 3.0
+	Pattern: string?,
+	--- Who may answer: any window (the default), or only the caller's.
+	--- "caller" needs a caller.
+	--- @since 3.0
+	Who: ("any" | "caller")?,
 }
 
 --- How an ask ended. Value is the answer: "yes" or "no" for a confirm,
---- the choice's Id for a pick, the text for a text. Ok is true when the
---- person answered (a confirm: with "yes").
+--- the choice's Id for a pick, the text for a text, and for a multi the
+--- JSON list of the ids picked. Values is that list as a table, for a
+--- multi only. Ok is true when the person answered (a confirm: with
+--- "yes").
 --- @since 2.0
 export type Answer = {
 	Ok: boolean,
 	Value: string?,
+	--- @since 3.0
+	Values: { string }?,
 	Outcome: "answered" | "timeout" | "cancelled" | "declined",
 }
 
@@ -528,4 +575,15 @@ declare extern type Input with
 	--- Runs `run` for the manifest's [keys.<name>] action.
 	--- @since 2.0
 	function Key(self, name: string, run: (inv: KeyInvocation) -> ...any): Handle
+	--- Completes the arguments of /command that the manifest marks
+	--- `complete = true`. `complete` gets the argument's name, what the
+	--- person typed of it so far (empty for all) and the thread the window
+	--- shows, and returns at most 200 choices. It may wait. A second
+	--- completer for the same command replaces the first.
+	--- @since 3.0
+	function Complete(
+		self,
+		command: string,
+		complete: (arg: string, partial: string, thread: string?) -> { Choice }
+	): Handle
 end

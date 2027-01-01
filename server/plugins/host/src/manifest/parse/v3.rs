@@ -48,6 +48,8 @@ const TOP: &[&str] = &[
     "keys",
     "tools",
     "hooks",
+    "provides",
+    "uses",
     "settings",
     "errors",
     "exports",
@@ -256,6 +258,7 @@ pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
     keys(ck, t, &mut m);
     tools(ck, t, &mut m);
     hooks(ck, t, &mut m, api3);
+    interfaces(ck, t, &mut m, api3);
     services_table(ck, t, &mut m, api3);
     load(ck, t, &mut m);
     let network = (m.services.get("net"))
@@ -599,6 +602,97 @@ fn hooks(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
                 fail,
             },
         );
+    }
+}
+
+/// `[provides]` and `[uses]`: the named interfaces H7 defines that the
+/// plugin provides, at a version such as `"1.0"`, or uses, in a range
+/// such as `"^1.0"` (plugin API v3 13.2). Plugin API 3 only. What a
+/// provider must have for each one is the check's (`check/interfaces.rs`).
+fn interfaces(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
+    let defs = crate::interfaces::INTERFACES;
+    let known = crate::interfaces::names(defs);
+    let unknown = |name: &str| {
+        let hint = crate::manifest::did_you_mean(name, &known)
+            .map(|k| format!("; did you mean {k}?"))
+            .unwrap_or_default();
+        format!(
+            "{name:?} is not an interface H7 defines{hint}; the interfaces are {}",
+            known.join(", ")
+        )
+    };
+    for table in ["provides", "uses"] {
+        let Some(entries) = ck.table(t, &[], table) else {
+            continue;
+        };
+        if !api3 {
+            ck.bad(
+                path![table],
+                format!(
+                    "[{table}] is plugin API 3: write schema = 4 (h7-server plugin migrate rewrites it)"
+                ),
+            );
+            continue;
+        }
+        for (name, v) in entries {
+            // `x-` keys are free and declare nothing.
+            if name.starts_with("x-") {
+                continue;
+            }
+            let p = path![table, name];
+            if crate::interfaces::named(defs, name).next().is_none() {
+                ck.bad(p, unknown(name));
+                continue;
+            }
+            let Some(text) = v.as_str() else {
+                let want = if table == "provides" {
+                    "a version such as \"1.0\""
+                } else {
+                    "a version range such as \"^1.0\""
+                };
+                ck.bad(p, format!("{name}: {table} {want}"));
+                continue;
+            };
+            if table == "provides" {
+                match crate::interfaces::parse_version(text) {
+                    Some(version) => {
+                        if crate::interfaces::provided(defs, name, &version).is_none() {
+                            let have: Vec<String> = crate::interfaces::named(defs, name)
+                                .map(|i| format!("{}.{}", i.major, i.minor))
+                                .collect();
+                            ck.bad(
+                                p,
+                                format!(
+                                    "H7 defines {name} {}, so it cannot be provided at {text}",
+                                    have.join(" and ")
+                                ),
+                            );
+                            continue;
+                        }
+                        m.provides.insert(name.clone(), version);
+                    }
+                    None => ck.bad(
+                        p,
+                        format!("{name}: provides a version such as \"1.0\", not {text:?}"),
+                    ),
+                }
+                continue;
+            }
+            let Some(range) = ck.req(text, p.clone()) else {
+                continue;
+            };
+            if crate::interfaces::accepted(defs, name, &range)
+                .next()
+                .is_none()
+            {
+                ck.bad(
+                    p,
+                    format!("no version of {name} that H7 defines is in {text:?}"),
+                );
+                continue;
+            }
+            m.uses.insert(name.clone(), range);
+        }
     }
 }
 

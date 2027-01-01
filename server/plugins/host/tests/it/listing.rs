@@ -4,7 +4,7 @@
 
 use h7_plugins_host::listing::{Listing, listing};
 use h7_plugins_host::manifest::parse;
-use h7_services_api::pb::catalog::{ActionMode, OptionKind};
+use h7_services_api::pb::catalog::{ActionMode, ArgKind, OptionKind};
 
 fn of(rest: &str) -> Listing {
     let toml =
@@ -208,6 +208,57 @@ fn a_commands_usage_and_needs_thread_are_listed() {
             ("wt", Some("/wt new <name>"), Some(true), Some(true)),
         ]
     );
+}
+
+#[test]
+fn a_commands_args_make_its_usage_when_it_gives_none() {
+    let l = of(
+        "[commands.review]\ndescription = \"Review\"\ncategory = \"git\"\naliases = [\"rv\"]\nhidden = true\n\
+         [commands.review.args.target]\nkind = \"choice\"\nrequired = true\ncomplete = true\ndoc = \"A branch\"\n\
+         [commands.review.args.base]\nkind = \"thread\"\n\
+         [commands.wt]\ndescription = \"Worktrees\"\nusage = \"/wt new <name>\"\n\
+         [commands.wt.args.name]\n",
+    );
+    let review = &l.commands[0];
+    assert_eq!(review.usage.as_deref(), Some("/review <target> [base]"));
+    assert_eq!(review.takes_args, Some(true));
+    assert_eq!(
+        (
+            review.aliases.as_slice(),
+            review.category.as_deref(),
+            review.hidden
+        ),
+        (&["rv".to_owned()][..], Some("git"), Some(true))
+    );
+    let args: Vec<_> = review
+        .args
+        .iter()
+        .map(|a| {
+            (
+                a.name.as_str(),
+                a.kind,
+                a.required,
+                a.complete,
+                a.doc.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        args,
+        [
+            (
+                "target",
+                ArgKind::Choice as i32,
+                Some(true),
+                Some(true),
+                "A branch"
+            ),
+            ("base", ArgKind::Thread as i32, None, None, ""),
+        ]
+    );
+    // A usage the manifest gives is kept.
+    assert_eq!(l.commands[1].usage.as_deref(), Some("/wt new <name>"));
+    assert_eq!(l.commands[1].args[0].kind, ArgKind::Text as i32);
 }
 
 #[test]

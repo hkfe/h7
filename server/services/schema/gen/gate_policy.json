@@ -1057,6 +1057,38 @@
         }
       }
     },
+    "plugin.ask_page": {
+      "tool": "plugin:ui",
+      "stream": false,
+      "request": "h7.svc.plugin.AskPageRequest",
+      "args": {
+        "prompt": {
+          "n": 1,
+          "type": "address",
+          "secret": false
+        },
+        "query": {
+          "n": 2,
+          "type": "string",
+          "secret": false
+        },
+        "page": {
+          "n": 3,
+          "type": "u32",
+          "secret": false
+        },
+        "thread": {
+          "n": 4,
+          "type": "address?",
+          "secret": false
+        },
+        "caller": {
+          "n": 5,
+          "type": "intents.Caller?",
+          "secret": false
+        }
+      }
+    },
     "plugin.command": {
       "tool": "plugin:command",
       "stream": false,
@@ -1085,6 +1117,38 @@
         "request": {
           "n": 5,
           "type": "string?",
+          "secret": false
+        }
+      }
+    },
+    "plugin.complete": {
+      "tool": "plugin:command",
+      "stream": false,
+      "request": "h7.svc.plugin.CompleteRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        },
+        "arg": {
+          "n": 2,
+          "type": "string",
+          "secret": false
+        },
+        "partial": {
+          "n": 3,
+          "type": "string",
+          "secret": false
+        },
+        "thread": {
+          "n": 4,
+          "type": "address?",
+          "secret": false
+        },
+        "caller": {
+          "n": 5,
+          "type": "intents.Caller?",
           "secret": false
         }
       }

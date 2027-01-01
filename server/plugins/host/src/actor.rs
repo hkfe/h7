@@ -29,8 +29,8 @@ use h7_plugins_runtime::{bridge, exports, future, hooks, loader, tasks, tools, u
 use h7_services_api::pb::common::{Call, Event, Reply, StreamClose, call::Target, reply};
 use h7_services_api::pb::intents as i;
 use h7_services_api::pb::plugin::{
-    CommandReply, CommandRequest, ExportsReply, InvokeReply, InvokeRequest, KeyReply, KeyRequest,
-    UiEventReply, UiEventRequest,
+    AskPageRequest, CommandReply, CommandRequest, CompleteRequest, ExportsReply, InvokeReply,
+    InvokeRequest, KeyReply, KeyRequest, UiEventReply, UiEventRequest,
 };
 use h7_services_api::pb::plugins::{self as plugins_pb, RefusedEvent, StartedEvent, StoppedEvent};
 use h7_services_api::pb::prompt::ReplyRequest;
@@ -406,6 +406,35 @@ impl PluginActor {
             .with(&self.name, |b| b.load_failed(&error, Instant::now()))
     }
 
+    /// How `Plugins:Interface` finds a provider for the plugin of manifest
+    /// `m`: among the installed plugins that provide the interface, as they
+    /// are when it is called, the one the catalog names for it
+    /// (`interfaces/<name>`), else the first by name (plugin API v3 13.2).
+    fn find_interface(&self, m: &Manifest) -> exports::FindInterface {
+        let uses = m.uses.clone();
+        let specs = Arc::clone(&self.shared.specs);
+        let books = self.shared.books.clone();
+        Arc::new(move |name: &str| {
+            let providers: BTreeMap<String, semver::Version> = {
+                let specs = specs.read().unwrap_or_else(PoisonError::into_inner);
+                (specs.iter())
+                    .filter_map(|(plugin, s)| {
+                        let version = s.manifest.provides.get(name)?;
+                        Some((plugin.clone(), version.clone()))
+                    })
+                    .collect()
+            };
+            let chosen = books.interface(name);
+            crate::interfaces::resolve(
+                crate::interfaces::INTERFACES,
+                &uses,
+                &providers,
+                chosen.as_deref(),
+                name,
+            )
+        })
+    }
+
     /// Start steps 1 to 6. `Ok(Err(s))`: stop with `s`. `Err(f)`: a kernel fault.
     async fn boot(&mut self, ctx: &Ctx) -> Result<Result<(), Stopped>, ActorFault> {
         let Some(spec) = self.spec() else {
@@ -508,7 +537,10 @@ impl PluginActor {
             ("UI", ui_fn),
             ("Input", input_fn),
             ("Tasks", tasks_fn),
-            ("Plugins", exports::plugins_local(deps)),
+            (
+                "Plugins",
+                exports::plugins_local(deps, self.find_interface(m)),
+            ),
             (
                 "Secrets",
                 h7_plugins_runtime::secrets::secrets_local(secret_settings.clone()),
@@ -778,6 +810,8 @@ impl PluginActor {
             match wake {
                 Wake::Timer(id) => {
                     self.job(faults, Entry::Event, move |lua| {
+                        // A mirror's timer sends its next wait for a change.
+                        exports::fired(lua, id)?;
                         tasks::fire(lua, id)?;
                         future::settle(lua, id, Ok(mlua::Value::Nil))
                     })
@@ -1239,6 +1273,78 @@ impl PluginActor {
                         )),
                         (None, Some(ui::Acted::Bad(why))) => Err(ServiceError::bad_request(why)),
                         (None, None) => Err(self.not_running()),
+                    }
+                }
+                Err(e) => Err(ServiceError::bad_request(e)),
+            },
+            // One page of a paged ask's choices, from the window that shows
+            // it. The pump replies when `Outgoing::Page { id }` comes.
+            "ask_page" => match AskPageRequest::decode(args.as_slice()) {
+                Ok(r) => {
+                    self.remember(r.caller.as_ref());
+                    let pid = r
+                        .prompt
+                        .parse::<Address>()
+                        .ok()
+                        .and_then(|a| a.id().map(String::from))
+                        .unwrap_or_else(|| r.prompt.clone());
+                    let ask = self
+                        .live
+                        .as_ref()
+                        .and_then(|l| lock(&l.asks).get(&pid).map(|a| a.call));
+                    match ask {
+                        None => Err(ServiceError::new(
+                            codes::PROMPT_UNKNOWN.as_str(),
+                            format!("{} has no open ask at {}", self.name, r.prompt),
+                            "the ask was answered or timed out",
+                        )),
+                        Some(ask) => match self
+                            .job(faults, Entry::Event, |lua| Ok(Outbox::of(lua)?.next_id()))
+                            .await
+                        {
+                            Some(id) => {
+                                if let Some(l) = self.live.as_ref() {
+                                    lock(&l.answers).insert(id, (letter.from.clone(), letter.id));
+                                }
+                                self.job(faults, Entry::Call, move |lua| {
+                                    intent::page(lua, id, ask, &r.query, r.page, r.caller)
+                                })
+                                .await;
+                                return;
+                            }
+                            None => Err(self.not_running()),
+                        },
+                    }
+                }
+                Err(e) => Err(ServiceError::bad_request(e)),
+            },
+            // One command argument's completions, from the window that
+            // types it. The pump replies when `Outgoing::Completed { id }`
+            // comes.
+            "complete" => match CompleteRequest::decode(args.as_slice()) {
+                Ok(r) => {
+                    self.remember(r.caller.as_ref());
+                    match self
+                        .job(faults, Entry::Event, |lua| Ok(Outbox::of(lua)?.next_id()))
+                        .await
+                    {
+                        Some(id) => {
+                            if let Some(l) = self.live.as_ref() {
+                                lock(&l.answers).insert(id, (letter.from.clone(), letter.id));
+                            }
+                            self.job(faults, Entry::Call, move |lua| {
+                                let call = intent::Completing {
+                                    arg: &r.arg,
+                                    partial: &r.partial,
+                                    thread: r.thread.as_deref(),
+                                    caller: r.caller,
+                                };
+                                ui::complete(lua, id, &r.name, call)
+                            })
+                            .await;
+                            return;
+                        }
+                        None => Err(self.not_running()),
                     }
                 }
                 Err(e) => Err(ServiceError::bad_request(e)),

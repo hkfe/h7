@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use h7_kernel::Address;
+use h7_services_api::pb::intents::AskForm;
 
 /// A prompt node the tree shows as open, waiting for an answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +26,50 @@ pub enum Answer {
     Expired,
     /// No such open prompt here.
     Unknown,
+}
+
+/// Why an answer does not fit its prompt.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BadAnswer {
+    #[error("a multi answer is a JSON list of ids")]
+    NotAList,
+    #[error("{0:?} is not one of the prompt's choices")]
+    NotAChoice(String),
+    #[error("the prompt's pattern is not a regex H7 reads: {0}")]
+    BadPattern(String),
+    #[error("the answer does not match the pattern {0}")]
+    NoMatch(String),
+}
+
+/// Checks a client's answer against the open prompt (plugin API v3 9.1):
+/// a multi answer is a JSON list of the prompt's choices, and an answer to
+/// a prompt with a pattern matches it as a whole. A client checks both
+/// before it sends, so an answer refused here came from one that did not.
+/// `form` and `pattern` are the Prompt node's props; `choices` its ids,
+/// None for a paged ask (its `source` is set), whose ids only the client
+/// and the plugin see.
+pub fn check_answer(
+    form: Option<i64>,
+    choices: Option<&[&str]>,
+    pattern: Option<&str>,
+    answer: &str,
+) -> Result<(), BadAnswer> {
+    if form == Some(i64::from(AskForm::Multi as i32)) {
+        let ids: Vec<String> = serde_json::from_str(answer).map_err(|_| BadAnswer::NotAList)?;
+        if let Some(choices) = choices
+            && let Some(id) = ids.iter().find(|id| !choices.contains(&id.as_str()))
+        {
+            return Err(BadAnswer::NotAChoice(id.clone()));
+        }
+    }
+    if let Some(pattern) = pattern {
+        let re = regex_lite::Regex::new(&format!("^(?:{pattern})$"))
+            .map_err(|e| BadAnswer::BadPattern(e.to_string()))?;
+        if !re.is_match(answer) {
+            return Err(BadAnswer::NoMatch(pattern.to_string()));
+        }
+    }
+    Ok(())
 }
 
 /// A decision waiting to be sent to the prompt's owner.
@@ -173,6 +218,12 @@ impl<A: Clone> PromptBook<A> {
     /// later prompt at the same address.
     pub fn unpop(&mut self, d: Decided<A>) {
         self.outbox.push_front(d);
+    }
+
+    /// True when an answer now would be taken: the prompt is open and
+    /// its deadline has not passed.
+    pub fn takes_answer(&self, addr: &Address, now_ms: u64) -> bool {
+        self.open.get(addr).is_some_and(|p| now_ms < p.deadline_ms)
     }
 
     pub fn is_open(&self, addr: &Address) -> bool {
