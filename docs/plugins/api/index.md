@@ -42,6 +42,7 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Notify](notify.md) | 1.0.0 | Shows notifications from the operating system. |
 | [Plugins](plugins.md) | 1.10.0 | The plugin host (spec 12): list, log, reload, install, update and remove plugins. |
 | [Problems](problems.md) | 1.0.0 | The error envelope and code lookups (error codes spec 9). |
+| [Schedule](schedule.md) | 1.0.0 | Timers and recurring jobs a plugin owns, kept by the server. |
 | [Search](search.md) | 1.0.0 | Finds log entries by their text. |
 | [Secrets](secrets.md) | 1.1.0 | Stores secrets in the vault; tells their names, redacts them. |
 | [Storage](storage.md) | 1.0.0 | A plugin's own data. |
