@@ -16,7 +16,8 @@ to the width it draws.
 2. DETAILS, every DETAILS_EVERY s on their own ssh login: the newest job
    folders' status.json files, sccache's stats and, when due, `ps` (every
    PS_EVERY s) and `du` of the slot target dirs (every DU_EVERY s).
-3. CLOUD, every SLOW_EVERY s: the Azure power state and GitHub runs.
+3. CLOUD, every SLOW_EVERY s: the Azure power state, the hold (hold.py)
+   and GitHub runs.
 
 The three run on separate threads, so a slow login or a slow `gh` never
 holds up the charts. All parsing happens here, so every parser is
@@ -36,7 +37,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import DevboxError, azure, config, remote
+from . import DevboxError, azure, config, hold, remote
 
 PAGE = Path(__file__).with_name("dashboard.html")
 STREAM_EVERY = 2   # seconds between samples on the stream
@@ -725,8 +726,13 @@ def alerts(state, history, now):
         if last > first and min(p["queue"] for p in window) >= first:
             out.append(("warning", "queue", "The queue grew from %d to %d over the last %d minutes"
                         % (first, last, QUEUE_GROWTH_SECONDS // 60)))
+    held = state.get("hold")
+    held = hold.read(held, now) if isinstance(held, str) else ("none", None)
+    if hold.active(held):
+        # A hold turns the idle stop and the uptime cap off.
+        out.append(("info", "hold", "The box is " + hold.describe(held, now)))
     up = state.get("uptime")
-    if isinstance(up, (int, float)) and state.get("uptime_at"):
+    if not hold.active(held) and isinstance(up, (int, float)) and state.get("uptime_at"):
         up += now - state["uptime_at"]
         left = MAX_UPTIME_SECONDS - up
         if left <= 30 * 60:
@@ -932,6 +938,7 @@ class Collector:
             "runs": [], "runs_error": None,
             "cpu": None, "mem": None, "disk": None, "net": None, "sccache": None,
             "sizes": None, "procs": None, "uptime": None, "uptime_at": None, "cleanings": [],
+            "hold": None,
             "idle_stop_seconds": IDLE_STOP_SECONDS, "max_uptime_seconds": MAX_UPTIME_SECONDS,
             "eur_per_hour": EUR_PER_HOUR, "disk_floor_gb": DISK_FLOOR_GB,
             "sample_every": STREAM_EVERY, "updated": None,
@@ -1005,7 +1012,12 @@ class Collector:
             vm = {"name": self.cfg.get("vm_name"), "power": power, "error": None}
         except DevboxError as error:
             vm = {"name": self.cfg.get("vm_name"), "power": None, "error": str(error)}
-        self._set(vm=vm)
+        try:
+            # The raw tag: alerts() reads it against the time it runs at.
+            held = self.azure.tags().get(hold.TAG)
+        except DevboxError:
+            held = None  # before the tag permission is applied
+        self._set(vm=vm, hold=held)
         return vm["power"]
 
     def poll_runs(self):

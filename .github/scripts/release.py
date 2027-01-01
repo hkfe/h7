@@ -16,22 +16,27 @@
         Cargo.lock in clients/desktop/src-tauri, a workspace of its own
         that `cargo update --workspace` at the root does not reach.
         And the version on the README's release badge, for a stable V.
-    release.py changelog V DATE PRS_JSON [--last-tag TAG]
-        Prepend a `## [V] - DATE` section to CHANGELOG.md. Text under
-        `## [Unreleased]` moves into the new section. With TAG, the PRs
-        merged since TAG are added to it, sorted into sections by label
-        (see "The changelog from pull requests" below): PRS_JSON is the
-        output of `gh pr list --json number,title,mergeCommit,labels,body`,
+    release.py changelog V DATE PRS_JSON [--last-tag TAG] [--overall TEXT]
+        Turn `## [Unreleased]` in CHANGELOG.md into `## [V] - DATE` (its
+        days stay) and open a new empty `## [Unreleased]` above it. With
+        TAG, the PRs merged since TAG are added as days (see "The
+        changelog from pull requests" below): PRS_JSON is the output of
+        `gh pr list --json number,title,mergeCommit,mergedAt,author,labels,body`,
         and a PR is listed when its merge commit is in HEAD and not in TAG.
-        Without TAG (the first release) no PRs are listed: the history
-        before it includes iteration 01's, and the hand-written notes
-        cover it.
+        The section starts with `**Overall:** TEXT`; without TEXT, an
+        Overall paragraph written under [Unreleased] ahead of time, else a
+        placeholder that check-section refuses. Without TAG (the first
+        release) no PRs are listed.
     release.py notes PRS_JSON [--since TAG] [--until REF]
-        Print the changelog sections of the PRs merged after TAG up to REF
-        (default HEAD), as `changelog` would add them, without touching
-        CHANGELOG.md. For release notes and checks.
+        Print the days of the PRs merged after TAG up to REF (default
+        HEAD), as `changelog` would add them, without touching
+        CHANGELOG.md. For previews and checks.
     release.py section V
-        Print the body of the `## [V]` section of CHANGELOG.md.
+        Print the body of the `## [V]` section of CHANGELOG.md (the GitHub
+        Release notes).
+    release.py check-section V
+        Fail unless CHANGELOG.md has `## [V] - YYYY-MM-DD` starting with a
+        written `**Overall:**` paragraph (not the placeholder).
     release.py rolling-assets DIR --version V --channel C --commit SHA
         Turn the archives build.yml made in DIR into a release's assets:
         their <archive>.sha256 files become one SHA256SUMS (each checked),
@@ -40,15 +45,20 @@
         server-only h7-server-<version>-<target> archives in `server`). For the nightly and
         preview releases (nightly.yml, preview.yml).
 
-The changelog from pull requests (git-cliff style, from labels):
-    type:feature -> Added      type:change -> Changed    type:fix -> Fixed
-    type:removal -> Removed    type:security -> Security
-    type:docs, type:ci, type:chore, type:test, type:release: left out
-    no type: label -> Changed (as before labels existed)
-    changelog:skip leaves any PR out; breaking puts "**Breaking:**" first.
-The entry is the bullets of the PR body's `## Changelog` section, else its
-title, followed by (#N). A `## Changelog` section that says only "none"
-(or "-") leaves the PR out too.
+The changelog from pull requests (by day, short, with who did it):
+    A release section is `## [V] - YYYY-MM-DD`, then `**Overall:** ...`,
+    then one `### D Month YYYY` per day a PR merged (UTC), newest first.
+    Each PR gives one entry from its body's `## Changelog` block: a bold
+    product line and a sentence or two, an optional `Technical:` line, an
+    optional `Upgrading:` line, then `Done by:` from the PR's author
+    (AUTHORS; anyone else is @login; bots are not listed). No block: the
+    title, bold. "none" (or "-"), changelog:skip, type:ci, type:chore and
+    type:release leave a PR out; type:docs and type:test too unless the
+    block says something. `Group: KEY` folds the PRs of one day with the
+    same KEY into one entry: the first PR's text wins, each person is
+    listed once. `breaking` with no `Upgrading:` line adds one.
+    A day already written under [Unreleased] is kept as is and not
+    generated: that is how a day is edited by hand.
 
 Version rules (Semantic Versioning, https://semver.org):
     patch  X.Y.Z -> X.Y.(Z+1)
@@ -98,10 +108,11 @@ SEMVER = re.compile(
 
 CHANGELOG_HEADER = """# Changelog
 
-All notable changes to H7 are documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+All notable changes to H7, by release and then by day (newest first).
+Each release opens with an **Overall** summary; each entry says what
+changed for users, a `Technical:` line when it matters to plugin or client
+authors, and who did it. Releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html);
+the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 """
@@ -320,26 +331,38 @@ def is_release_plumbing(title: str) -> bool:
     return bool(re.match(r"^(Release v\d|Back-merge v\d)", title))
 
 
-#: Keep a Changelog's sections, in its order.
-SECTIONS = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
-SECTION_OF_LABEL = {
-    "type:feature": "Added",
-    "type:change": "Changed",
-    "type:deprecation": "Deprecated",
-    "type:removal": "Removed",
-    "type:fix": "Fixed",
-    "type:security": "Security",
+#: GitHub login -> how `Done by:` names the person. Anyone else is @login.
+AUTHORS = {
+    "hkfe": "Adam Bell (@hkfe)",
+    "Bressie10": "Ultan Breslin (@Bressie10)",
 }
-LEFT_OUT_LABELS = {"type:docs", "type:ci", "type:chore", "type:test", "type:release", "changelog:skip"}
+#: Labels that always leave a PR out.
+SKIP_LABELS = {"changelog:skip", "type:ci", "type:chore", "type:release"}
+#: Labels that leave a PR out unless its body gives a changelog entry.
+QUIET_LABELS = {"type:docs", "type:test"}
+MONTHS = ["January", "February", "March", "April", "May", "June", "July",
+          "August", "September", "October", "November", "December"]
+#: Written when a release is cut without a summary; `check-section` fails
+#: while it is there, so the release PR cannot merge with it.
+OVERALL_PLACEHOLDER = "**Overall:** TODO: two or three plain sentences on what this release means for users."
 
 
 def label_names(pr: dict) -> set[str]:
     return {str(label.get("name") if isinstance(label, dict) else label) for label in pr.get("labels") or []}
 
 
+def field_of(line: str) -> tuple[str, str] | None:
+    """(field, value) for a `Technical:`, `Upgrading:`, `Group:` or
+    `Done by:` line, else None."""
+    m = re.match(r"^\s*(?:[-*+]\s+)?(technical|upgrading|group|done by)\s*:\s*(.*)$", line, re.IGNORECASE)
+    return (m.group(1).lower(), m.group(2).strip()) if m else None
+
+
 def changelog_lines(body: str | None) -> list[str] | None:
-    """The bullets of a PR body's `## Changelog` section: None when it has
-    no such section (the title is used), [] when it says none."""
+    """The lines of a PR body's `## Changelog` section, wrapped lines joined:
+    None when it has no such section (the title is used), [] when it says
+    none. A field line (`Technical:`, `Upgrading:`, `Group:`) starts a new
+    line of its own."""
     if not body:
         return None
     # Comments first (an unclosed one hides the rest), then the lines from
@@ -379,8 +402,8 @@ def changelog_lines(body: str | None) -> list[str] | None:
         m = re.match(r"^\s*[-*+]\s+(.*)$", line)
         if m:
             bullets.append(m.group(1).strip())
-        elif line.strip() and bullets:
-            # A wrapped bullet goes on.
+        elif line.strip() and bullets and not field_of(line):
+            # A wrapped line goes on.
             bullets[-1] += " " + line.strip()
         elif line.strip():
             bullets.append(line.strip())
@@ -389,26 +412,138 @@ def changelog_lines(body: str | None) -> list[str] | None:
     return [b for b in bullets if b] or None
 
 
-def group_entries(prs: list[dict]) -> dict[str, list[str]]:
-    """Changelog lines by section (``SECTIONS``) for these PRs."""
-    grouped: dict[str, list[str]] = {}
-    for pr in sorted(prs, key=lambda p: p["number"]):
-        title = str(pr.get("title") or "").strip()
-        if is_release_plumbing(title):
+def title_summary(title: str) -> str:
+    """A PR title as the bold product line: its `(scope): ` or `Scope: `
+    prefix and a plan-task count such as `(3/8)` dropped, ending with a
+    period."""
+    title = re.sub(r"\s*\(\d+/\d+\)\s*$", "", title.strip())
+    title = re.sub(r"^\([^)]*\)\s*:\s*", "", title)
+    title = re.sub(r"^[\w/ -]{1,24}:\s+", "", title)
+    title = title[:1].upper() + title[1:]
+    if title and title[-1] not in ".!?":
+        title += "."
+    return f"**{title}**"
+
+
+def person(pr: dict) -> str | None:
+    """How `Done by:` names the PR's author; None for a bot."""
+    author = pr.get("author") or {}
+    login = str(author.get("login") or "") if isinstance(author, dict) else str(author)
+    if not login or (isinstance(author, dict) and author.get("is_bot")):
+        return None
+    if login.startswith("app/") or login.endswith("[bot]"):
+        return None
+    return AUTHORS.get(login, f"@{login}")
+
+
+def merge_day(pr: dict) -> datetime.date:
+    """The day (UTC) the PR was merged: `mergedAt`, else the date of its
+    merge commit."""
+    when = str(pr.get("mergedAt") or "")
+    commit = (pr.get("mergeCommit") or {}).get("oid") or ""
+    if not when and commit:
+        done = subprocess.run(["git", "show", "-s", "--format=%cI", commit], cwd=ROOT, capture_output=True, text=True)
+        when = done.stdout.strip() if done.returncode == 0 else ""
+    if not when:
+        fail(f"no merge date for #{pr.get('number')}")
+    moment = datetime.datetime.fromisoformat(when.replace("Z", "+00:00"))
+    if moment.tzinfo:
+        moment = moment.astimezone(datetime.timezone.utc)
+    return moment.date()
+
+
+def day_heading(day: datetime.date) -> str:
+    return f"{day.day} {MONTHS[day.month - 1]} {day.year}"
+
+
+def parse_day(heading: str) -> datetime.date | None:
+    m = re.match(r"^(\d{1,2}) (\w+) (\d{4})$", heading.strip())
+    if not m or m.group(2) not in MONTHS:
+        return None
+    try:
+        return datetime.date(int(m.group(3)), MONTHS.index(m.group(2)) + 1, int(m.group(1)))
+    except ValueError:
+        return None
+
+
+def pr_entry(pr: dict) -> dict | None:
+    """A PR's changelog entry (summary, technical, upgrading, group,
+    people), or None when it gets none."""
+    title = str(pr.get("title") or "").strip()
+    if is_release_plumbing(title):
+        return None
+    labels = label_names(pr)
+    if labels & SKIP_LABELS:
+        return None
+    lines = changelog_lines(pr.get("body"))
+    if lines == [] or (lines is None and labels & QUIET_LABELS):
+        return None
+    fields: dict[str, str] = {}
+    text: list[str] = []
+    for line in lines or []:
+        found = field_of(line)
+        if found:
+            # `Done by:` comes from the PR's author, not from the body.
+            if found[0] != "done by" and found[1]:
+                fields.setdefault(found[0], found[1])
+        else:
+            text.append(line)
+    summary = " ".join(text).strip() or title_summary(title)
+    upgrading = fields.get("upgrading", "")
+    if "breaking" in labels and not upgrading:
+        upgrading = f"this is a breaking change (#{pr['number']})."
+    who = person(pr)
+    return {
+        "summary": summary,
+        "technical": fields.get("technical", ""),
+        "upgrading": upgrading,
+        "group": fields.get("group", "").lower(),
+        "people": [who] if who else [],
+    }
+
+
+def group_entries(prs: list[dict]) -> dict[datetime.date, list[dict]]:
+    """Changelog entries by merge day (UTC) for these PRs. In a day, PRs
+    that name the same `Group:` fold into one entry: the first PR's text
+    wins, and each person is listed once. Entries run newest first."""
+    days: dict[datetime.date, list[dict]] = {}
+    groups: dict[tuple[datetime.date, str], dict] = {}
+    for pr in sorted(prs, key=lambda p: (str(p.get("mergedAt") or ""), p["number"])):
+        entry = pr_entry(pr)
+        if entry is None:
             continue
-        labels = label_names(pr)
-        if labels & LEFT_OUT_LABELS and not labels & set(SECTION_OF_LABEL):
+        day = merge_day(pr)
+        key = (day, entry["group"])
+        if entry["group"] and key in groups:
+            first = groups[key]
+            for field in ("technical", "upgrading"):
+                first[field] = first[field] or entry[field]
+            first["people"] += [p for p in entry["people"] if p not in first["people"]]
             continue
-        if "changelog:skip" in labels:
-            continue
-        section = next((SECTION_OF_LABEL[l] for l in sorted(labels) if l in SECTION_OF_LABEL), "Changed")
-        lines = changelog_lines(pr.get("body"))
-        if lines == []:
-            continue
-        prefix = "**Breaking:** " if "breaking" in labels else ""
-        for line in lines or [title]:
-            grouped.setdefault(section, []).append(f"- {prefix}{line} (#{pr['number']})")
-    return grouped
+        if entry["group"]:
+            groups[key] = entry
+        days.setdefault(day, []).append(entry)
+    return {day: list(reversed(entries)) for day, entries in days.items()}
+
+
+def render_entry(entry: dict) -> str:
+    lines = [f"- {entry['summary']}"]
+    if entry["technical"]:
+        lines.append(f"  Technical: {entry['technical']}")
+    if entry["upgrading"]:
+        lines.append(f"  Upgrading: {entry['upgrading']}")
+    if entry["people"]:
+        lines.append(f"  Done by: {', '.join(entry['people'])}")
+    return "\n".join(lines)
+
+
+def render_days(days: dict[datetime.date, list[dict]]) -> str:
+    """`### D Month YYYY` per day, newest day first."""
+    return "\n\n".join(
+        f"### {day_heading(day)}\n\n" + "\n".join(render_entry(e) for e in days[day])
+        for day in sorted(days, reverse=True)
+        if days[day]
+    )
 
 
 def merged_prs(prs_json: Path, since: str | None, until: str = "HEAD") -> list[dict]:
@@ -426,39 +561,44 @@ def merged_prs(prs_json: Path, since: str | None, until: str = "HEAD") -> list[d
     return taken
 
 
-def pr_entries(prs_json: Path, last_tag: str | None) -> dict[str, list[str]]:
+def pr_entries(prs_json: Path, last_tag: str | None) -> dict[datetime.date, list[dict]]:
     return group_entries(merged_prs(prs_json, last_tag))
 
 
-def render_sections(grouped: dict[str, list[str]]) -> str:
-    return "\n\n".join(f"### {s}\n\n" + "\n".join(grouped[s]) for s in SECTIONS if grouped.get(s))
-
-
-def merge_sections(body: str, grouped: dict[str, list[str]]) -> str:
-    """Adds each section's lines to the hand-written ``body``: after its
-    own `### Section` list when it has one, else as a new section in Keep a
-    Changelog's order."""
-    for section in SECTIONS:
-        lines = grouped.get(section)
-        if not lines:
-            continue
-        bullets = "\n".join(lines)
-        found = re.search(rf"^### {section}[^\n]*(?:\n|\Z)", body, re.MULTILINE)
-        if found:
-            after = body[found.end() :]
-            nxt = re.search(r"^### ", after, re.MULTILINE)
-            cut = found.end() + (nxt.start() if nxt else len(after))
-            body = body[:cut].rstrip() + "\n" + bullets + "\n\n" + body[cut:].lstrip()
-            continue
-        # Before the first later section, else at the end.
-        later = [m for m in re.finditer(r"^### (\w+)", body, re.MULTILINE)
-                 if m.group(1) in SECTIONS and SECTIONS.index(m.group(1)) > SECTIONS.index(section)]
-        block = f"### {section}\n\n{bullets}\n\n"
-        if later:
-            body = body[: later[0].start()] + block + body[later[0].start() :]
+def merge_days(body: str, days: dict[datetime.date, list[dict]]) -> str:
+    """Adds the generated days to the hand-written ``body`` (what was under
+    `## [Unreleased]`). A day the body already has is kept as written, and
+    nothing is generated for it: that is how a day is edited by hand. The
+    days come newest first; other `###` blocks (a short `### Upgrading`)
+    follow them, and text before the first heading stays first."""
+    parts = re.split(r"^(?=### )", body.strip(), flags=re.MULTILINE)
+    preamble = parts.pop(0).strip() if parts and not parts[0].startswith("### ") else ""
+    dated: dict[datetime.date, str] = {}
+    other: list[str] = []
+    for block in parts:
+        day = parse_day(block.split("\n", 1)[0][4:])
+        if day and day not in dated:
+            dated[day] = block.strip()
         else:
-            body = (body.rstrip() + "\n\n" if body.strip() else "") + block
-    return body.strip()
+            other.append(block.strip())
+    for day, entries in days.items():
+        if day not in dated and entries:
+            dated[day] = render_days({day: entries})
+    blocks = [preamble] + [dated[d] for d in sorted(dated, reverse=True)] + other
+    return "\n\n".join(b for b in blocks if b)
+
+
+def overall_paragraph(overall: str | None, body: str) -> tuple[str, str]:
+    """(the `**Overall:**` paragraph, the body without one). A summary
+    given to the release wins over one written under [Unreleased] ahead of
+    time; with neither, the placeholder."""
+    found = re.match(r"^\*\*Overall:\*\*.*?(?:\n\s*\n|\Z)", body.strip(), re.DOTALL)
+    written = found.group(0).strip() if found else ""
+    rest = body.strip()[found.end():].strip() if found else body.strip()
+    text = " ".join((overall or "").split())
+    if text:
+        return (text if text.startswith("**Overall:**") else f"**Overall:** {text}"), rest
+    return written or OVERALL_PLACEHOLDER, rest
 
 
 def split_changelog(text: str) -> tuple[str, str, str]:
@@ -471,19 +611,35 @@ def split_changelog(text: str) -> tuple[str, str, str]:
     return text[: match.end()], text[match.end() : end], text[end:]
 
 
-def write_changelog(version: str, date: str, prs_json: Path, last_tag: str | None) -> None:
+def write_changelog(version: str, date: str, prs_json: Path, last_tag: str | None, overall: str | None = None) -> None:
+    """Renames `## [Unreleased]` to `## [V] - DATE`, keeping its days, adds
+    the days of the PRs merged since TAG, puts the `**Overall:**` paragraph
+    first, and opens a new empty `## [Unreleased]` above it."""
     text = CHANGELOG.read_text(encoding="utf-8") if CHANGELOG.exists() else CHANGELOG_HEADER
     if re.search(rf"^## \[{re.escape(version)}\]", text, re.MULTILINE):
         fail(f"CHANGELOG.md already has a section for {version}")
     head, unreleased, rest = split_changelog(text)
-    body = unreleased.strip()
-    grouped = pr_entries(prs_json, last_tag) if last_tag else {}
-    if grouped:
-        body = merge_sections(body, grouped)
-    if not body.strip():
-        body = "No user-facing changes."
-    section = f"## [{version}] - {date}\n\n{body.strip()}\n\n"
+    summary, unreleased = overall_paragraph(overall, unreleased)
+    days = pr_entries(prs_json, last_tag) if last_tag else {}
+    body = merge_days(unreleased, days) or "No user-facing changes."
+    section = f"## [{version}] - {date}\n\n{summary}\n\n{body.strip()}\n\n"
     CHANGELOG.write_text(f"{head}\n{section}{rest}".rstrip() + "\n", encoding="utf-8")
+
+
+def check_section(version: str) -> list[str]:
+    """What is wrong with the `## [V]` section of CHANGELOG.md: it must
+    exist, have a written `**Overall:**` paragraph first, and day headings
+    of the form `### D Month YYYY`."""
+    text = CHANGELOG.read_text(encoding="utf-8") if CHANGELOG.exists() else ""
+    if not re.search(rf"^## \[{re.escape(version)}\] - \d{{4}}-\d{{2}}-\d{{2}}$", text, re.MULTILINE):
+        return [f"no `## [{version}] - YYYY-MM-DD` heading in CHANGELOG.md"]
+    section = changelog_section(version)
+    problems = []
+    if not section.startswith("**Overall:**"):
+        problems.append(f"the {version} section does not start with an `**Overall:**` paragraph")
+    elif section.startswith(OVERALL_PLACEHOLDER) or "TODO" in section.split("\n\n", 1)[0]:
+        problems.append(f"the {version} section's `**Overall:**` paragraph is still the placeholder: write it")
+    return problems
 
 
 def changelog_section(version: str) -> str:
@@ -554,6 +710,9 @@ def main() -> None:
     p_log.add_argument("date")
     p_log.add_argument("prs_json", type=Path)
     p_log.add_argument("--last-tag")
+    p_log.add_argument("--overall")
+    p_check = sub.add_parser("check-section")
+    p_check.add_argument("version")
     p_sec = sub.add_parser("section")
     p_sec.add_argument("version")
     p_roll = sub.add_parser("rolling-assets")
@@ -574,7 +733,14 @@ def main() -> None:
     elif args.command == "set-version":
         set_version(args.version)
     elif args.command == "changelog":
-        write_changelog(args.version, args.date, args.prs_json, args.last_tag or None)
+        write_changelog(args.version, args.date, args.prs_json, args.last_tag or None, args.overall or None)
+    elif args.command == "check-section":
+        problems = check_section(args.version)
+        for problem in problems:
+            print(f"error: {problem}", file=sys.stderr)
+        if problems:
+            sys.exit(1)
+        print(f"The {args.version} section of CHANGELOG.md is ready.")
     elif args.command == "section":
         print(changelog_section(args.version))
     elif args.command == "rolling-assets":
@@ -585,7 +751,7 @@ def main() -> None:
             if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
                               cwd=ROOT, capture_output=True).returncode != 0:
                 fail(f"{ref} is no commit, tag or branch here")
-        print(render_sections(group_entries(merged_prs(args.prs_json, args.since or None, args.until))))
+        print(render_days(group_entries(merged_prs(args.prs_json, args.since or None, args.until))))
 
 
 if __name__ == "__main__":
