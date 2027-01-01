@@ -2,14 +2,14 @@
 //! itself, with no MCP.
 //!
 //! - **Which.** The thread's `svc/tools` entries named `<plugin>.<tool>`,
-//!   read again at the start of each turn ([`PluginTools::list`]), so a
+//!   read again at the start of each turn ([`PluginToolSource::list`]), so a
 //!   plugin that starts or stops changes the next turn's tools.
 //! - **Names.** The Messages API takes no dot in a tool name, so the model
 //!   sees `<plugin>_<tool>`, the name the MCP endpoint gives too. Events,
 //!   approval requests and results carry the H7 name.
 //! - **Gate.** Each call is an approval request the thread's gate answers
 //!   with `Input::Approval`, as any tool call is. Only then does the
-//!   engine run it ([`PluginTools::invoke`]).
+//!   engine run it ([`PluginToolSource::invoke`]).
 //! - **Errors.** A failed run or a denial reaches the model worded by its
 //!   class ([`h7_svc_tools::model_text`]), never with the next step
 //!   written for people.
@@ -26,7 +26,7 @@ pub const MAX_WIRE_NAME: usize = 64;
 
 /// The thread's plugin tools: `svc/tools` in the server, bound to one
 /// thread. A backend switch gives the new session the same source.
-pub trait PluginTools: std::fmt::Debug + Send + Sync + 'static {
+pub trait PluginToolSource: std::fmt::Debug + Send + Sync + 'static {
     /// The thread's plugin tools, each named `<plugin>.<tool>`.
     fn list(&self) -> BoxFuture<'_, Result<Vec<ApiTool>, H7Error>>;
 

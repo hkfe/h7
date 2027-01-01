@@ -480,8 +480,6 @@ fn a_log_that_is_not_the_catalogs_is_an_address_error_with_no_ops() {
     assert!(matches!(err, DeriveError::Address(_)), "{err:?}");
 }
 
-/// The provider facts land on its node when the backend gave them; an old
-/// entry without them leaves them unset, which reads as false.
 /// How the provider's agent gets plugin tools (plugin API v3 14.1): a
 /// thread on a `none` provider shows its plugin tools as not available.
 #[test]
@@ -522,6 +520,8 @@ fn a_provider_says_how_its_agent_gets_plugin_tools() {
     );
 }
 
+/// The provider facts land on its node when the backend gave them; an old
+/// entry without them leaves them unset, which reads as false.
 #[test]
 fn takes_over_and_default_are_written_on_the_provider_node() {
     let node = "h7://you/laptop/catalog/main/provider/claude";

@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 
 use crate::ApiBackend;
 use crate::codes as api_codes;
-use crate::plugin::{self, PluginTools, wire_name};
+use crate::plugin::{self, PluginToolSource, wire_name};
 use crate::request::{ApiMessage, ApiTool, ApiTurn, AssistantBlock, Effort, UserBlock, build};
 use crate::stream::{Finished, StopReason, StreamMapper, ToolUse, cost_usd};
 use crate::transport::{HttpError, open_stream};
@@ -51,7 +51,7 @@ pub struct ApiConfig {
     pub tools: Vec<ApiTool>,
     /// The thread's plugin tools, which H7 runs itself and gates each call
     /// of (plugin API v3 14.1). `None` offers none.
-    pub plugins: Option<Arc<dyn PluginTools>>,
+    pub plugins: Option<Arc<dyn PluginToolSource>>,
     pub retries: u32,
     pub backoff: Duration,
     pub channel: usize,
@@ -478,7 +478,7 @@ struct ApiRun {
     model: ModelSpec,
     model_name: watch::Sender<String>,
     schemas: BTreeMap<String, jsonschema::Validator>,
-    plugins: Option<Arc<dyn PluginTools>>,
+    plugins: Option<Arc<dyn PluginToolSource>>,
     /// This turn's plugin tools, by `<plugin>_<tool>`.
     plugin_tools: BTreeMap<String, Offered>,
     client: anthropic::Client,
@@ -948,9 +948,14 @@ impl ApiRun {
             };
             match invalid {
                 Some(why) => {
+                    // A plugin tool goes by its H7 name, not the wire name.
+                    let shown = match self.plugin_tools.get(&call.name) {
+                        Some(offered) => offered.h7.as_str(),
+                        None => call.name.as_str(),
+                    };
                     let text = format!(
-                        "{} ({}) was called with input its schema refuses: {why}",
-                        call.name, call.id
+                        "{shown} ({}) was called with input its schema refuses: {why}",
+                        call.id
                     );
                     self.emit(EventBody::warn(api_codes::API_TOOL_INPUT, text))
                         .await;
@@ -993,13 +998,18 @@ impl ApiRun {
         }
         let mut interrupt = self.interrupt.clone();
         let mut ended = None;
+        // Inputs that came while a plugin tool ran, answered in order.
+        let mut pending: VecDeque<Ctl> = VecDeque::new();
         while results.len() < calls.len() {
-            let msg = tokio::select! {
-                msg = ctl.recv() => msg,
-                _ = interrupt.changed() => {
-                    ended = Some((TurnEnd::new(TurnStatus::Interrupted), self.stopping()));
-                    break;
-                }
+            let msg = match pending.pop_front() {
+                Some(msg) => Some(msg),
+                None => tokio::select! {
+                    msg = ctl.recv() => msg,
+                    _ = interrupt.changed() => {
+                        ended = Some((TurnEnd::new(TurnStatus::Interrupted), self.stopping()));
+                        break;
+                    }
+                },
             };
             match msg {
                 None | Some(Ctl::Stop) => {
@@ -1040,10 +1050,14 @@ impl ApiRun {
                     let Some((h7, input)) = asking.remove(&request_id) else {
                         continue;
                     };
-                    let ran = self.run_plugin_tool(&request_id, &h7, input, approval);
-                    let Some((content, is_error)) = ran.await else {
-                        ended = Some((TurnEnd::new(TurnStatus::Interrupted), self.stopping()));
-                        break;
+                    let ran =
+                        self.run_plugin_tool(&request_id, &h7, input, approval, ctl, &mut pending);
+                    let (content, is_error) = match ran.await {
+                        Ok(done) => done,
+                        Err(stop) => {
+                            ended = Some((TurnEnd::new(TurnStatus::Interrupted), stop));
+                            break;
+                        }
                     };
                     let body = EventBody::ToolResult {
                         id: request_id.clone(),
@@ -1064,6 +1078,14 @@ impl ApiRun {
                 }
             }
         }
+        // The wait ended early: inputs still held are answered as they
+        // would be between turns.
+        for msg in pending {
+            if let Ctl::Input(input, reply) = msg {
+                let result = self.idle_input(input).await;
+                let _ = reply.send(result);
+            }
+        }
         let blocks = calls
             .iter()
             .map(|c| {
@@ -1081,18 +1103,22 @@ impl ApiRun {
 
     /// Runs plugin tool `h7` for call `id` as the gate decided: its output
     /// and whether it is an error, each error worded for the model by its
-    /// class. `None` when an interrupt ends the run.
+    /// class. `Err` when an interrupt, a stop or a closed channel ends the
+    /// run, with whether to stop. Other inputs that come meanwhile go to
+    /// `pending`.
     async fn run_plugin_tool(
         &mut self,
         id: &str,
         h7: &str,
         input: Value,
         approval: Approval,
-    ) -> Option<(String, bool)> {
+        ctl: &mut mpsc::Receiver<Ctl>,
+        pending: &mut VecDeque<Ctl>,
+    ) -> Result<(String, bool), bool> {
         let input = match approval {
             Approval::Allow => input,
             Approval::AllowEdited(edited) => edited,
-            Approval::Deny(why) => return Some((plugin::denied(&why), true)),
+            Approval::Deny(why) => return Ok((plugin::denied(&why), true)),
         };
         // An edited input is checked again against the tool's schema.
         let wire = wire_name(h7).unwrap_or_default();
@@ -1102,21 +1128,29 @@ impl ApiRun {
             let text = format!("{h7} ({id}) was allowed with input its schema refuses: {why}");
             self.emit(EventBody::warn(api_codes::API_TOOL_INPUT, text))
                 .await;
-            return Some((format!("Invalid input: {why}"), true));
+            return Ok((format!("Invalid input: {why}"), true));
         }
         let Some(plugins) = self.plugins.clone() else {
             let err = H7Error::new(
                 codes_h7::TOOLS_FAILED,
                 format!("{h7} has nothing to run it"),
             );
-            return Some((plugin::failed(&err), true));
+            return Ok((plugin::failed(&err), true));
         };
         let mut interrupt = self.interrupt.clone();
-        let ran = tokio::select! {
-            ran = plugins.invoke(h7, &input) => ran,
-            _ = interrupt.changed() => return None,
+        let run = plugins.invoke(h7, &input);
+        tokio::pin!(run);
+        let ran = loop {
+            tokio::select! {
+                ran = &mut run => break ran,
+                _ = interrupt.changed() => return Err(self.stopping()),
+                msg = ctl.recv() => match msg {
+                    None | Some(Ctl::Stop) => return Err(true),
+                    Some(other) => pending.push_back(other),
+                },
+            }
         };
-        Some(match ran {
+        Ok(match ran {
             Ok(done) => done,
             Err(e) => (plugin::failed(&e), true),
         })

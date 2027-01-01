@@ -9,7 +9,7 @@ use std::time::Duration;
 use anthropic::transport::mock::{InstantSleep, MockHttpClient};
 use h7_backend_api::engine::{ApiConfig, ApiEngine};
 use h7_backend_api::transport::{ApiKey, ClientOptions, client_builder};
-use h7_backend_api::{ApiBackend, ApiTool, PluginTools, api_tool, codes as api_codes};
+use h7_backend_api::{ApiBackend, ApiTool, PluginToolSource, api_tool, codes as api_codes};
 use h7_backend_contract::{Approval, Backend, EventBody, TurnStatus};
 use h7_backend_runtime::rate::RateGate;
 use h7_backend_runtime::{BoxFuture, Engine, Input, SessionEvent};
@@ -44,7 +44,7 @@ impl Fake {
     }
 }
 
-impl PluginTools for Fake {
+impl PluginToolSource for Fake {
     fn list(&self) -> BoxFuture<'_, Result<Vec<ApiTool>, H7Error>> {
         Box::pin(async move {
             if self.list_fails {
@@ -100,7 +100,7 @@ fn client(mock: &MockHttpClient) -> anthropic::Client {
 
 fn spawn(
     mock: &MockHttpClient,
-    plugins: Option<Arc<dyn PluginTools>>,
+    plugins: Option<Arc<dyn PluginToolSource>>,
 ) -> (ApiEngine, Receiver<SessionEvent>) {
     let backend = ApiBackend::new().unwrap();
     let mut config = ApiConfig::new(&backend, MODEL, "work");

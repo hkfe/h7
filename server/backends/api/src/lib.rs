@@ -16,7 +16,7 @@ pub mod transport;
 
 pub use backend::{ApiBackend, MANIFEST};
 pub use catalog::{models_from_page, models_offered};
-pub use plugin::{PluginTools, api_tool};
+pub use plugin::{PluginToolSource, api_tool};
 pub use request::{
     ApiMessage, ApiTool, ApiTurn, AssistantBlock, BuildError, Effort, UserBlock, build,
 };
