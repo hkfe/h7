@@ -103,6 +103,74 @@ fn the_hook_driver_returns_each_verdict_the_handler_gives() {
 }
 
 #[test]
+fn two_plugins_call_across_with_production_gates() {
+    let report = run(&fixture("consumer"), None).unwrap();
+    assert_eq!(report.failed, 0, "{}", report.text());
+    assert_eq!(
+        names(&report),
+        [
+            "cross > across plugins > calls the provider's exports the real way",
+            "cross > across plugins > gets the provider's failure with its code",
+            "cross > across plugins > refuses a plugin it did not declare, with a code",
+            "cross > across plugins > loads the plugin under test once when the spec names it",
+            "cross > dependencies > does not start without its dependency",
+            "cross > dependencies > does not start when the provider's version is out of range",
+            "cross > dependencies > does not start when the provider exports another version",
+            "cross > live exports > fails a provider that exports a live value at load",
+            "cross > loading > refuses a plugin it cannot find",
+            "cross > loading > refuses two plugins of one name",
+        ]
+    );
+}
+
+/// The plugins under plugins/ that must start on this H7 (as `gates.py
+/// starts`) and export or depend on another, by name.
+fn repo_plugins_that_cross() -> Vec<String> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let text = std::fs::read_to_string(root.join("registry.toml")).unwrap();
+    let registry: toml::Table = text.parse().unwrap();
+    let mut names: Vec<String> = registry
+        .get("plugins")
+        .and_then(|v| v.as_table())
+        .into_iter()
+        .flatten()
+        .filter(|(_, entry)| {
+            entry
+                .as_table()
+                .is_some_and(|e| !e.contains_key("removed") && !e.contains_key("incompatible"))
+        })
+        .filter_map(|(name, _)| {
+            let text = std::fs::read_to_string(root.join(name).join("plugin.toml")).ok()?;
+            let manifest: toml::Table = text.parse().unwrap();
+            let crosses = manifest.contains_key("exports") || manifest.contains_key("dependencies");
+            crosses.then(|| name.clone())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Every repo plugin with `[exports]` or `[dependencies]` has a spec that
+/// crosses the boundary: the fixture `cross-<name>` loads it beside a
+/// plugin of its own and calls across (plugin API v3 spec 13.2).
+#[test]
+fn every_repo_plugin_that_exports_or_depends_is_called_across() {
+    let names = repo_plugins_that_cross();
+    assert!(!names.is_empty(), "no repo plugin exports or depends");
+    for name in names {
+        let dir = fixture(&format!("cross-{name}"));
+        assert!(
+            dir.join("plugin.toml").is_file(),
+            "{name} has [exports] or [dependencies]: add tests/fixtures/plugin_test/cross-{name}, \
+             a plugin whose spec loads it with H7Test.new({{ Plugins = {{ \"{name}\" }} }})"
+        );
+        let report = run(&dir, None).unwrap();
+        assert!(report.passed > 0, "cross-{name} has no passing case");
+        assert_eq!(report.failed, 0, "cross-{name}: {}", report.text());
+    }
+}
+
+#[test]
 fn a_failing_case_is_reported_with_why() {
     let report = run(&fixture("failing"), None).unwrap();
     assert_eq!((report.passed, report.failed), (1, 2), "{}", report.text());
