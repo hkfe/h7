@@ -8,7 +8,7 @@
 [service]
 name = "Tree"
 key = "tree"
-version = "1.10.0"
+version = "1.11.0"
 doc = "State tree node types and the entries it derives from logs."
 
 [types.Value]
@@ -137,6 +137,9 @@ ended_reason = { n = 24, type = "thread.TurnStatus?", visibility = "replicated",
 route = { n = 25, type = "thread.Route?", visibility = "replicated", doc = "The applied route: what runs the thread's turns now." }
 pending_route = { n = 26, type = "thread.Route?", visibility = "replicated", doc = "The route waiting for the turn to end. Unset when none waits." }
 history_tokens = { n = 27, type = "u64?", visibility = "replicated", doc = "H7's estimate of the whole history as a seed, so a picker can say how much a move sends. A fork counts only its own log: the seed also sends what it inherited." }
+# The turn running now (plugin API v3 8.5): the seq of its turn_started,
+# cleared by turn_ended. The plugin host stamps a ThreadEvent from it.
+turn = { n = 28, type = "u64?", visibility = "replicated", doc = "The seq of the running turn's turn_started. Unset outside a turn." }
 
 [nodes.Context]
 doc = "A context chip the thread's next message takes (thread.attach_context)."

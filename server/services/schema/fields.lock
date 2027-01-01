@@ -5338,6 +5338,26 @@ prefix = 1
 limit = "u32"
 prefix = "address?"
 
+[messages."h7.svc.threads.ThreadEvent".live]
+at_ms = 5
+backend = 6
+body = 7
+kind = 4
+seq = 2
+thread = 1
+turn = 3
+
+[messages."h7.svc.threads.ThreadEvent".retired]
+
+[messages."h7.svc.threads.ThreadEvent".types]
+at_ms = "time"
+backend = "string?"
+body = "bytes"
+kind = "string"
+seq = "u64"
+thread = "address"
+turn = "u64?"
+
 [messages."h7.svc.threads.ThreadInfo".live]
 address = 1
 cwd = 6
@@ -5961,6 +5981,7 @@ status = 2
 tier = 9
 title = 1
 tokens = 3
+turn = 28
 updated_ms = 7
 
 [messages."h7.svc.tree.ThreadNode".retired]
@@ -5992,6 +6013,7 @@ status = "string"
 tier = "string?"
 title = "string"
 tokens = "u64"
+turn = "u64?"
 updated_ms = "time"
 
 [messages."h7.svc.tree.ThreadView".live]
@@ -6020,6 +6042,7 @@ status = 2
 tier = 9
 title = 1
 tokens = 3
+turn = 28
 updated_ms = 7
 
 [messages."h7.svc.tree.ThreadView".retired]
@@ -6050,6 +6073,7 @@ status = "string"
 tier = "string?"
 title = "string"
 tokens = "u64"
+turn = "u64?"
 updated_ms = "time"
 
 [messages."h7.svc.tree.Value".live]
