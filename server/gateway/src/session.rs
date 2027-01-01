@@ -13,6 +13,7 @@ use h7_services_api::rt::{self, Coalesce, Dispatched, RemoteInfo, RemoteKind};
 use h7_statetree::Value;
 use h7_statetree::image::Mark;
 use h7_statetree::summary::{Summary, summarize};
+use h7_statetree::traits::TreeRead;
 use h7_warden::{Admitted, Checked};
 use prost::Message;
 use tokio::sync::mpsc;
@@ -24,7 +25,7 @@ use crate::codec::{self, Inbound, Open, pb::diagnostics as d, pb::gateway as g, 
 use crate::deliver::{Declined, Reported};
 use crate::gateway::{OpenStream, Shared};
 use crate::logsub::{LogSub, check_marks};
-use crate::prompt::Answer;
+use crate::prompt::{Answer, BadAnswer, check_answer};
 use crate::queue::{Flush, SendQueue};
 use crate::rate::{Limiters, TokioClock};
 use crate::remotes::{RemoteCtx, from_client, rate_of, remote_id, to_client};
@@ -893,11 +894,16 @@ impl Session {
             .prompt
             .parse()
             .map_err(|_| GatewayError::PromptUnknown(a.prompt.clone()))?;
-        match self
+        // The tree before the desk's book, the order the desk's scan takes.
+        let tree = self.shared.replicator.read();
+        let r = self
             .shared
             .desk
-            .answer(&prompt, &self.client, a.answer, self.now_ms())
-        {
+            .answer(&prompt, &self.client, a.answer, self.now_ms(), |answer| {
+                check_prompt_answer(&*tree, &prompt, answer)
+            });
+        drop(tree);
+        match r.map_err(|e| GatewayError::BadRequest(e.to_string()))? {
             Answer::Won { .. } => Ok(g::AnswerPromptRemoteReply { won: true }.encode_to_vec()),
             Answer::AlreadyAnswered => Err(GatewayError::PromptAnswered),
             Answer::Expired => Err(GatewayError::PromptExpired),
@@ -944,4 +950,21 @@ impl Drop for Session {
             self.shared.streams.close(&self.client, *id);
         }
     }
+}
+
+/// Checks an answer against the Prompt node's `form`, `choices` and
+/// `pattern` ([`check_answer`]). A paged ask's ids are not in the node.
+fn check_prompt_answer(
+    tree: &impl TreeRead,
+    prompt: &Address,
+    answer: &str,
+) -> Result<(), BadAnswer> {
+    let form = tree.get(prompt, "form").and_then(Value::as_i64);
+    let pattern = tree.get(prompt, "pattern").and_then(Value::as_str);
+    let choices: Vec<&str> = match tree.get(prompt, "choices") {
+        Some(Value::List(ids)) => ids.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    };
+    let paged = tree.get(prompt, "source").and_then(Value::as_str).is_some();
+    check_answer(form, (!paged).then_some(&choices[..]), pattern, answer)
 }

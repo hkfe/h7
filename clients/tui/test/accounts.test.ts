@@ -62,22 +62,22 @@ function choose(world: World, name: string) {
 }
 
 describe("the status line", () => {
-  test("names the account beside its limits, and only when the provider has more than one", async () => {
+  test("names the account only when the provider has more than one", async () => {
     const world = await on("claude", [MAIN, account("codex", "Main"), account("codex.k7fm2q9x", "Work")])
-    say(world.gw, { kind: "limits", session: 0.42, weekly: 0.18, limited: false })
-    await waitFor(() => world.app.usageLimits?.session === 0.42, "the limits")
-    expect(status(world)).toBe("5h 42% · week 18%")
+    expect(status(world)).toBe("")
     world.book.list = ACCOUNTS
     world.book.changed()
-    await waitFor(() => status(world) === "Main · 5h 42% · week 18%", "the name")
+    await waitFor(() => status(world) === "Main", "the name")
   })
 
   test("follows a move at once, and drops the limits of the account it left", async () => {
     const world = await on("claude")
     say(world.gw, { kind: "limits", session: 0.42, limited: false })
-    await waitFor(() => status(world) === "Main · 5h 42%", "Main")
+    await waitFor(() => world.app.usageLimits?.session === 0.42, "the limits")
+    expect(status(world)).toBe("Main")
     say(world.gw, { kind: "swapped", from: "claude", backend: WORK })
-    await waitFor(() => status(world) === "Work", "Work, with no limits")
+    await waitFor(() => status(world) === "Work", "Work")
+    expect(world.app.usageLimits).toBeUndefined()
   })
 
   test("shows a new name, and that the account was removed", async () => {
@@ -533,7 +533,7 @@ test("a limit names no other account and opens nothing", async () => {
   const world = await on(WORK)
   say(world.gw, { kind: "limits", session: 1, limited: true })
   await waitFor(() => world.app.usageLimits?.limited === true, "the limit")
-  expect(status(world)).toBe("Work · limited")
+  expect(status(world)).toBe("Work")
   expect(words(world)).not.toMatch(/Main|Lab|\/account/)
   expect(world.app.picker).toBeUndefined()
 })

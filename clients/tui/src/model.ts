@@ -24,7 +24,9 @@ export type ClientMessage =
   | { "type": "sessions.list", id: number }
   | { "type": "commands.list", id: number, session_id?: string, cwd: string }
   | { "type": "command.run", id: number, session_id?: string, cwd: string, name: string, args: string }
-  | { "type": "ui.reply", id: number, ui_id: string, value: number | null, text?: string }
+  | { "type": "ui.reply", id: number, ui_id: string, value: number | null, text?: string, values?: Array<number> }
+  | { "type": "ui.highlight", id: number, ui_id: string, value: number }
+  | { "type": "ui.query", id: number, ui_id: string, text: string }
   | { "type": "ui.form.reply", id: number, ui_id: string, rev: string, op: FormOp, values?: Record<string, unknown> }
   | { "type": "ui.load", id: number, cwd: string }
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
@@ -93,7 +95,7 @@ export type RouteTone = "route" | "pending" | "seed" | "summary"
 export type UiPiece =
   | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span>, slot?: Slot }
   | { "kind": "notice", text: string, level: Level, problem?: ShownProblem }
-  | { "kind": "pick", title: string, options: Array<PickOption>, text?: boolean, placeholder?: string, answer?: string }
+  | { "kind": "pick", title: string, options: Array<PickOption>, text?: boolean, placeholder?: string, answer?: string, multi?: boolean, pattern?: string, preview?: AskPreview, provider?: AskPreview }
   | { "kind": "panel", key: string, title: string, lines: Array<Array<Span>> }
   | { "kind": "action", name: Action, arg?: string, session_id?: string, back?: string }
   | { "kind": "theme", name: string, colors: Record<string, string> }
@@ -104,6 +106,8 @@ export type UiPiece =
   | { "kind": "form", key: string, title: string, fields: Array<FormField>, note?: string, rev: string }
   | { "kind": "close", key: string }
   | { "kind": "answered", ui_id: string }
+  /** The picker provider drawing an ask failed: the window draws its own rows for it from now on. */
+  | { "kind": "pick_native", ui_id: string }
   | { "kind": "label", target: string, text: string, style?: Style }
   | { "kind": "words", words: Array<string>, every_ms?: number, style?: Style }
   | { "kind": "view", op: IntentOp, key: string, view: IntentView }
@@ -137,6 +141,7 @@ export type IntentView =
   | { kind: "plugins" }
   | { kind: "help" }
   | { kind: "log", plugin: string, lines: Array<string> }
+  | { kind: "pack" }
 
 /** A meaning, not a colour (intents.Tone). */
 export type Tone = "normal" | "ok" | "warn" | "error"
@@ -268,6 +273,20 @@ export type PickOption = {
   label: string,
   description?: string,
   current?: boolean,
+  /** The heading it is listed under. */
+  group?: string,
+  /** More words the filter finds it by. */
+  keywords?: Array<string>,
+};
+
+/**
+ * A plugin's mount drawn with an ask: a preview beside its choices, or a
+ * picker provider's mount in place of them (plugin API v3 9.3). It hears
+ * the highlighted choice.
+ */
+export type AskPreview = {
+  plugin: string,
+  mount: string,
 };
 
 export type Span = {

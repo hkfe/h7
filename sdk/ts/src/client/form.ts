@@ -39,6 +39,8 @@ export interface ListChoice {
   help: string
   enabled?: boolean
   reason?: string
+  /** More words the filter finds it by (an ask choice's keywords). */
+  keywords?: readonly string[]
 }
 
 /** What a choice list is over: a choice Option, or models put in the same shape. */
@@ -75,6 +77,7 @@ const rowOf = (c: ListChoice | Choice): ListChoice => {
   const row: ListChoice = { value: c.value, label: c.label, help: c.help }
   if ("enabled" in c && c.enabled !== undefined) row.enabled = c.enabled
   if ("reason" in c && c.reason !== undefined) row.reason = c.reason
+  if ("keywords" in c && c.keywords !== undefined && c.keywords.length > 0) row.keywords = c.keywords
   return row
 }
 
@@ -128,11 +131,11 @@ export class ChoiceList {
     return this.text
   }
 
-  /** The choices that match the filter (label, value or help, any case), in the server's order. */
+  /** The choices that match the filter (label, value, help or keywords, any case), in the server's order. */
   get choices(): ListChoice[] {
     const f = this.text.toLowerCase()
     if (f === "") return [...this.all]
-    return this.all.filter((c) => c.label.toLowerCase().includes(f) || c.value.toLowerCase().includes(f) || c.help.toLowerCase().includes(f))
+    return this.all.filter((c) => [c.label, c.value, c.help, ...(c.keywords ?? [])].some((w) => w.toLowerCase().includes(f)))
   }
 
   /** The place of the highlighted choice in `choices`. */

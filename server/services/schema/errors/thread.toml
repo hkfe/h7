@@ -85,6 +85,15 @@ severity = "error"
 fixer = "person"
 retry = "no"
 
+[errors.thread_rule_backend_bound]
+title = "An approval rule matches only one backend's tool"
+next = "write the rule as a kind rule, such as run(git push*) or edit(**/.env)"
+doc = "A deny or ask rule names a tool by the name one backend gives it, and that name is not one H7 reads as a kind (Bash as run, Write as edit and create). It keeps matching that name only, so it stops working after the thread moves to another backend. Shown once per rule."
+class = "config"
+severity = "warn"
+fixer = "person"
+retry = "no"
+
 [errors.rule_save_failed]
 title = "An approval rule could not be saved"
 next = "the approval still counts for this session; check the disk, then approve again"

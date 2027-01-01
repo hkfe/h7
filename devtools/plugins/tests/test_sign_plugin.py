@@ -214,7 +214,7 @@ class Registry:
         return sp.read_keys(self.keys_path)
 
     def publish(
-        self, previous: Path | None = None, seed=CI_SEED, key_id="ci-test", built=None, scans=None
+        self, previous: Path | None = None, seed=CI_SEED, key_id="ci-test", built=None, scans=None, compat=None
     ) -> tuple[Path, dict]:
         self.runs += 1
         out = self.dir / f"out{self.runs}"
@@ -234,6 +234,7 @@ class Registry:
             out=out,
             built=built,
             scans=scans,
+            compat=compat,
         )
         return out, report
 
@@ -1415,6 +1416,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("permissions: {}", jobs["key"])
         self.assertNotIn("uses:", jobs["key"])
 
+    def test_pack_checks_each_plugin_that_starts_strictly(self):
+        pack = self.jobs()["pack"]
+        self.assertIn('gates.py starts > "$RUNNER_TEMP/starts"', pack)
+        self.assertIn('grep -qxF "plugins/$name" "$RUNNER_TEMP/starts"', pack)
+        self.assertIn("strict=(--strict)", pack)
+        self.assertIn('h7-server plugin check "${strict[@]}" "$dir"', pack)
+        self.assertIn('"$RUNNER_TEMP/packed/$name/check-failed.txt"', pack)
+
     def test_only_the_attest_job_can_mint_an_attestation(self):
         jobs = self.jobs()
         for name, job in jobs.items():
@@ -1551,6 +1560,98 @@ class ScanTest(unittest.TestCase):
                 path.write_text(bad, encoding="utf-8")
                 with self.assertRaisesRegex(sp.SignError, "not a scan results file"):
                     sp.read_scans(path)
+
+
+class CompatTest(unittest.TestCase):
+    """--compat: the weekly compat matrix (plugin API v3 spec 17.8)."""
+
+    MATRIX = {
+        "format": 1,
+        "checked": "2027-01-04",
+        "h7": ["0.4.1", "0.5.0", "0.6.0-dev"],
+        "plugins": {
+            "notes": {
+                "1.0.0": {"0.4.1": "fail", "0.6.0-dev": "pass", "0.5.0": "pass"},
+                "2.0.0": {"0.6.0-dev": "pass"},
+            },
+            "boards": {"0.3.0": {"0.5.0": "timeout"}},
+        },
+    }
+
+    def matrix(self, data) -> Path:
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = folder / "compat.json"
+        path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+        return path
+
+    def test_each_listed_version_gets_the_h7s_it_passed_on(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        add_packed(r.packed, "boards", "0.3.0")
+        out, _ = r.publish(compat=sp.read_compat(self.matrix(self.MATRIX)))
+        versions = {name: p["versions"] for name, p in index_of(out)["plugins"].items()}
+        self.assertEqual(versions["notes"]["1.0.0"]["works_with"], ["0.5.0", "0.6.0-dev"])
+        self.assertEqual(versions["boards"]["0.3.0"]["works_with"], [])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
+    def test_a_published_version_follows_the_matrix_and_an_unlisted_one_keeps_its_own(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        add_packed(r.packed, "boards", "0.3.0")
+        out, _ = r.publish(compat=sp.read_compat(self.matrix(self.MATRIX)))
+        later = {"format": 1, "checked": "2027-01-11", "h7": ["0.6.0"],
+                 "plugins": {"notes": {"1.0.0": {"0.5.0": "pass", "0.6.0": "pass"}}}}
+        out, report = r.publish(previous=out, compat=sp.read_compat(self.matrix(later)))
+        self.assertEqual(report["published"], [])
+        versions = {name: p["versions"] for name, p in index_of(out)["plugins"].items()}
+        self.assertEqual(versions["notes"]["1.0.0"]["works_with"], ["0.5.0", "0.6.0"])
+        self.assertEqual(versions["boards"]["0.3.0"]["works_with"], [])
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+        # Without a matrix nothing changes.
+        out, _ = r.publish(previous=out)
+        self.assertEqual(index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["works_with"], ["0.5.0", "0.6.0"])
+
+    def test_without_a_matrix_no_version_has_works_with(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        out, _ = r.publish()
+        self.assertNotIn("works_with", index_of(out)["plugins"]["notes"]["versions"]["1.0.0"])
+        self.assertIsNone(sp.read_compat(None))
+
+    def test_a_matrix_that_does_not_read_is_refused(self):
+        for bad in ("not json", "[]", '{"format": 2, "plugins": {}}',
+                    '{"format": 1, "plugins": {"notes": {"1.0.0": {"latest": "pass"}}}}'):
+            with self.subTest(bad):
+                with self.assertRaisesRegex(sp.SignError, "compat.json is not a compat matrix"):
+                    sp.read_compat(self.matrix(bad))
+
+    def test_the_cli_publishes_without_a_matrix_that_does_not_read(self):
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0")
+        base = [
+            "publish", "--packed", str(r.packed), "--plugins", str(r.plugins), "--registry", str(r.registry),
+            "--keys", str(r.keys_path), "--key-id", "ci-test", "--key-env", "SIGN_PLUGIN_TEST_SEED",
+            "--stable-version", "0.5.0", "--stable-apis", str(r.stable),
+        ]
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"SIGN_PLUGIN_TEST_SEED": CI_SEED.hex()}):
+            code = sp.main(base + ["--out", str(r.dir / "good"), "--compat", str(self.matrix(self.MATRIX))],
+                           stdout=io.StringIO(), stderr=io.StringIO())
+            self.assertEqual(code, 0)
+            code = sp.main(base + ["--out", str(r.dir / "bad"), "--compat", str(self.matrix("not json"))],
+                           stdout=out, stderr=io.StringIO())
+        self.assertEqual(code, 0)
+        build = index_of(r.dir / "good")["plugins"]["notes"]["versions"]["1.0.0"]
+        self.assertEqual(build["works_with"], ["0.5.0", "0.6.0-dev"])
+        self.assertNotIn("works_with", index_of(r.dir / "bad")["plugins"]["notes"]["versions"]["1.0.0"])
+        self.assertIn("- published notes 1.0.0", out.getvalue())
+        self.assertIn("- works_with not updated: compat.json is not a compat matrix", out.getvalue())
+
+    def test_the_sign_job_passes_the_matrix_when_there_is_one(self):
+        sign = WorkflowTest().jobs()["sign"]
+        self.assertIn('git show FETCH_HEAD:compat.json > "$RUNNER_TEMP/compat.json"', sign)
+        self.assertIn('args+=(--compat "$RUNNER_TEMP/compat.json")', sign)
 
 
 if __name__ == "__main__":

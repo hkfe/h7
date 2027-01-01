@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use h7_backend_contract::{Approval, BackendEvent, EventBody, TurnStatus};
+use h7_backend_contract::{Approval, BackendEvent, EventBody, Precheck, TurnStatus};
 use h7_backend_runtime::codec::{CodecError, EntryCodec};
 use h7_backend_runtime::hot::Children;
 use h7_backend_runtime::mirror::{MirrorState, RecordBody};
@@ -168,7 +168,11 @@ pub struct Seen {
     /// Whether each heat was given a warm state.
     pub warms: Mutex<Vec<bool>>,
     pub inputs: Mutex<Vec<String>>,
+    /// The taint each message was sent with (`send_marked`), in order.
+    pub taints: Mutex<Vec<u32>>,
     pub approvals: Mutex<Vec<(String, Approval)>>,
+    /// The thread's answers to prechecks (Claude's `PreToolUse`).
+    pub prechecks: Mutex<Vec<(String, Precheck)>>,
     /// The thread log's head seq when each approval reached the CLI.
     pub approval_heads: Mutex<Vec<u64>>,
     pub answers: Mutex<Vec<(String, std::collections::BTreeMap<String, String>)>>,
@@ -184,13 +188,17 @@ pub struct Seen {
 /// A backend that answers each user message with one turn: it records
 /// `turn_started` and `turn_ended` (Plan 6B's JSON shape) into the
 /// thread's log and sends the same events on the tap. A message `ask:<tool>`
-/// asks for approval of `<tool>` instead (request id `r1`); `question`
+/// asks for approval of `<tool>` instead (request id `r1`); `pre:<tool>`
+/// asks H7's hooks first, as Claude's `PreToolUse` does (request id `h1`,
+/// the same call `tu1`), and an ask answer then asks for approval as
+/// `ask:` does; `question`
 /// asks a question (request id `q1`); `exit` makes the process exit;
 /// `gone` makes the write itself fail (`EngineError::Gone`); `askcancel`
 /// asks for `Bash` and takes the ask back; `askexit` asks for `Bash` and
 /// then exits; `wait` starts a turn that runs until interrupted (an
 /// interrupt ends it); `sub` opens the mirrored subagent `agent/x` (Plan 6B
-/// `Children::opened`) and ends the turn.
+/// `Children::opened`) and ends the turn; `failturn` ends its turn failed;
+/// `say:<text>` answers `<text>` and ends the turn.
 pub struct FakeHost {
     pub store: Arc<dyn ActorStore>,
     pub seen: Arc<Seen>,
@@ -331,13 +339,26 @@ impl HotSession for FakeSession {
         Some(4242)
     }
 
+    fn send_marked(
+        &self,
+        input: Input,
+        cause: Option<MsgId>,
+        taint: u32,
+    ) -> BoxFuture<'_, Result<(), EngineError>> {
+        if matches!(input, Input::User { .. }) {
+            self.seen.taints.lock().unwrap().push(taint);
+        }
+        self.send(input, cause)
+    }
+
     fn send(&self, input: Input, _cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>> {
         Box::pin(async move {
             match input {
                 Input::User { text, images } => {
                     self.seen.inputs.lock().unwrap().push(text.clone());
-                    if text == "gone" {
-                        // The write to the CLI fails: no turn starts.
+                    if text == "gone" || text.ends_with("</context>\n\ngone") {
+                        // The write to the CLI fails: no turn starts. Chips
+                        // go before the text.
                         return Err(EngineError::Gone);
                     }
                     // As Plan 6B's session does: the message is logged
@@ -399,6 +420,16 @@ impl HotSession for FakeSession {
                         .await;
                         return Ok(());
                     }
+                    if let Some(tool) = text.strip_prefix("pre:") {
+                        self.emit(EventBody::ToolPrecheck {
+                            request_id: "h1".into(),
+                            tool: tool.into(),
+                            input: serde_json::json!({"command": "cargo test", "file_path": "src/a.rs"}),
+                            tool_use_id: Some("tu1".into()),
+                        })
+                        .await;
+                        return Ok(());
+                    }
                     if text == "askcancel" || text == "askexit" {
                         self.emit(EventBody::ApprovalNeeded {
                             request_id: "r1".into(),
@@ -427,6 +458,13 @@ impl HotSession for FakeSession {
                     if text == "wait" {
                         return Ok(());
                     }
+                    if text == "failturn" {
+                        self.end_turn_as("failed").await;
+                        return Ok(());
+                    }
+                    if let Some(said) = text.strip_prefix("say:") {
+                        self.emit(EventBody::Text { text: said.into() }).await;
+                    }
                     if text == "question" {
                         self.record(
                             "question",
@@ -451,6 +489,29 @@ impl HotSession for FakeSession {
                         .unwrap()
                         .push((request_id, approval));
                     self.end_turn().await;
+                }
+                Input::Precheck {
+                    request_id,
+                    precheck,
+                } => {
+                    let ask = precheck == Precheck::Ask;
+                    self.seen
+                        .prechecks
+                        .lock()
+                        .unwrap()
+                        .push((request_id, precheck));
+                    if ask {
+                        // As Claude does: it asks for approval of the call.
+                        self.emit(EventBody::ApprovalNeeded {
+                            request_id: "r1".into(),
+                            tool: "Bash".into(),
+                            input: serde_json::json!({"command": "cargo test", "file_path": "src/a.rs"}),
+                            tool_use_id: Some("tu1".into()),
+                        })
+                        .await;
+                    } else {
+                        self.end_turn().await;
+                    }
                 }
                 Input::SetModel { model } if model == "refused" => {
                     return Err(EngineError::Gone);
@@ -514,11 +575,18 @@ impl HotSession for FakeSession {
 
 impl FakeSession {
     async fn end_turn(&self) {
-        self.record("turn_ended", serde_json::json!({"record": "event", "type": "turn_ended", "status": "completed",
+        self.end_turn_as("completed").await;
+    }
+
+    /// Ends the turn with `status` (`completed`, `failed`, `interrupted`).
+    async fn end_turn_as(&self, status: &str) {
+        let ended = serde_json::json!({"type": "turn_ended", "status": status,
             "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 0, "cache_write_tokens": 0, "raw": null},
-            "context_tokens": 0, "context_window": 0, "cost_usd": null, "duration_ms": 1}))
-            .await;
-        self.emit(fake_turn_ended()).await;
+            "context_tokens": 0, "context_window": 0, "cost_usd": null, "duration_ms": 1});
+        let mut record = ended.clone();
+        record["record"] = serde_json::json!("event");
+        self.record("turn_ended", record).await;
+        self.emit(body(ended)).await;
     }
 }
 

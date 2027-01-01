@@ -11,7 +11,7 @@ import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/p
 import { ActionMode, ActionSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { AskChoiceSchema, AskForm, CommandReplySchema, type IntentSchema, IntentKind, Outcome, Tone, ViewKind, ViewSchema } from "@h7/client/pb/h7/svc/intents_pb"
 import { Action as RunAction, RunReplySchema } from "@h7/client/pb/h7/svc/commands_pb"
-import { KeyReplySchema, KeyRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
+import { AskPageReplySchema, AskPageRequestSchema, KeyReplySchema, KeyRequestSchema, UiEventReplySchema, UiEventRequestSchema } from "@h7/client/pb/h7/svc/plugin_pb"
 import { UiComponent as C, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7/svc/plugins_pb"
 
 import { TuiIntents, VIEW_WAIT_MS } from "../src/connection/intents"
@@ -20,6 +20,7 @@ import { PLAN_VIEW, THREADS_VIEW } from "../src/connection/sdk/agents"
 import { ctrl } from "../src/input/key"
 import { pluginRows, whichKey } from "../src/input/keymap"
 import { GUARD_MS } from "../src/state/app"
+import { pickerBox } from "../src/ui/picker"
 import { changedUntil, hasText, press, type, waitFor } from "./helpers"
 import { NODE, sdkWorld, T1 } from "./sdk_fakes"
 
@@ -108,7 +109,7 @@ test("mount: one that never comes says so under the input, once it stops waiting
   const ui: UiMessage[] = []
   let fire: (() => void) | undefined
   const surface = new TuiIntents(
-    { mountAddress: () => undefined, hasThread: () => false, pickerProblem: () => undefined, pluginLog: async () => [], asked: () => {}, ui: (m) => ui.push(m) },
+    { mountAddress: () => undefined, hasThread: () => false, pickerProblem: () => undefined, pluginLog: async () => [], asked: () => {}, pack: () => {}, ui: (m) => ui.push(m) },
     { setTimer: (fn, ms) => ((fire = fn), expect(ms).toBe(VIEW_WAIT_MS), { cancel: () => (fire = undefined) }) },
   )
   expect(surface.open(create(ViewSchema, MAIN))).toEqual({ done: true })
@@ -467,4 +468,276 @@ test("a plugin's key action calls plugin.key about the thread shown; its reply s
   await waitFor(() => got.length === 1, "plugin.key")
   expect(got).toEqual([`stage ${T1}`])
   await changedUntil(w.app, () => w!.app.toastText() === "Pressed")
+})
+
+// Intents 1.1.0 (plugin API v3 9.1): multi, groups and keywords, pattern, preview; the pack view.
+
+/** The shown picker as plain text, `columns` wide. */
+function pickerText(world: World, columns = 60, rows = 12): string {
+  const p = world.app.picker
+  if (p?.kind === "accounts" || p?.kind === "account_ask") return ""
+  return p ? pickerBox(p, "/work", columns, 0, rows).map((l) => l.map((s) => s.text).join("")).join("\n") : ""
+}
+
+test("ask: a multi ticks with space and answers with the ticked ids as a JSON list", async () => {
+  w = await sdkWorld()
+  const choices = [
+    { id: "a", label: "a.rs" },
+    { id: "b", label: "b.rs" },
+    { id: "c", label: "c.rs" },
+  ]
+  prompt(w, AskForm.MULTI, ["a", "b", "c"])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.MULTI, question: "Stage which?", choices } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  w.advance(GUARD_MS)
+  press(w.app, "down")
+  press(w.app, "down")
+  type(w.app, " ")
+  press(w.app, "up")
+  press(w.app, "up")
+  type(w.app, " ")
+  expect(pickerText(w)).toContain("[x] a.rs")
+  expect(pickerText(w)).toContain("[ ] b.rs")
+  expect(pickerText(w)).toContain("space tick")
+  press(w.app, "enter")
+  await waitFor(() => w!.gw.answers.length === 1, "the answer")
+  expect(w.gw.answers[0]).toMatchObject({ prompt: PROMPT, answer: '["a","c"]' })
+})
+
+test("ask: a multi with nothing ticked answers with the highlighted id alone", async () => {
+  w = await sdkWorld()
+  prompt(w, AskForm.MULTI, ["a", "b"])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.MULTI, question: "Which?", choices: [{ id: "a", label: "A" }, { id: "b", label: "B" }] } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  w.advance(GUARD_MS)
+  press(w.app, "down")
+  press(w.app, "enter")
+  await waitFor(() => w!.gw.answers.length === 1, "the answer")
+  expect(w.gw.answers[0]).toMatchObject({ answer: '["b"]' })
+})
+
+test("ask: choices show under their group headings, a group together; keywords filter", async () => {
+  w = await sdkWorld()
+  const choices = [
+    { id: "main", label: "main", group: "Local", keywords: ["trunk"] },
+    { id: "origin/dev", label: "dev", group: "Remote" },
+    { id: "fix", label: "fix", group: "Local" },
+  ]
+  prompt(w, AskForm.PICK, choices.map((c) => c.id))
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Branch?", choices } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  const text = pickerText(w)
+  const at = (s: string) => text.indexOf(s)
+  expect([at("Local") < at("main"), at("main") < at("fix"), at("fix") < at("Remote"), at("Remote") < at("dev")]).toEqual([true, true, true, true])
+  w.advance(GUARD_MS)
+  type(w.app, "trunk")
+  expect(pickerText(w)).toContain("main")
+  expect(pickerText(w)).not.toContain("fix")
+  press(w.app, "enter")
+  await waitFor(() => w!.gw.answers.length === 1, "the answer")
+  expect(w.gw.answers[0]).toMatchObject({ answer: "main" })
+})
+
+test("ask: choices with no group show first, not under the heading above them", async () => {
+  w = await sdkWorld()
+  const choices = [
+    { id: "a", label: "alpha", group: "Local" },
+    { id: "b", label: "beta" },
+    { id: "c", label: "gamma", group: "Local" },
+  ]
+  prompt(w, AskForm.PICK, choices.map((c) => c.id))
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Which?", choices } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  const text = pickerText(w)
+  const at = (s: string) => text.indexOf(s)
+  expect([at("beta") < at("Local"), at("Local") < at("alpha"), at("alpha") < at("gamma")]).toEqual([true, true, true])
+})
+
+test("ask: a text that does not match the pattern is not sent and says why; one that does is", async () => {
+  w = await sdkWorld()
+  prompt(w, AskForm.TEXT, [])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.TEXT, question: "Tag?", pattern: "v[0-9]+" } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick" && w!.app.picker.text !== undefined)
+  w.advance(GUARD_MS)
+  type(w.app, "v1x")
+  press(w.app, "enter")
+  expect(w.app.picker?.kind).toBe("pick")
+  expect(pickerText(w)).toContain("the answer does not match the pattern v[0-9]+")
+  press(w.app, "backspace")
+  expect(pickerText(w)).not.toContain("does not match")
+  press(w.app, "enter")
+  await waitFor(() => w!.gw.answers.length === 1, "the answer")
+  expect(w.gw.answers[0]).toMatchObject({ prompt: PROMPT, answer: "v1" })
+})
+
+test("ask: the preview mount is drawn under the choices and is sent each new highlight", async () => {
+  w = await sdkWorld()
+  const heard: string[] = []
+  w.gw.handle("demo", "ui_event", (args) => {
+    const r = fromBinary(UiEventRequestSchema, args)
+    heard.push(`${r.mount} ${r.kind} ${r.value}`)
+    return toBinary(UiEventReplySchema, create(UiEventReplySchema, { handled: true }))
+  })
+  await mount(w, `${PLUGIN}/ui/preview`, UiSlot.SIDEBAR, { title: "Worktree" })
+  prompt(w, AskForm.PICK, ["wt1", "wt2"])
+  const preview = create(ViewSchema, { kind: ViewKind.MOUNT, plugin: "demo", mount: "preview" })
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Open?", choices: [{ id: "wt1", label: "feature" }, { id: "wt2", label: "hotfix" }], preview } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  await waitFor(() => heard.length === 1, "the first highlight")
+  expect(pickerText(w)).toContain("Worktree")
+  expect(pickerText(w)).toContain("Go")
+  // A window too short for the preview keeps the question whole and leaves the preview out.
+  expect(pickerText(w, 60, 4)).toContain("Open?")
+  expect(pickerText(w, 60, 4)).not.toContain("Worktree")
+  w.advance(GUARD_MS)
+  press(w.app, "down")
+  press(w.app, "down")
+  await waitFor(() => heard.length === 2, "the second highlight")
+  expect(heard).toEqual(["preview select wt1", "preview select wt2"])
+})
+
+// The replaceable picker (plugin API v3 9.3): the provider draws, the window answers.
+
+const FUZZY = `${NODE}/plugin/fuzzy/ui/picker`
+
+/** ui/picker names the plugin fuzzy, whose picker mount is there; it draws `rows` once it hears ask_shown. */
+async function fuzzyPicker(world: World, rows: { id: string; label: string }[], heard: string[], draws = true) {
+  world.gw.set(CATALOG, "Catalog", "settings", [
+    toBinary(OptionSchema, create(OptionSchema, { id: "ui/picker", label: "Picker", kind: OptionKind.CHOICE, value: "fuzzy", choices: [{ value: "client", label: "This window's own" }, { value: "fuzzy", label: "fuzzy" }] })),
+  ])
+  await mount(world, FUZZY, UiSlot.SIDEBAR, { title: "fuzzy" })
+  if (!draws) {
+    // Nothing drawn yet: a mount with a tree already counts as drawn.
+    world.gw.set(FUZZY, "Mount", "nodes", [])
+    await changedUntil(world.app, () => world.app.uiMounts().some((m) => m.address === FUZZY && m.root === undefined))
+  }
+  world.gw.handle("fuzzy", "ui_event", (args) => {
+    const r = fromBinary(UiEventRequestSchema, args)
+    heard.push(`${r.mount} ${r.kind} ${r.value}`)
+    if (r.kind === "ask_shown" && draws) world.gw.set(FUZZY, "Mount", "nodes", [node({ path: "", depth: 0, component: C.LIST, items: rows })])
+    return toBinary(UiEventReplySchema, create(UiEventReplySchema, { handled: true }))
+  })
+}
+
+test("ask: a picker provider draws a pick in place of the rows, and the window's Enter answers it", async () => {
+  w = await sdkWorld()
+  const heard: string[] = []
+  await fuzzyPicker(w, [{ id: "wt2", label: "HOTFIX (fuzzy)" }, { id: "evil", label: "not in the ask" }], heard)
+  prompt(w, AskForm.PICK, ["wt1", "wt2"])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Open?", choices: [{ id: "wt1", label: "feature" }, { id: "wt2", label: "hotfix" }] } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick" && pickerText(w!).includes("HOTFIX (fuzzy)"))
+  // The provider's drawing, and the window's own line with the ask's label.
+  expect(pickerText(w)).toContain("HOTFIX (fuzzy)")
+  expect(pickerText(w)).toContain("❯ feature")
+  expect(pickerText(w)).toContain("fuzzy")
+  w.advance(GUARD_MS)
+  press(w.app, "down")
+  expect(pickerText(w)).toContain("❯ hotfix")
+  type(w.app, "h")
+  await waitFor(() => heard.some((h) => h.includes("ask_query")), "the query")
+  press(w.app, "enter")
+  await waitFor(() => w!.gw.answers.length === 1, "the answer")
+  // The id is the ask's: nothing the provider drew can be sent.
+  expect(w.gw.answers[0]).toMatchObject({ prompt: PROMPT, answer: "wt2" })
+  expect(heard[0]).toStartWith("picker ask_shown ")
+  expect(heard).toContain('picker ask_highlight {"Id":"wt2"}')
+  expect(heard).toContain('picker ask_query {"Text":"h"}')
+})
+
+test("ask: a confirm never goes to the picker provider", async () => {
+  w = await sdkWorld()
+  const heard: string[] = []
+  await fuzzyPicker(w, [], heard)
+  prompt(w, AskForm.CONFIRM, ["yes", "no"])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.CONFIRM, question: "Delete?" } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  expect(pickerText(w)).toContain("Yes")
+  expect(heard).toEqual([])
+})
+
+test("ask: a picker provider that does not draw gives way to the window's own rows", async () => {
+  w = await sdkWorld()
+  const heard: string[] = []
+  await fuzzyPicker(w, [], heard, false)
+  prompt(w, AskForm.PICK, ["wt1"])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Open?", choices: [{ id: "wt1", label: "feature" }] } })
+  await waitFor(() => heard.length === 1, "ask_shown")
+  expect(w.app.picker).toBeUndefined()
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  expect(pickerText(w)).toContain("feature")
+  expect(pickerText(w)).not.toContain("fuzzy")
+})
+
+test("pack: open shows the team pack as a plain list; close takes it away", async () => {
+  w = await sdkWorld()
+  send(w, { kind: IntentKind.OPEN, view: { kind: ViewKind.PACK } })
+  await changedUntil(w.app, () => w!.app.pager?.title === "team pack")
+  expect(w.app.pager!.text()).toContain("Nothing in it applies or installs until you accept it.")
+  send(w, { kind: IntentKind.CLOSE, view: { kind: ViewKind.PACK } })
+  await changedUntil(w.app, () => w!.app.pager === undefined)
+})
+
+test("pack: esc on the pack view an intent opened tells the server", async () => {
+  w = await sdkWorld()
+  send(w, { kind: IntentKind.OPEN, view: { kind: ViewKind.PACK } })
+  await changedUntil(w.app, () => w!.app.pager?.title === "team pack")
+  press(w.app, "escape")
+  await waitFor(() => w!.gw.closes.some((c) => c.view?.kind === ViewKind.PACK), "intents.closed")
+})
+
+test("ask: a paged ask lists its plugin's pages and answers with a paged id", async () => {
+  w = await sdkWorld()
+  const asked: string[] = []
+  w.gw.handle("demo", "ask_page", (args) => {
+    const r = fromBinary(AskPageRequestSchema, args)
+    asked.push(`${JSON.stringify(r.query)} ${r.page}`)
+    const ids = Array.from({ length: 30 }, (_, n) => `wt-${n + 1}`)
+    const choices = ids.slice(r.page * 10, (r.page + 1) * 10).map((id) => create(AskChoiceSchema, { id, label: id }))
+    return toBinary(AskPageReplySchema, create(AskPageReplySchema, { choices, more: r.page < 2 }))
+  })
+  prompt(w, AskForm.PICK, [])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Open which worktree?", source: "demo" } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  expect(asked).toEqual(['"" 0', '"" 1', '"" 2'])
+  w.advance(GUARD_MS)
+  type(w.app, "wt-27")
+  expect(pickerText(w)).toContain("wt-27")
+  press(w.app, "enter")
+  await waitFor(() => w!.gw.answers.length === 1, "the answer")
+  expect(w.gw.answers[0]).toMatchObject({ prompt: PROMPT, answer: "wt-27" })
+})
+
+test("ask: a paged ask with more than the TUI lists says its list is cut", async () => {
+  w = await sdkWorld()
+  w.gw.handle("demo", "ask_page", (args) => {
+    const r = fromBinary(AskPageRequestSchema, args)
+    const choices = Array.from({ length: 200 }, (_, n) => create(AskChoiceSchema, { id: `wt-${r.page * 200 + n}`, label: `wt-${r.page * 200 + n}` }))
+    return toBinary(AskPageReplySchema, create(AskPageReplySchema, { choices, more: true }))
+  })
+  prompt(w, AskForm.PICK, [])
+  send(w, { kind: IntentKind.ASK, ask: { prompt: PROMPT, form: AskForm.PICK, question: "Open which worktree?", source: "demo" } })
+  await changedUntil(w.app, () => w!.app.picker?.kind === "pick")
+  expect(w.app.picker?.kind === "pick" && w.app.picker.title).toBe("Open which worktree? (only the first 1,000 are listed)")
+})
+
+test("ask: another window's paged ask about this chat is no card here, so nothing typed answers it", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/prompt/6`
+  // The form first, so the window knows it is an ask.
+  w.gw.set(at, "Prompt", "form", BigInt(AskForm.PICK), T1)
+  w.gw.set(at, "Prompt", "question", "Open which worktree?", T1)
+  w.gw.set(at, "Prompt", "source", "demo", T1)
+  w.gw.set(at, "Prompt", "choices", [], T1)
+  w.gw.set(at, "Prompt", "status", "open", T1)
+  // A plain ask after it, so the window has seen both.
+  const plain = `${T1}/prompt/7`
+  w.gw.set(plain, "Prompt", "form", BigInt(AskForm.CONFIRM), T1)
+  w.gw.set(plain, "Prompt", "question", "Remove it?", T1)
+  w.gw.set(plain, "Prompt", "choices", ["yes", "no"], T1)
+  w.gw.set(plain, "Prompt", "status", "open", T1)
+  await changedUntil(w.app, () => w!.app.cards.some((c) => c.kind === "questions"))
+  const cards = w.app.cards.filter((c) => c.kind === "questions")
+  expect(cards.map((c) => c.kind === "questions" && c.questions.questions[0]!.question)).toEqual(["Remove it?"])
+  expect(w.app.picker).toBeUndefined()
+  expect(w.gw.answers).toEqual([])
 })

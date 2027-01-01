@@ -5,10 +5,12 @@
 //! (devtools/test-rules/check.py fails on one).
 
 mod bridge;
+mod deprecate;
 mod errors;
 mod events;
 mod exports;
 mod faults;
+mod hooks;
 mod intents;
 mod lazy;
 mod loader;

@@ -19,7 +19,7 @@ import type {
   ViewEventKind,
   ViewEventResult,
 } from "../../model"
-import type { Account, AccountMove, BackendState, LimitsEvent } from "../port"
+import type { Account, AccountMove, BackendState, LimitsEvent, SettingAt } from "../port"
 
 /** One log entry, decoded from its envelope bytes by the SDK. */
 export interface LogRecord {
@@ -55,8 +55,8 @@ export interface Ports {
   queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>>
   /** catalog.select: a thread's provider, model and model options ("" clears one). The model and mode lists are the catalog's. */
   select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
-  /** catalog.set: one setting's value. */
-  set(id: string, value: string): Promise<void>
+  /** catalog.set: one setting's value, globally or in the layer `at` names. */
+  set(id: string, value: string, at?: SettingAt): Promise<void>
   /** secrets.set_plugin: a plugin's secret setting ("" removes it). Write-only. */
   setSecret(plugin: string, key: string, value: string): Promise<void>
   /** notices.clear for a Notice node; false when it is not one the server clears. */

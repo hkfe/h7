@@ -1019,7 +1019,11 @@ staged("don't ask again in this folder is kept by the server, and the call runs"
   expect(app.session.cards).toEqual([])
   expect(stage.told()).toMatchObject([{ behavior: "allow" }])
   expect(notices(app)).toEqual([])
-  expect(readFileSync(join(stage.home, "threads", "rules.json"), "utf8")).toContain(card.tool)
+  // One rule, for this folder and for no other.
+  const { folders, global } = JSON.parse(readFileSync(join(stage.home, "threads", "rules.json"), "utf8")) as { folders: Record<string, unknown[]>; global: unknown[] }
+  expect(Object.values(folders).map((rules) => rules.length)).toEqual([1])
+  expect(Object.keys(folders)[0]!.replaceAll("\\", "/")).toEndWith("/chat")
+  expect(global).toEqual([])
 })
 
 staged("what a kept rule allows comes up in no window, not for a moment", async (stage) => {

@@ -24,8 +24,8 @@ use prost::Message;
 use tokio::sync::{Mutex, watch};
 
 use crate::book::{
-    Book, Refused, apply, bound_actions, conflicts, merged_actions, merged_commands,
-    merged_settings, own_name,
+    Book, Providers, Refused, apply, bound_actions, conflicts, interface_winners, merged_actions,
+    merged_commands, merged_settings, own_name, takes_thread, thread_values,
 };
 use crate::settings::{PluginSettings, local_key, out_of_range, valid_plugin};
 
@@ -62,12 +62,15 @@ pub struct KeyBindings {
 /// What one plugin's manifest offers (spec 9.5): its commands, its
 /// settings as Options and its `[keys]` as Actions. The catalog sets each
 /// one's source to `plugin:<name>` and fills the values from the plugin's
-/// settings file.
+/// settings file. `provides` names the interfaces it provides (plugin API
+/// v3 13.2): the catalog offers a setting to pick among several
+/// providers and lists the ones not picked as conflicts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PluginOffer {
     pub commands: Vec<c::Command>,
     pub options: Vec<CatOption>,
     pub actions: Vec<c::Action>,
+    pub provides: Vec<String>,
 }
 
 pub struct Catalog {
@@ -101,6 +104,9 @@ pub struct Catalog {
     moving: std::sync::Mutex<BTreeMap<String, (c::SelectedEvent, bool)>>,
     /// The accounts of each provider ([`Catalog::name_accounts`]).
     accounts: std::sync::Mutex<BTreeMap<String, Vec<c::Account>>>,
+    /// A fork's thread setting values, by the fork's address, until it
+    /// has a Selection to keep them in ([`Catalog::forked`]).
+    forks: std::sync::Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     /// Where `h7/catalog_name_collision` goes; none until the server
     /// attaches it. Weak: the sink's chain holds the store and the
     /// keeper, so a strong handle here would keep them open after stop.
@@ -114,11 +120,29 @@ pub struct Catalog {
     refused: std::sync::Mutex<BTreeMap<(String, String), bool>>,
     /// The conflicts list after each merge, for `/plugin`.
     conflicts: watch::Sender<Vec<c::Conflict>>,
+    /// The plugin each named interface goes to after each merge, for the
+    /// plugin host.
+    interfaces: watch::Sender<BTreeMap<String, String>>,
 }
 
 /// What a `h7/catalog_name_collision` notice says: the name, who keeps it
 /// and who lost it.
 fn collision_detail(row: &c::Conflict) -> String {
+    let setting = matches!(
+        c::ConflictKind::try_from(row.kind),
+        Ok(c::ConflictKind::Setting)
+    );
+    // An interface's row is the builtin setting that picks among its
+    // providers: no plugin offers that setting.
+    if let Some(name) = row.name.strip_prefix("interfaces/").filter(|_| setting) {
+        return format!(
+            "{} and {} both provide {name}: the setting {} picks {}",
+            row.winner,
+            row.losers.join(", "),
+            row.name,
+            row.winner
+        );
+    }
     let what = match c::ConflictKind::try_from(row.kind) {
         Ok(c::ConflictKind::Command) => format!("the command /{}", row.name),
         Ok(c::ConflictKind::Setting) => format!("the setting {}", row.name),
@@ -356,6 +380,14 @@ fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The command that `name` is an alias of, in any case. The merge has
+/// left each alias to one command.
+fn aliased<'a>(commands: &'a [c::Command], name: &str) -> Option<&'a c::Command> {
+    commands
+        .iter()
+        .find(|cmd| cmd.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)))
+}
+
 /// A command name without its leading `/`, and not shadowed: only the
 /// merge sets `shadowed_by`.
 fn bare(mut cmd: c::Command) -> c::Command {
@@ -542,6 +574,7 @@ fn cleaned(name: &str, offer: PluginOffer) -> PluginOffer {
         commands,
         options,
         actions,
+        provides: offer.provides,
     }
 }
 
@@ -627,10 +660,12 @@ impl Catalog {
             named: std::sync::Mutex::new(BTreeMap::new()),
             moving: std::sync::Mutex::new(BTreeMap::new()),
             accounts: std::sync::Mutex::default(),
+            forks: std::sync::Mutex::new(BTreeMap::new()),
             notices: std::sync::OnceLock::new(),
             raised: std::sync::Mutex::new(BTreeSet::new()),
             refused: std::sync::Mutex::new(BTreeMap::new()),
             conflicts: watch::Sender::new(Vec::new()),
+            interfaces: watch::Sender::new(BTreeMap::new()),
         })
     }
 
@@ -653,6 +688,29 @@ impl Catalog {
     /// The conflicts list, after each merge (contract spec 8.8).
     pub fn conflicts(&self) -> watch::Receiver<Vec<c::Conflict>> {
         self.conflicts.subscribe()
+    }
+
+    /// The plugin each named interface goes to, by interface, after each
+    /// merge: the setting `interfaces/<name>`, else the first provider by
+    /// name (plugin API v3 13.2).
+    pub fn interfaces(&self) -> watch::Receiver<BTreeMap<String, String>> {
+        self.interfaces.subscribe()
+    }
+
+    /// Who provides each named interface, from the plugin host's last
+    /// offer.
+    fn interface_providers(&self) -> Providers {
+        let offered = self
+            .offered
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut out = Providers::new();
+        for (plugin, offer) in offered.iter().flatten() {
+            for name in &offer.provides {
+                out.entry(name.clone()).or_default().push(plugin.clone());
+            }
+        }
+        out
     }
 
     /// Raises `h7/catalog_name_collision` once per kind and name. A row
@@ -778,7 +836,12 @@ impl Catalog {
 
     async fn settings_of(&self, book: &Book) -> Result<Vec<CatOption>, ServiceError> {
         let values = self.plugin_values(book).await?;
-        Ok(merged_settings(&self.settings, book, &values))
+        Ok(merged_settings(
+            &self.settings,
+            book,
+            &values,
+            &self.interface_providers(),
+        ))
     }
 
     /// Writes the merged lists again where they changed. Every change ends
@@ -791,7 +854,15 @@ impl Catalog {
                 .await?;
         }
         let settings = self.settings_of(&book).await?;
-        let found = conflicts(&self.commands, &self.actions, &settings, &book, &self.keys);
+        let providers = self.interface_providers();
+        let found = conflicts(
+            &self.commands,
+            &self.actions,
+            &settings,
+            &book,
+            &providers,
+            &self.keys,
+        );
         if settings != book.settings {
             self.append("settings_set", &c::SettingsSetEvent { settings }, origin)
                 .await?;
@@ -810,6 +881,8 @@ impl Catalog {
         self.raise(&found);
         self.refuse(refused);
         self.conflicts.send_replace(found);
+        self.interfaces
+            .send_replace(interface_winners(&providers, &book));
         Ok(())
     }
 
@@ -1083,7 +1156,7 @@ impl Catalog {
 
     /// Who offers the command `name` in the merged commands list (a leading
     /// `/` is ignored): `client`, `builtin`, `plugin:<name>` or
-    /// `skill:<provider>`.
+    /// `skill:<provider>`. A name no command has may be one's alias.
     pub async fn command_source(&self, name: &str) -> Result<Option<String>, ServiceError> {
         let name = name.strip_prefix('/').unwrap_or(name);
         let book = self.book().await?;
@@ -1091,6 +1164,7 @@ impl Catalog {
             .commands
             .iter()
             .find(|cmd| cmd.name == name)
+            .or_else(|| aliased(&book.commands, name))
             .map(|cmd| cmd.source.clone()))
     }
 
@@ -1118,15 +1192,27 @@ impl Catalog {
     /// leading `/` is ignored; names match in any case): for a command
     /// another source shadows, listed as `<plugin>:<name>` or
     /// `<provider>:<name>`, the part after the prefix; else `name` itself.
+    ///
+    /// An alias (plugin API v3 10.1) is the name its command's owner knows.
     pub async fn own_name(&self, name: &str) -> Result<String, ServiceError> {
         let name = name.strip_prefix('/').unwrap_or(name);
         let book = self.book().await?;
-        Ok(book
+        if let Some(cmd) = book
             .commands
             .iter()
             .find(|cmd| cmd.shadowed_by.is_some() && cmd.name.eq_ignore_ascii_case(name))
-            .map_or(name, own_name)
-            .to_owned())
+        {
+            return Ok(own_name(cmd).to_owned());
+        }
+        if !book
+            .commands
+            .iter()
+            .any(|cmd| cmd.name.eq_ignore_ascii_case(name))
+            && let Some(cmd) = aliased(&book.commands, name)
+        {
+            return Ok(own_name(cmd).to_owned());
+        }
+        Ok(name.to_owned())
     }
 
     /// Every provider, in display order, with its models and options, as
@@ -1213,7 +1299,9 @@ impl Catalog {
             })?;
         let empty = BTreeMap::new();
         let kept = current.map_or(&empty, |s| &s.options);
-        let options = resolve_selection(&model.options, kept, &req.options)?;
+        let mut options = resolve_selection(&model.options, kept, &req.options)?;
+        // The thread's own setting values stay whatever the model.
+        options.extend(self.carried(&book, &key, current));
         // An empty account is the default login; none named keeps the
         // current one while the provider stays.
         let account = match &req.account {
@@ -1256,6 +1344,7 @@ impl Catalog {
             self.append("selected", &next, &Origin::call(ctx))
                 .await
                 .map_err(other)?;
+            lock(&self.forks).remove(&next.thread);
         }
         Ok(applied)
     }
@@ -1311,14 +1400,19 @@ impl Catalog {
             Some(s) if s.provider == provider && s.model == model => s.options.clone(),
             _ => BTreeMap::new(),
         };
+        // The thread's own setting values stay whatever the route.
+        options.extend(self.carried(&book, &key, current));
         let account = route.account.filter(|a| !a.is_empty());
         // The pick that asked for this route: its other options come
-        // with it. Mode and effort are the thread's to name.
+        // with it. Mode and effort are the thread's to name, and so are its
+        // own setting values: a set while the pick waited is newer.
         // Which account it is on, only a pick that named one knew.
         if let Some((pick, _)) = moving.filter(|(p, account_named)| {
             p.provider == provider && p.model == model && (!account_named || p.account == account)
         }) {
-            let others = (pick.options.into_iter()).filter(|(id, _)| id != MODE && id != EFFORT);
+            let own = thread_values(&book.settings, &pick.options);
+            let others = (pick.options.into_iter())
+                .filter(|(id, _)| id != MODE && id != EFFORT && !own.contains_key(id));
             options.extend(others);
         }
         for (id, value) in [(MODE, req.mode), (EFFORT, req.effort)] {
@@ -1338,10 +1432,127 @@ impl Catalog {
                 .await
                 .map_err(other)?;
         }
+        lock(&self.forks).remove(&next.thread);
+        Ok(())
+    }
+
+    /// The thread setting values a thread keeps in its next Selection: its
+    /// current ones, or for a fork with no Selection yet those it forked
+    /// with. A fork's stay in memory until its first Selection is written.
+    fn carried(
+        &self,
+        book: &Book,
+        thread: &str,
+        current: Option<&c::SelectedEvent>,
+    ) -> BTreeMap<String, String> {
+        match current {
+            Some(s) => thread_values(&book.settings, &s.options),
+            None => lock(&self.forks).get(thread).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// `child` was forked from `parent`: it starts with the parent's
+    /// thread setting values (plugin API v3 spec 11.2). A value the fork
+    /// already set is kept. Until the fork has a Selection they wait in
+    /// memory; its first one takes them.
+    pub async fn forked(&self, child: &str, parent: &str) -> Result<(), ServiceError> {
+        let (Ok(child), Ok(parent)) = (child.parse::<Address>(), parent.parse::<Address>()) else {
+            return Err(bad_argument("a fork names two thread addresses"));
+        };
+        let _one = self.write.lock().await;
+        let book = self.book().await?;
+        let values = match book.selections.get(&parent.to_string()) {
+            Some(s) => thread_values(&book.settings, &s.options),
+            None => return Ok(()),
+        };
+        if values.is_empty() {
+            return Ok(());
+        }
+        let key = child.to_string();
+        let Some(current) = book.selections.get(&key) else {
+            lock(&self.forks).insert(key, values);
+            return Ok(());
+        };
+        let mut next = current.clone();
+        for (id, value) in values {
+            next.options.entry(id).or_insert(value);
+        }
+        if &next != current {
+            self.append("selected", &next, &self.server()).await?;
+        }
+        Ok(())
+    }
+
+    /// `set` in the thread layer: the value goes in the thread's
+    /// Selection.options under the setting's id; empty clears it there.
+    async fn set_thread(
+        &self,
+        ctx: &CallCtx,
+        book: &Book,
+        option: &CatOption,
+        req: &c::SetRequest,
+    ) -> Result<(), CatalogError> {
+        if !takes_thread(option) {
+            return Err(CatalogError::CatalogDisabled {
+                id: req.id.clone(),
+                reason: "it cannot be set for one thread: its plugin does not allow it".into(),
+            });
+        }
+        let Some(raw) = req.thread.as_deref() else {
+            return Err(other(bad_argument(
+                "the thread layer needs the thread to set it for",
+            )));
+        };
+        let thread: Address = raw.parse().map_err(|e| {
+            other(bad_argument(format!(
+                "{raw:?} is not a thread address: {e}"
+            )))
+        })?;
+        if !ctx.allows(THREAD_CONTROL) {
+            return Err(other(denied(format!(
+                "a set changes {thread}'s settings, which needs {THREAD_CONTROL}"
+            ))));
+        }
+        let Some(current) = book.selections.get(&thread.to_string()) else {
+            return Err(CatalogError::CatalogDisabled {
+                id: req.id.clone(),
+                reason: "the thread has not started yet".into(),
+            });
+        };
+        let mut next = current.clone();
+        if req.value.is_empty() {
+            next.options.remove(&req.id);
+        } else {
+            next.options.insert(req.id.clone(), req.value.clone());
+        }
+        if &next != current {
+            self.append("selected", &next, &Origin::call(ctx))
+                .await
+                .map_err(other)?;
+        }
         Ok(())
     }
 
     async fn set_now(&self, ctx: &CallCtx, req: c::SetRequest) -> Result<(), CatalogError> {
+        let layer = req
+            .layer
+            .map(|l| c::SettingLayer::try_from(l).unwrap_or(c::SettingLayer::Unspecified));
+        match layer {
+            None | Some(c::SettingLayer::Global | c::SettingLayer::Thread) => {}
+            Some(c::SettingLayer::Folder) => {
+                return Err(CatalogError::CatalogDisabled {
+                    id: req.id,
+                    reason: "a repo's .h7/config.toml sets the folder layer; H7 never writes it"
+                        .into(),
+                });
+            }
+            Some(_) => {
+                return Err(other(bad_argument(format!(
+                    "{:?} is not a setting layer",
+                    req.layer
+                ))));
+            }
+        }
         let _one = self.write.lock().await;
         let book = self.book().await.map_err(other)?;
         let settings = self.settings_of(&book).await.map_err(other)?;
@@ -1368,6 +1579,9 @@ impl Catalog {
                 value: req.value,
             }
             .with_cause(why));
+        }
+        if layer == Some(c::SettingLayer::Thread) {
+            return self.set_thread(ctx, &book, option, &req).await;
         }
         let origin = Origin::call(ctx);
         match option.source.strip_prefix("plugin:") {

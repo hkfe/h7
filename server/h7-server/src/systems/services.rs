@@ -10,8 +10,10 @@
 //! With the threads system's [`Shared`] parts, `usage` reads the caller's
 //! tokens from the thread budgets ([`GrantTokens`]) and `backends` answers
 //! helper calls through the node's helper queue ([`QueuedHelper`]), each on
-//! the login of its thread ([`HelperLogins`]); without them (tests) they take Plan 7's null forms (`NoBudgets`,
-//! `h7/backends_no_helper`). `tools` runs no tool yet ([`NoRunner`]).
+//! the login of its thread ([`HelperLogins`]); without them (tests) they
+//! take Plan 7's null forms (`NoBudgets`, `h7/backends_no_helper`). `tools`
+//! runs plugin tools through the plugin host once it starts
+//! ([`PluginToolRunner`]; plugin API v3 14.1).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -24,8 +26,8 @@ use h7_kernel::Address;
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{AddrPattern, Body, Grant, Kernel, Letter};
+use h7_plugins_host::tools::PluginToolRunner;
 use h7_services_api::pb::catalog as cat;
-use h7_services_api::pb::tools as tl;
 use h7_services_api::pb::usage::LimitsChangedEvent;
 use h7_services_api::rt;
 use h7_services_host::follow::Follower;
@@ -76,6 +78,8 @@ struct Built {
     accounts: Arc<h7_svc_accounts::Accounts>,
     accounts_seen: h7_svc_accounts::Seen,
     home: PathBuf,
+    /// The tools service and its address (`svc/tools`).
+    tools: (Arc<h7_svc_tools::Tools>, Address),
 }
 
 /// What `start` registered and spawned, for `stop` to undo.
@@ -131,6 +135,9 @@ pub struct ServicesSystem {
     /// The replicator, once the spine made it: the append hooks of the
     /// catalog and the notices tell it of each entry ([`tells`]).
     replicator: Arc<OnceLock<Replicator>>,
+    /// The tools service's runner: the plugins system gives it the plugin
+    /// host's tool registry when the host starts.
+    tool_runner: Arc<PluginToolRunner>,
 }
 
 /// Tells the replicator, once there is one, of an append to a log that a
@@ -191,31 +198,6 @@ pub const HOSTED_ELSEWHERE: &[(&str, &str)] = &[
         "the actor that asked the prompt; the gateway's prompt desk sends it the reply",
     ),
 ];
-
-/// The `tools` service's runner until Plan 10 runs plugin tools: tools can
-/// be listed and registered, and `invoke` fails with `h7/tools_failed`.
-pub struct NoRunner;
-
-/// Why [`NoRunner`] fails, the first line an agent sees.
-pub const NO_RUNNER: &str = "this server cannot run plugin tools yet";
-
-impl h7_svc_tools::ToolRunner for NoRunner {
-    fn invoke<'a>(
-        &'a self,
-        _tool: &'a tl::ToolInfo,
-        _input_json: &'a str,
-        _thread: Option<&'a Address>,
-        _by: &'a Address,
-    ) -> rt::BoxFuture<'a, Result<(String, bool), rt::ServiceError>> {
-        Box::pin(async {
-            Err::<(String, bool), _>(rt::ServiceError::new(
-                h7_errors::codes::TOOLS_FAILED.as_str(),
-                NO_RUNNER,
-                "update H7; plugin tools run in a later 0.6 release",
-            ))
-        })
-    }
-}
 
 /// The plugin settings files the catalog reads and writes. A save through
 /// `catalog.set` also goes to the node's subscribers as
@@ -409,6 +391,18 @@ impl ServicesSystem {
         self.built.get().map(|b| b.catalog.clone())
     }
 
+    /// The tools service and its address, once `parts` built it: the
+    /// plugins system lists the plugins' tools in it.
+    pub fn tools(&self) -> Option<(Arc<h7_svc_tools::Tools>, Address)> {
+        self.built.get().map(|b| b.tools.clone())
+    }
+
+    /// The tools service's runner, for the plugins system to give the
+    /// plugin host's tool registry to.
+    pub fn tool_runner(&self) -> Arc<PluginToolRunner> {
+        self.tool_runner.clone()
+    }
+
     /// Every service this system hosts (a new schema service adds its
     /// constructor here, and a follower if it reads thread logs).
     fn build(
@@ -417,8 +411,12 @@ impl ServicesSystem {
         replicator: Arc<OnceLock<Replicator>>,
         subs: Arc<Subscriptions>,
         shared: Option<&Shared>,
+        tool_runner: Arc<PluginToolRunner>,
     ) -> Result<Built, ServerError> {
         let store = at.store.clone();
+        let tools_at = service_address(at.node, "tools")
+            .map_err(|e| ServerError::start("the tools service", e))?;
+        let tools = Arc::new(h7_svc_tools::Tools::new(store.clone(), tool_runner));
         let config_at = service_address(at.node, "config")
             .map_err(|e| ServerError::start("the config service", e))?;
         let hook = tells(replicator.clone());
@@ -530,7 +528,7 @@ impl ServicesSystem {
                 h7_svc_config::Configuration::new(config, at.home.to_path_buf(), store.clone())
                     .with_subs(&subs),
             ),
-            Arc::new(h7_svc_tools::Tools::new(store.clone(), Arc::new(NoRunner))),
+            tools.clone(),
             Arc::new(h7_svc_secrets::Secrets::new(
                 at.home.join(super::threads::SECRETS_FILE),
             )),
@@ -565,6 +563,7 @@ impl ServicesSystem {
             accounts,
             accounts_seen,
             home: at.home.to_path_buf(),
+            tools: (tools, tools_at),
         })
     }
 }
@@ -613,6 +612,8 @@ fn builtin_settings() -> Vec<cat::Option> {
         source: "builtin".to_owned(),
         list: None,
         secret: None,
+        origin: None,
+        layers: Vec::new(),
     };
     let reduced = cat::Option {
         id: MOTION_REDUCED.to_owned(),
@@ -628,6 +629,8 @@ fn builtin_settings() -> Vec<cat::Option> {
         source: "builtin".to_owned(),
         list: None,
         secret: None,
+        origin: None,
+        layers: Vec::new(),
     };
     // How much of a new model's window a moved thread's history may fill
     // (routes spec 7.3). `claude_session_file` is config-only, not listed.
@@ -657,6 +660,10 @@ pub fn builtins() -> Builtins {
                 needs_thread: b.needs_thread.then_some(true),
                 arg_option: b.arg_option.map(str::to_owned),
                 shadowed_by: None,
+                args: Vec::new(),
+                aliases: Vec::new(),
+                category: None,
+                hidden: None,
             }
         })
         .collect();
@@ -684,6 +691,7 @@ impl System for ServicesSystem {
             self.replicator.clone(),
             self.subs(),
             self.shared.as_ref(),
+            self.tool_runner.clone(),
         )?;
         if self.built.set(built).is_err() {
             return Err(ServerError::start("the services", Misuse::PartsTwice));
@@ -789,6 +797,12 @@ impl ServicesSystem {
             .await
             .map_err(|e| ServerError::start("the catalog", e))?;
         ctx.replicator.appended(built.catalog.log());
+        // The log keeps plugin tools from the last run. None runs until
+        // the plugin host starts and lists them again, so they go.
+        let (tools, at) = &built.tools;
+        if let Err(e) = tools.sync_plugins(at, Vec::new()).await {
+            tracing::warn!("the plugins' tools from the last run were not removed: {e}");
+        }
         // A notice raised while the server came up had no replicator to tell.
         if let Ok(log) = service_address(&ctx.core.node, h7_svc_notices::KEY) {
             ctx.replicator.appended(&log);

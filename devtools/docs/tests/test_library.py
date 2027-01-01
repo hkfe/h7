@@ -128,9 +128,13 @@ class LibraryTest(unittest.TestCase):
         for name in ("git", "ghpr", "presence"):
             self.assertIn(f'href="/plugins/{name}"', page)
         self.assertNotIn("/plugins/old", page)
-        self.assertIn("◆ official", page)
-        self.assertIn("✓ verified", page)
-        self.assertIn('<span class="tag">default</span>', page)
+        self.assertIn('<span class="pl-tier official"', page)
+        self.assertIn('<span class="pl-tier verified"', page)
+        self.assertIn('data-status="default"', page)
+        self.assertIn("Ships with H7", page)
+        # Each card says how to get it: a plugin in the library has its install line.
+        self.assertIn('data-copy="h7 plugin install ghpr"', page)
+        self.assertIn('class="pl-card"', page)
         # Official first.
         self.assertLess(page.index('href="/plugins/git"'), page.index('href="/plugins/ghpr"'))
 
@@ -158,7 +162,7 @@ class LibraryTest(unittest.TestCase):
         self.build()
         page = self.f.page("ghpr.html")
         self.assertIn("h7 plugin install ghpr", page)
-        self.assertIn("✓ verified", page)
+        self.assertIn('<span class="pl-tier verified"', page)
         self.assertIn("<strong>net</strong>: connects to the internet; only these hosts: <code>api.github.com</code>", page)
         self.assertIn("(reads your PRs)", page)
         self.assertIn("<strong>exec</strong>: runs programs on your computer; only these programs: <code>gh</code>", page)
@@ -169,7 +173,7 @@ class LibraryTest(unittest.TestCase):
         self.assertIn("Shows PRs.", page)
         self.assertIn('<a href="/plugins/ghpr/assets/panel.png">the panel</a>', page)
         self.assertIn('href="https://github.com/hkfe/h7/blob/staging/plugins/ghpr/CHANGELOG.md"', page)
-        self.assertNotIn("<h1>ghpr</h1>", page.split("README", 1)[1])
+        self.assertNotIn("<h1>ghpr</h1>", page.split('id="readme"', 1)[1])
         self.assertIn('href="/plugins/git">git</a>', page)
         # Versions newest first, the yanked one marked with its reason.
         self.assertLess(page.index("<code>1.2.0</code>"), page.index("<code>1.1.0</code>"))
@@ -180,14 +184,82 @@ class LibraryTest(unittest.TestCase):
     def test_each_plugin_has_a_health_tab(self):
         self.build()
         page = self.f.page("ghpr.html")
-        self.assertIn('<a href="/plugins/ghpr" aria-current="page">about</a>', page)
-        self.assertIn('<a href="/plugins/ghpr/health">health</a>', page)
+        self.assertIn('<a href="#overview">Overview</a>', page)
+        self.assertIn('<a href="/plugins/ghpr/health">Health</a>', page)
         health = self.f.page("ghpr/health.html")
-        self.assertIn('<a href="/plugins/ghpr/health" aria-current="page">health</a>', health)
-        self.assertIn('<div id="health" data-plugin="ghpr">', health)
+        self.assertIn('<a href="/plugins/ghpr/health" aria-current="page">Health</a>', health)
+        self.assertIn('<a href="/plugins/ghpr#permissions">Permissions</a>', health)
+        self.assertIn('<div id="health" class="pl-prose" data-plugin="ghpr">', health)
         self.assertIn('href="https://h7.adam.lol/api/plugin-reports/ghpr"', health)
         self.assertIn('<script src="/plugins.js" defer></script>', health)
         self.assertFalse((self.f.out / "old" / "health.html").exists())
+
+    def test_the_index_has_search_sort_and_filters(self):
+        self.build()
+        page = self.f.page("index.html")
+        self.assertIn('<select id="sort">', page)
+        self.assertIn('<option value="az">Name, A to Z</option>', page)
+        self.assertIn('data-show="default"', page)
+        self.assertIn('data-show="library"', page)
+        self.assertIn('<a href="/plugins/category/git">git<span>2</span></a>', page)
+        self.assertIn('id="count" role="status">3 plugins</p>', page)
+        # A card's name is its link; a powerful service is marked.
+        self.assertIn('<h3><a href="/plugins/ghpr">ghpr</a></h3>', page)
+        self.assertIn('<span class="pl-svc hot">exec</span>', page)
+        self.assertIn('<link rel="stylesheet" href="/plugins.css">', page)
+        git = self.f.page("category/git.html")
+        self.assertIn('<a href="/plugins/category/git" aria-current="page">', git)
+
+    def test_the_pager_sits_after_the_columns_not_inside_them(self):
+        self.build()
+        # The library's order: git, presence (official), then ghpr.
+        page = self.f.page("presence.html")
+        grid = page.index('<div class="wrap pl-page">')
+        side = page.index('<aside class="pl-side"')
+        pager = page.index('<nav class="pl-pager wrap"')
+        self.assertLess(grid, side)
+        self.assertLess(side, pager)
+        # The grid (main and side) is closed before the pager opens.
+        self.assertEqual(page[page.index("</aside>", side) : pager], "</aside>\n</div>\n")
+        self.assertIn('<a class="prev" href="/plugins/git" rel="prev">', page)
+        self.assertIn('<a class="next" href="/plugins/ghpr" rel="next">', page)
+        self.assertNotIn("position: sticky", (ROOT / "site" / "plugins.css").read_text(encoding="utf-8"))
+
+    def test_a_plugin_page_shows_what_it_adds_and_its_changelog(self):
+        idx = index(
+            p=plugin(
+                "1.0.0",
+                {
+                    "1.0.0": version(
+                        description="A plugin",
+                        files=["plugin.toml", "CHANGELOG.md"],
+                        commands={"go": {"description": "Goes"}},
+                        keys={"open": {"keys": "ctrl+o", "description": "Opens it"}},
+                        settings={"on": {"title": "Turned on", "type": "bool", "default": True, "help": "Whether it runs"}},
+                        hooks={"tool_check": {"why": "Checks tools"}},
+                    )
+                },
+            )
+        )
+        self.f.folder("p", {"CHANGELOG.md": "# Changelog\n\n## 1.0.0\n\n- First.\n"})
+        self.build(idx)
+        page = self.f.page("p.html")
+        self.assertIn('<a href="#adds">What it adds</a>', page)
+        self.assertIn("<dt><code>/go</code></dt><dd>Goes</dd>", page)
+        self.assertIn("<kbd>ctrl+o</kbd>", page)
+        self.assertIn("<strong>Turned on</strong><br>Whether it runs", page)
+        self.assertIn("Default: <code>true</code>", page)
+        self.assertIn("<code>tool_check</code>", page)
+        self.assertIn('id="changelog"', page)
+        self.assertIn('id="changelog--1-0-0"', page)
+        self.assertIn("First.", page)
+        # No licence on the site.
+        self.assertNotIn("MIT", page)
+        # Without a CHANGELOG.md, or anything it adds, those sections are left out.
+        self.build()
+        ghpr = self.f.page("ghpr.html")
+        self.assertNotIn('id="changelog"', ghpr)
+        self.assertNotIn('href="#adds"', ghpr)
 
     def test_a_default_plugin_says_it_ships_with_h7(self):
         self.build()
@@ -202,10 +274,11 @@ class LibraryTest(unittest.TestCase):
         idx["plugins"]["presence"]["h7"] = "<0.6.0"
         self.build(idx)
         page = self.f.page("presence.html")
-        self.assertIn('<span class="tag old" title="Runs on H7 &lt;0.6.0 only">for H7 0.5</span>', page)
+        self.assertIn('<span class="pl-chip old" title="Runs on H7 &lt;0.6.0 only"><i></i>for H7 0.5</span>', page)
         self.assertIn("<b>For H7 0.5.</b> Built on that H7's services, it does not start on other H7s", page)
-        self.assertIn("for H7 0.5</span>", self.f.page("index.html"))
-        self.assertNotIn("tag old", self.f.page("git.html"))
+        self.assertIn("<i></i>For H7 0.5</span>", self.f.page("index.html"))
+        self.assertIn('data-status="old"', self.f.page("index.html"))
+        self.assertNotIn("pl-chip old", self.f.page("git.html"))
         self.assertEqual(library.built_for("<1.0.0"), "H7 <1.0.0")
 
     def test_a_v1_plugin_shows_its_permissions(self):
@@ -366,10 +439,23 @@ class LibraryTest(unittest.TestCase):
     def test_the_built_pages_pass_the_link_check(self):
         site = self.f.root / "site"
         (site / "docs" / "guide").mkdir(parents=True)
-        for name in ("style.css", "docs.css", "favicon.svg", "plugins.js"):
+        for name in ("favicon.svg", "plugins.js", "plugins.css"):
             shutil.copyfile(ROOT / "site" / name, site / name)
+        # The design's stylesheets, which the overlay puts at the root.
+        for name in ("home.css", "pages.css"):
+            shutil.copyfile(ROOT / "site-next" / name, site / name)
         # The pages the library links to outside itself.
-        for rel in ("index.html", "docs/index.html", "docs/guide/plugins.html"):
+        for rel in (
+            "index.html",
+            "docs/index.html",
+            "docs/guide/plugins.html",
+            "docs/guide/privacy/index.html",
+            "docs/plugins/first-plugin.html",
+            "roadmap/index.html",
+            "changelog/index.html",
+            "status/index.html",
+        ):
+            (site / rel).parent.mkdir(parents=True, exist_ok=True)
             (site / rel).write_text("x", encoding="utf-8")
         self.build()
         # Through stdin, so a checkout with CRLF line ends runs it too.
@@ -394,7 +480,7 @@ class RepoTest(unittest.TestCase):
         self.assertIn('href="/plugins/git"', (out / "index.html").read_text(encoding="utf-8"))
         self.assertTrue((out / "git.html").is_file())
         # Built on H7 0.5 services, they say so (registry.toml h7).
-        for name in ("agents", "backend", "groups", "models", "status", "thinking"):
+        for name in ("agents", "backend", "groups", "models", "thinking"):
             self.assertIn("for H7 0.5</span>", (out / f"{name}.html").read_text(encoding="utf-8"), name)
 
 

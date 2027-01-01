@@ -15,12 +15,28 @@ export function decodeActionMode(raw: number | string | undefined, warnings: Enu
   return decodeEnum("ActionMode", ACTION_MODE_NAMES, raw, warnings, address);
 }
 
+/** ArgKind: the names of its values. */
+export type ArgKindName = "text" | "choice" | "thread" | "path" | "model" | "option";
+const ARG_KIND_NAMES: Readonly<Record<number, ArgKindName>> = { 1: "text", 2: "choice", 3: "thread", 4: "path", 5: "model", 6: "option" };
+/** What a command argument takes, and where its completion comes from: text completes nothing; choice asks the plugin (plugin.complete) when the argument says complete; thread, path, model and option complete in the client from what it already holds. A number or name this client does not know is "unknown" and warns. */
+export function decodeArgKind(raw: number | string | undefined, warnings: EnumWarnings, address?: string): ArgKindName | "unknown" {
+  return decodeEnum("ArgKind", ARG_KIND_NAMES, raw, warnings, address);
+}
+
 /** ConflictKind: the names of its values. */
 export type ConflictKindName = "command" | "setting" | "action" | "key";
 const CONFLICT_KIND_NAMES: Readonly<Record<number, ConflictKindName>> = { 1: "command", 2: "setting", 3: "action", 4: "key" };
 /** What two sources offered under one name: a command, a setting, an action id or a default key. A number or name this client does not know is "unknown" and warns. */
 export function decodeConflictKind(raw: number | string | undefined, warnings: EnumWarnings, address?: string): ConflictKindName | "unknown" {
   return decodeEnum("ConflictKind", CONFLICT_KIND_NAMES, raw, warnings, address);
+}
+
+/** HookReach: the names of its values. */
+export type HookReachName = "all" | "asked";
+const HOOK_REACH_NAMES: Readonly<Record<number, HookReachName>> = { 1: "all", 2: "asked" };
+/** Which tool calls a hook point sees on a provider (plugin API v3 8.6): all of them, or only those the agent asks about before it runs them. A number or name this client does not know is "unknown" and warns. */
+export function decodeHookReach(raw: number | string | undefined, warnings: EnumWarnings, address?: string): HookReachName | "unknown" {
+  return decodeEnum("HookReach", HOOK_REACH_NAMES, raw, warnings, address);
 }
 
 /** OptionKind: the names of its values. */
@@ -37,6 +53,14 @@ const RISK_NAMES: Readonly<Record<number, RiskName>> = { 1: "normal", 2: "elevat
 /** How much a Choice lets the agent do without asking. A client confirms a change to elevated, and asks again with a system dialog for bypass. Unset reads as normal. A number or name this client does not know is "unknown" and warns. */
 export function decodeRisk(raw: number | string | undefined, warnings: EnumWarnings, address?: string): RiskName | "unknown" {
   return decodeEnum("Risk", RISK_NAMES, raw, warnings, address);
+}
+
+/** SettingLayer: the names of its values. */
+export type SettingLayerName = "global" | "folder" | "thread";
+const SETTING_LAYER_NAMES: Readonly<Record<number, SettingLayerName>> = { 1: "global", 2: "folder", 3: "thread" };
+/** Where a setting's value comes from (plugin API v3 spec 11). A value resolves thread, then folder, then global, then the default. A number or name this client does not know is "unknown" and warns. */
+export function decodeSettingLayer(raw: number | string | undefined, warnings: EnumWarnings, address?: string): SettingLayerName | "unknown" {
+  return decodeEnum("SettingLayer", SETTING_LAYER_NAMES, raw, warnings, address);
 }
 
 /** Replicated state-tree nodes: path patterns and child node types. */
@@ -76,7 +100,7 @@ export class CatalogClient {
     return fromBinary(pb.SelectReplySchema, reply);
   }
 
-  /** Sets one setting from the catalog's settings list. Needs `catalog:set`. Errors: h7/catalog_unknown_option, h7/catalog_bad_value, h7/catalog_disabled. */
+  /** Sets one setting from the catalog's settings list in one layer. An empty value clears it in that layer, so the layer below applies again. The thread layer keeps the value in the thread's Selection.options, under the setting's id; it is refused for a setting whose layers do not list thread, and for a thread with no Selection yet. A thread's setting values stay when its route changes, and a fork starts with them. The folder layer is a repo's .h7/config.toml: set refuses it. Needs `catalog:set`. Errors: h7/catalog_unknown_option, h7/catalog_bad_value, h7/catalog_disabled. */
   async set(request: MessageInitShape<typeof pb.SetRequestSchema>): Promise<pb.SetReply> {
     const reply = await this.transport.call(SERVICE, "set", toBinary(pb.SetRequestSchema, create(pb.SetRequestSchema, request)));
     return fromBinary(pb.SetReplySchema, reply);

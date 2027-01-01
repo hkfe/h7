@@ -753,44 +753,65 @@ fn commands_and_keys_match_their_handlers_both_ways() {
 }
 
 #[test]
-fn a_parked_call_and_a_tools_table_warn_on_this_h7() {
+fn a_completer_needs_a_declared_command_with_an_arg_it_completes() {
+    let root = tempfile::tempdir().unwrap();
+    let extra = "[commands.review]\ndescription = \"Review\"\n\
+                 [commands.review.args.target]\nkind = \"choice\"\ncomplete = true\n\
+                 [commands.go]\ndescription = \"Go\"\n";
+    let dir = plugin(root.path(), extra);
+    let code = "--!strict\nlocal Input = h7:GetService(\"Input\")\n\
+                Input:Command(\"review\", function() end)\n\
+                Input:Command(\"go\", function() end)\n\
+                Input:Complete(\"review\", function() return {} end)\n\
+                Input:Complete(\"go\", function() return {} end)\n\
+                Input:Complete(\"ghost\", function() return {} end)\n";
+    std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
+    let undeclared: Vec<(String, u32)> = check_dir(&dir)
+        .into_iter()
+        .filter(|p| p.code.as_str() == "h7/check_binding_undeclared")
+        .map(|p| (p.level.as_str().to_string(), p.at.unwrap().1))
+        .collect();
+    assert_eq!(
+        undeclared,
+        [("warn".to_string(), 6), ("error".to_string(), 7)]
+    );
+}
+
+#[test]
+fn tools_are_active_and_each_declared_tool_needs_a_handler() {
     let root = tempfile::tempdir().unwrap();
     let extra = "[services]\ntools = { version = \"^1.0\", scopes = [\"register\"] }\n\
-                 [tools.status]\ndescription = \"The status\"\n";
+                 [tools.status]\ndescription = \"The status\"\n\
+                 [tools.count]\ndescription = \"No handler\"\n";
     let dir = plugin(root.path(), extra);
     let code = "--!strict\nlocal Tools = h7:GetService(\"Tools\")\n\
-                local _ = Tools:Register(\"status\", \"The status\", \"{}\")\n";
+                Tools:Handle(\"status\", function() return \"ok\" end)\n\
+                Tools:Handle(\"ghost\", function() return \"ok\" end)\n";
     std::fs::write(dir.join("src").join("init.luau"), code).unwrap();
     let problems = check_dir(&dir);
-    // The 0.6 handle's Register names the tool, so it is neither missing
-    // nor undeclared.
-    let bindings: Vec<&str> = (problems.iter())
-        .map(|p| p.code.as_str())
-        .filter(|c| c.contains("undeclared") || c.contains("handler_missing"))
+    // Plugin tools run now (plugin API v3 14.1): nothing is parked.
+    assert!(
+        problems
+            .iter()
+            .all(|p| p.code.as_str() != "h7/check_parked"),
+        "{problems:?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .all(|p| p.code.as_str() != "h7/check_method_unknown"),
+        "Handle is the runtime's: {problems:?}"
+    );
+    let undeclared: Vec<(String, u32)> = (problems.iter())
+        .filter(|p| p.code.as_str() == "h7/check_binding_undeclared")
+        .map(|p| (p.level.as_str().to_string(), p.at.clone().unwrap().1))
         .collect();
-    assert!(bindings.is_empty(), "{problems:?}");
-    let parked: Vec<(String, String)> = problems
-        .into_iter()
-        .filter(|p| p.code.as_str() == "h7/check_parked")
-        .map(|p| (p.level.as_str().to_string(), p.message))
+    assert_eq!(undeclared, [("error".to_string(), 4)]);
+    let missing: Vec<(String, String)> = (problems.iter())
+        .filter(|p| p.code.as_str() == "h7/check_handler_missing")
+        .map(|p| (p.level.as_str().to_string(), p.key.join(".")))
         .collect();
-    assert_eq!(parked.len(), 2, "{parked:?}");
-    assert!(
-        parked.iter().all(|(level, _)| level == "warn"),
-        "{parked:?}"
-    );
-    assert!(
-        parked[0]
-            .1
-            .starts_with("Tools:Register is not active in this H7 yet"),
-        "{parked:?}"
-    );
-    assert!(
-        parked[1]
-            .1
-            .starts_with("plugin tools are not active in 0.6"),
-        "{parked:?}"
-    );
+    assert_eq!(missing, [("error".to_string(), "tools.count".to_string())]);
 }
 
 #[test]

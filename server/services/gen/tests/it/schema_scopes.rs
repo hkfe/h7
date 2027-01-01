@@ -251,8 +251,9 @@ fn consent_eager_and_params_match_the_old_host_tables() {
     );
 }
 
+/// Plugin tools run (plugin API v3 14.1): no call is parked now.
 #[test]
-fn plugin_tools_are_parked_and_every_other_call_is_served() {
+fn every_call_is_served() {
     let ir = real();
     let mut parked = Vec::new();
     for s in &ir.services {
@@ -260,11 +261,7 @@ fn plugin_tools_are_parked_and_every_other_call_is_served() {
             parked.push(format!("{}.{}", s.key, c.name));
         }
     }
-    parked.sort();
-    assert_eq!(
-        parked,
-        ["tools.invoke", "tools.register", "tools.unregister"]
-    );
+    assert!(parked.is_empty(), "{parked:?}");
 }
 
 #[test]
@@ -280,7 +277,7 @@ fn the_runtime_local_services_are_at_version_3() {
             ("hooks", "3.1.0"),
             ("input", "3.0.0"),
             ("log", "3.0.0"),
-            ("settings", "3.0.0"),
+            ("settings", "3.2.0"),
             ("tasks", "3.0.0"),
             ("theme", "3.0.0"),
             ("ui", "3.0.0"),

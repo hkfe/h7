@@ -341,6 +341,9 @@ NO_JOB = [
     # With the site's Vercel settings (site/vercel.json) and its Vercel
     # Functions (site/api/, /api/tokens), deployed with the site.
     "site/*",
+    # The reviewed design of the site (#1841), overlaid by the site build
+    # (devtools/scripts/site-next-overlay.py); the Site workflow builds it.
+    "site-next/*",
     "packaging/*",
     # Read by Anthropic's OSS Scanner, which builds it; no CI job runs it.
     ".github/oss-scanner/*",
@@ -350,6 +353,7 @@ NO_JOB = [
     ".gitignore",
     "devtools/scripts/check-site-links.sh",
     "devtools/scripts/site-build.sh",
+    "devtools/scripts/site-next-overlay.py",
     # Line coverage of the 0.6 crates: run by hand on the devbox, no CI job.
     "devtools/scripts/coverage-06.sh",
     ".github/pull_request_template.md",

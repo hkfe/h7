@@ -114,6 +114,10 @@ fn setting_json(s: &Setting, schema: u32) -> J {
     }
     if schema >= 3 {
         out.insert("folder".into(), J::Bool(s.folder));
+        out.insert("thread".into(), J::Bool(s.thread));
+        if let Some(l) = s.loosens {
+            out.insert("loosens".into(), J::Bool(l));
+        }
     }
     J::Object(out)
 }
@@ -184,6 +188,28 @@ pub fn to_json(m: &Manifest) -> J {
                 ("description", Some(J::from(c.description.clone()))),
                 ("usage", c.usage.clone().map(J::from)),
                 ("needs_thread", c.needs_thread.map(J::from)),
+                ("category", c.category.clone().map(J::from)),
+                ("aliases", (!c.aliases.is_empty()).then(|| json!(c.aliases))),
+                ("hidden", c.hidden.map(J::from)),
+                (
+                    "args",
+                    (!c.args.is_empty()).then(|| {
+                        J::Array(
+                            c.args
+                                .iter()
+                                .map(|a| {
+                                    object(vec![
+                                        ("name", Some(J::from(a.name.clone()))),
+                                        ("kind", Some(J::from(a.kind.clone()))),
+                                        ("required", a.required.then_some(J::Bool(true))),
+                                        ("complete", a.complete.then_some(J::Bool(true))),
+                                        ("doc", a.doc.clone().map(J::from)),
+                                    ])
+                                })
+                                .collect(),
+                        )
+                    }),
+                ),
             ]);
             (k.clone(), v)
         })
@@ -238,11 +264,29 @@ pub fn to_json(m: &Manifest) -> J {
         .collect();
     let tools: Map<String, J> = (m.tools.iter())
         .map(|(k, t)| {
+            let mut out = json!({"description": t.description, "read_only": t.read_only, "timeout_ms": t.timeout_ms, "input": t.input});
+            for (key, text) in [("model_doc", &t.model_doc), ("confirm", &t.confirm)] {
+                if let (Some(text), Some(o)) = (text, out.as_object_mut()) {
+                    o.insert(key.to_string(), J::from(text.clone()));
+                }
+            }
+            (k.clone(), out)
+        })
+        .collect();
+    let hooks: Map<String, J> = (m.hooks.iter())
+        .map(|(k, h)| {
+            let fail = h.fail.clone().map_or(J::Null, J::from);
             (
                 k.clone(),
-                json!({"description": t.description, "read_only": t.read_only, "timeout_ms": t.timeout_ms, "input": t.input}),
+                json!({"why": h.why, "priority": h.priority, "fail": fail}),
             )
         })
+        .collect();
+    let provides: Map<String, J> = (m.provides.iter())
+        .map(|(k, v)| (k.clone(), J::from(format!("{}.{}", v.major, v.minor))))
+        .collect();
+    let uses: Map<String, J> = (m.uses.iter())
+        .map(|(k, r)| (k.clone(), J::from(r.to_string())))
         .collect();
     let load = if v3 {
         json!({"lazy": m.load.lazy, "on": m.load.on, "eager": m.load.eager, "memory": m.load.memory})
@@ -276,6 +320,12 @@ pub fn to_json(m: &Manifest) -> J {
         ("commands", Some(J::Object(commands))),
         ("keys", Some(J::Object(keys))),
         ("tools", v3.then_some(J::Object(tools))),
+        ("hooks", (!hooks.is_empty()).then_some(J::Object(hooks))),
+        (
+            "provides",
+            (!provides.is_empty()).then_some(J::Object(provides)),
+        ),
+        ("uses", (!uses.is_empty()).then_some(J::Object(uses))),
         ("settings", Some(J::Object(settings))),
         (
             "settings_order",

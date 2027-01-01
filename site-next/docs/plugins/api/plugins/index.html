@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta name="robots" content="noindex">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plugins · H7 docs</title>
+<meta name="description" content="H7&#x27;s documentation: install, use, configure and extend H7.">
+<meta name="theme-color" content="#ff6a1f">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<link rel="preload" href="/fonts/geist-pixel-Square.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/instrument-sans-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css?v=b782a105">
+<link rel="stylesheet" href="/pages.css?v=b50bf931">
+<script src="/h.js?v=d982c705"></script>
+<script src="/site.js?v=6ef19c5d" defer></script>
+<script src="/docs.js?v=4aed3235" defer></script>
+<link rel="next" href="/docs/plugins/api/tasks/">
+</head>
+<body class="sub-page docs">
+<a class="skip" href="#content">Skip to the content</a>
+<div class="masthead" data-mast>
+  <header class="top wrap">
+    <a class="brand" href="/" aria-label="H7, home"><svg viewBox="0 0 12.9 7.9" width="52" height="32" fill="currentColor" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9"/><rect x="1" y="0" width=".9" height=".9"/><rect x="7" y="0" width=".9" height=".9"/><rect x="8" y="0" width=".9" height=".9"/><rect x="9" y="0" width=".9" height=".9"/><rect x="10" y="0" width=".9" height=".9"/><rect x="11" y="0" width=".9" height=".9"/><rect x="12" y="0" width=".9" height=".9"/><rect x="0" y="1" width=".9" height=".9"/><rect x="1" y="1" width=".9" height=".9"/><rect x="7" y="1" width=".9" height=".9"/><rect x="8" y="1" width=".9" height=".9"/><rect x="9" y="1" width=".9" height=".9"/><rect x="10" y="1" width=".9" height=".9"/><rect x="11" y="1" width=".9" height=".9"/><rect x="12" y="1" width=".9" height=".9"/><rect x="0" y="2" width=".9" height=".9"/><rect x="1" y="2" width=".9" height=".9"/><rect x="2" y="2" width=".9" height=".9"/><rect x="3" y="2" width=".9" height=".9"/><rect x="4" y="2" width=".9" height=".9"/><rect x="11" y="2" width=".9" height=".9"/><rect x="12" y="2" width=".9" height=".9"/><rect x="0" y="3" width=".9" height=".9"/><rect x="1" y="3" width=".9" height=".9"/><rect x="4" y="3" width=".9" height=".9"/><rect x="5" y="3" width=".9" height=".9"/><rect x="10" y="3" width=".9" height=".9"/><rect x="11" y="3" width=".9" height=".9"/><rect x="0" y="4" width=".9" height=".9"/><rect x="1" y="4" width=".9" height=".9"/><rect x="4" y="4" width=".9" height=".9"/><rect x="5" y="4" width=".9" height=".9"/><rect x="9" y="4" width=".9" height=".9"/><rect x="10" y="4" width=".9" height=".9"/><rect x="0" y="5" width=".9" height=".9"/><rect x="1" y="5" width=".9" height=".9"/><rect x="4" y="5" width=".9" height=".9"/><rect x="5" y="5" width=".9" height=".9"/><rect x="9" y="5" width=".9" height=".9"/><rect x="10" y="5" width=".9" height=".9"/><rect x="0" y="6" width=".9" height=".9"/><rect x="1" y="6" width=".9" height=".9"/><rect x="4" y="6" width=".9" height=".9"/><rect x="5" y="6" width=".9" height=".9"/><rect x="9" y="6" width=".9" height=".9"/><rect x="10" y="6" width=".9" height=".9"/><rect x="0" y="7" width=".9" height=".9"/><rect x="1" y="7" width=".9" height=".9"/><rect x="4" y="7" width=".9" height=".9"/><rect x="5" y="7" width=".9" height=".9"/><rect x="9" y="7" width=".9" height=".9"/><rect x="10" y="7" width=".9" height=".9"/></svg></a>
+    <nav class="top-nav" aria-label="Site">
+      <a href="/docs/" aria-current="page">Docs</a>
+      <a href="/plugins/">Plugins</a>
+      <a href="/roadmap/">Roadmap</a>
+      <a href="/changelog/">Changelog</a>
+    </nav>
+    <div class="top-end">
+      <a class="top-gh" href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+      <a class="key key-s key-ember" href="/#install">Install</a>
+      <details class="top-menu">
+        <summary>Menu</summary>
+        <nav aria-label="Site, on a small screen">
+          <a href="/docs/" aria-current="page">Docs</a>
+          <a href="/plugins/">Plugins</a>
+          <a href="/roadmap/">Roadmap</a>
+          <a href="/changelog/">Changelog</a>
+          <a href="https://github.com/hkfe/h7">GitHub<svg class="out" viewBox="0 0 7 7" width="7" height="7" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><path d="M2 0h5v5H6V2H5V1H2zM4 2h1v1H4zM3 3h1v1H3zM2 4h1v1H2zM1 5h1v1H1zM0 6h1v1H0z"/></svg></a>
+        </nav>
+      </details>
+    </div>
+  </header>
+</div>
+<div class="docs-layout">
+<details class="m-nav"><summary><span class="label">Docs menu</span><b>Plugins</b></summary><div class="side"><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/" aria-current="page">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></div></details>
+<main id="content" class="docs-main">
+<p class="jump"><a href="#docs-nav">All docs pages and search</a></p>
+<article class="doc">
+<header class="doc-head"><p class="label">Plugin API</p><h1>Plugins</h1></header>
+<details class="toc-inline"><summary>On this page</summary><ul><li class="l2"><a href="#scopes">Scopes</a></li><li class="l2"><a href="#plugins">Plugins</a></li><li class="l3"><a href="#plugins-export"><code>Plugins:Export</code></a></li><li class="l3"><a href="#plugins-get"><code>Plugins:Get</code></a></li><li class="l3"><a href="#plugins-all"><code>Plugins.All</code></a></li><li class="l3"><a href="#plugins-costs"><code>Plugins:Costs</code></a></li><li class="l3"><a href="#plugins-log"><code>Plugins:Log</code></a></li><li class="l3"><a href="#plugins-health"><code>Plugins:Health</code></a></li><li class="l3"><a href="#plugins-registry"><code>Plugins:Registry</code></a></li><li class="l3"><a href="#plugins-detail"><code>Plugins:Detail</code></a></li><li class="l3"><a href="#plugins-install"><code>Plugins:Install</code></a></li><li class="l3"><a href="#plugins-update"><code>Plugins:Update</code></a></li><li class="l3"><a href="#plugins-remove"><code>Plugins:Remove</code></a></li><li class="l3"><a href="#plugins-enable"><code>Plugins:Enable</code></a></li><li class="l3"><a href="#plugins-settingsof"><code>Plugins:SettingsOf</code></a></li><li class="l3"><a href="#plugins-savesettings"><code>Plugins:SaveSettings</code></a></li><li class="l3"><a href="#plugins-keysof"><code>Plugins:KeysOf</code></a></li><li class="l3"><a href="#plugins-rebind"><code>Plugins:Rebind</code></a></li><li class="l3"><a href="#plugins-grants"><code>Plugins:Grants</code></a></li><li class="l3"><a href="#plugins-revoke"><code>Plugins:Revoke</code></a></li><li class="l3"><a href="#plugins-reload"><code>Plugins:Reload</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#pluginstate"><code>PluginState</code></a></li><li class="l3"><a href="#plugininfo"><code>PluginInfo</code></a></li><li class="l3"><a href="#entrycost"><code>EntryCost</code></a></li><li class="l3"><a href="#plugincost"><code>PluginCost</code></a></li><li class="l3"><a href="#logentry"><code>LogEntry</code></a></li><li class="l3"><a href="#logquery"><code>LogQuery</code></a></li><li class="l3"><a href="#settingchoice"><code>SettingChoice</code></a></li><li class="l3"><a href="#settingitem"><code>SettingItem</code></a></li><li class="l3"><a href="#settingfield"><code>SettingField</code></a></li><li class="l3"><a href="#settingsform"><code>SettingsForm</code></a></li><li class="l3"><a href="#healthcheck"><code>HealthCheck</code></a></li><li class="l3"><a href="#registryentry"><code>RegistryEntry</code></a></li><li class="l3"><a href="#permission"><code>Permission</code></a></li><li class="l3"><a href="#permissionchange"><code>PermissionChange</code></a></li><li class="l3"><a href="#capture"><code>Capture</code></a></li><li class="l3"><a href="#plugindetail"><code>PluginDetail</code></a></li><li class="l3"><a href="#installgrant"><code>InstallGrant</code></a></li><li class="l3"><a href="#job"><code>Job</code></a></li></ul></details>
+<div class="prose"><p>Uses the plugins it depends on</p>
+<p>Typed exports between plugins, and plugin management.</p>
+<p>A provider declares [exports] version = “1.2.0” and puts its types in src/exports.luau (<code class="long">export type Exports = {...}</code>). A consumer declares the provider under [dependencies]; <code>h7 plugin check</code> then emits a type Exports_&lt;name&gt; for it. Exported functions run in the provider’s VM and return Futures; exported values are mirrored read-only into the consumer. Arguments and results are copied (JSON data, ReadValues, no functions).</p>
+<p>Every member needing the manage scope throws h7/scope_denied for a plugin without that scope or that is not official.</p>
+<section class="table" data-label="Table"><table><thead><tr><th></th><th></th></tr></thead><tbody><tr><td>Version</td><td>2.0.0</td></tr><tr><td>Set</td><td>plugin</td></tr><tr><td>Stability</td><td>stable</td></tr><tr><td>Sensitivity</td><td>basic: listed together</td></tr></tbody></table></section>
+<h2 id="scopes"><a class="anchor" href="#scopes" aria-hidden="true" tabindex="-1">#</a>Scopes</h2>
+<section class="table" data-label="Scopes"><table><thead><tr><th>Scope</th><th>What it lets a plugin do</th><th>Implies</th><th>Notes</th></tr></thead><tbody><tr><td><code>manage</code></td><td>Installs, updates, removes, reloads and turns plugins on or off; reads every plugin’s logs and health; changes any plugin’s settings and key bindings; and revokes the approval rules a plugin’s install added</td><td></td><td>official plugins only</td></tr></tbody></table></section>
+<h2 id="plugins"><a class="anchor" href="#plugins" aria-hidden="true" tabindex="-1">#</a>Plugins</h2>
+<h3 id="plugins-export"><a class="anchor" href="#plugins-export" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Export</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Export<span class="h-p">(</span>self<span class="h-p">,</span> api<span class="h-p">:</span> <span class="h-p">{}):</span> <span class="h-p">()</span></span></code></pre>
+<p>Publish this plugin’s exports (once, at load). The table’s shape must match src/exports.luau. Any table type is accepted, so a value annotated with its Exports type passes (local api: Exports = ...).</p>
+<p>Since 2.0.</p>
+<h3 id="plugins-get"><a class="anchor" href="#plugins-get" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Get</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Get<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">):</span> any</span></code></pre>
+<p>A dependency’s exports, loading it if lazy. Annotate:</p>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-text"><span class="ln">local groups: Exports_groups = Plugins:Get(&quot;groups&quot;)</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="plugins-all"><a class="anchor" href="#plugins-all" aria-hidden="true" tabindex="-1">#</a><code>Plugins.All</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln">All<span class="h-p">:</span> ReadValue<span class="h-p">&lt;{</span>PluginInfo<span class="h-p">}&gt;</span></span></code></pre>
+<p>Every installed plugin with its state, live: the plugins H7 runs and the folders it does not (turned off, or a manifest it refused).</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-costs"><a class="anchor" href="#plugins-costs" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Costs</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Costs<span class="h-p">(</span>self<span class="h-p">):</span> ReadValue<span class="h-p">&lt;{[</span>string<span class="h-p">]:</span> PluginCost<span class="h-p">}&gt;</span></span></code></pre>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-log"><a class="anchor" href="#plugins-log" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Log</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Log<span class="h-p">(</span>self<span class="h-p">,</span> query<span class="h-p">:</span> LogQuery<span class="h-p">?):</span> ReadValue<span class="h-p">&lt;{</span>LogEntry<span class="h-p">}&gt;</span></span></code></pre>
+<p>Log lines of every plugin, interleaved newest first (by AtMs, then Seq), narrowed by the query: the Logs tab, and a detail page’s log.</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-health"><a class="anchor" href="#plugins-health" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Health</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Health<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">):</span> Future<span class="h-p">&lt;{</span>HealthCheck<span class="h-p">}&gt;</span></span></code></pre>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-registry"><a class="anchor" href="#plugins-registry" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Registry</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Registry<span class="h-p">(</span>self<span class="h-p">):</span> Future<span class="h-p">&lt;{</span>RegistryEntry<span class="h-p">}&gt;</span></span></code></pre>
+<p>Every plugin of a fresh read of the registry index, at the newest version this H7 runs. Fails with h7/unavailable when the index cannot be read.</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-detail"><a class="anchor" href="#plugins-detail" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Detail</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Detail<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> version<span class="h-p">:</span> string<span class="h-p">?):</span> Future<span class="h-p">&lt;</span>PluginDetail<span class="h-p">&gt;</span></span></code></pre>
+<p>A plugin’s detail page data: installed or in the registry, at its newest version unless one is given. The manager needs no Fs or Net for it: H7 reads the plugin folder and the registry index itself. A version other than the installed one is read from its build in the registry, checked as an install checks it. Fails with h7/plugin_unknown for no such plugin or version, and h7/unavailable when it needs the registry and cannot read it (the installed version is then given for a call with no version).</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-install"><a class="anchor" href="#plugins-install" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Install</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Install<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">):</span> Job</span></code></pre>
+<p>Install a plugin. Its Job waits at “confirming” for core’s install prompt (permissions and read-only tool grants); see Job.</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-update"><a class="anchor" href="#plugins-update" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Update</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Update<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">):</span> Job</span></code></pre>
+<p>Update one plugin. When the new version’s permissions differ, its Job waits at “confirming” for core’s update prompt; see Job.</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Update<span class="h-p">(</span>self<span class="h-p">):</span> <span class="h-p">{</span>Job<span class="h-p">}</span></span></code></pre>
+<p>With no name: every plugin with an update, a Job each. Core prompts once per plugin whose permissions changed, one prompt at a time; a declined one ends “declined” and the others go on.</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-remove"><a class="anchor" href="#plugins-remove" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Remove</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Remove<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">):</span> Job</span></code></pre>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-enable"><a class="anchor" href="#plugins-enable" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Enable</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Enable<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> on<span class="h-p">:</span> boolean<span class="h-p">):</span> <span class="h-p">()</span></span></code></pre>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-settingsof"><a class="anchor" href="#plugins-settingsof" aria-hidden="true" tabindex="-1">#</a><code>Plugins:SettingsOf</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SettingsOf<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">):</span> ReadValue<span class="h-p">&lt;</span>SettingsForm<span class="h-p">&gt;</span></span></code></pre>
+<p>Another plugin’s settings form (the detail page’s <code>s</code>).</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-savesettings"><a class="anchor" href="#plugins-savesettings" aria-hidden="true" tabindex="-1">#</a><code>Plugins:SaveSettings</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> SaveSettings<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> values<span class="h-p">:</span> JsonObject<span class="h-p">,</span> rev<span class="h-p">:</span> string<span class="h-p">,</span> reset<span class="h-p">:</span> <span class="h-p">{</span>string<span class="h-p">}?):</span> Future<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;</span></span></code></pre>
+<p>Save a settings form: writes config.toml [plugins.&lt;name&gt;] by today’s rules. Only the keys in values and reset change. A value equal to the default removes the key. A key in reset is removed: back to its default, or unset when it has none. h7.null as a value unsets an Optional key (see SettingField.Optional): for a string, path or model setting with a default it saves “”, else it removes the key as reset does; for a required key, or another kind with a default, it fails with h7/setting_invalid. Fails with h7/stale_form when config.toml changed since rev, h7/setting_invalid when a value does not match its type or a key is in both, and h7/setting_secret for a secret: a plugin never handles a secret’s value, so the client’s own secret prompt sets it. When it resolves true, SettingsOf’s form already holds the new Rev: read it there before the next save.</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-keysof"><a class="anchor" href="#plugins-keysof" aria-hidden="true" tabindex="-1">#</a><code>Plugins:KeysOf</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> KeysOf<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> win<span class="h-p">:</span> Window<span class="h-p">?):</span> ReadValue<span class="h-p">&lt;{</span>Binding<span class="h-p">}&gt;</span></span></code></pre>
+<p>Another plugin’s key bindings after overrides, with their conflicts (the detail page’s Keys pane). With win, the unbinds of the .h7 of that window’s folder are meant to apply too, as Input:BindingsIn; this H7 checks win but does not apply them yet.</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-rebind"><a class="anchor" href="#plugins-rebind" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Rebind</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Rebind<span class="h-p">(</span>self<span class="h-p">,</span> action<span class="h-p">:</span> string<span class="h-p">,</span> keys<span class="h-p">:</span> <span class="h-p">{</span>string<span class="h-p">}?):</span> Future<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;</span></span></code></pre>
+<p>Rebind an action (“&lt;plugin&gt;.&lt;name&gt;”): writes config.toml [keys]. nil keys removes the override, back to the plugin’s defaults; {} unbinds it. Fails with h7/key_reserved for a key H7 reserves.</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-grants"><a class="anchor" href="#plugins-grants" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Grants</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Grants<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">):</span> ReadValue<span class="h-p">&lt;{</span>InstallGrant<span class="h-p">}&gt;</span></span></code></pre>
+<p>The approval rules a plugin’s install added and the user still has (the detail page’s Permissions pane).</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-revoke"><a class="anchor" href="#plugins-revoke" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Revoke</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Revoke<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">,</span> rule<span class="h-p">:</span> string<span class="h-p">):</span> Future<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;</span></span></code></pre>
+<p>Remove one of those rules from config.toml [approvals] allow. Revoke only: nothing here adds a rule. Fails with h7/grant_unknown unless the rule is tagged by = “install:&lt;name&gt;”.</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h3 id="plugins-reload"><a class="anchor" href="#plugins-reload" aria-hidden="true" tabindex="-1">#</a><code>Plugins:Reload</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">function</span> Reload<span class="h-p">(</span>self<span class="h-p">,</span> name<span class="h-p">:</span> string<span class="h-p">):</span> Future<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;</span></span></code></pre>
+<p>Reload one plugin’s VM (others keep running).</p>
+<p>Since 2.0. Needs <code>manage</code>.</p>
+<h2 id="types"><a class="anchor" href="#types" aria-hidden="true" tabindex="-1">#</a>Types</h2>
+<h3 id="pluginstate"><a class="anchor" href="#pluginstate" aria-hidden="true" tabindex="-1">#</a><code>PluginState</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> PluginState <span class="h-p">=</span> <span class="h-s">&quot;loaded&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;lazy&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;off&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;failed&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;blocked&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;disabled&quot;</span> <span class="h-p">|</span> <span class="nw"><span class="h-s">&quot;needs-migrate&quot;</span></span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="plugininfo"><a class="anchor" href="#plugininfo" aria-hidden="true" tabindex="-1">#</a><code>PluginInfo</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PluginInfo <span class="h-p">=</span> <span class="h-p">{</span>
+	Name<span class="h-p">:</span> string<span class="h-p">,</span>
+	Version<span class="h-p">:</span> string<span class="h-p">,</span>
+	Description<span class="h-p">:</span> string<span class="h-p">,</span>
+	Tier<span class="h-p">:</span> <span class="h-s">&quot;official&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;verified&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;community&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;unverified&quot;</span><span class="h-p">,</span>
+	State<span class="h-p">:</span> PluginState<span class="h-p">,</span>
+	<span class="h-c">--- Why it is not loaded, when it is not.</span>
+	Why<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Dev<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	Services<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> string <span class="h-p">},</span>
+	LoadMs<span class="h-p">:</span> number<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="entrycost"><a class="anchor" href="#entrycost" aria-hidden="true" tabindex="-1">#</a><code>EntryCost</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> EntryCost <span class="h-p">=</span> <span class="h-p">{</span>
+	Kind<span class="h-p">:</span> string<span class="h-p">,</span>
+	Name<span class="h-p">:</span> string<span class="h-p">,</span>
+	Count<span class="h-p">:</span> number<span class="h-p">,</span>
+	P95Ms<span class="h-p">:</span> number<span class="h-p">?,</span>
+	MaxMs<span class="h-p">:</span> number<span class="h-p">,</span>
+	<span class="h-c">--- Time spent in it in all, for &quot;slowest handlers&quot;.</span>
+	TotalMs<span class="h-p">:</span> number<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>One entry point (a handler, command, render...), since load.</p>
+<p>Since 2.0.</p>
+<h3 id="plugincost"><a class="anchor" href="#plugincost" aria-hidden="true" tabindex="-1">#</a><code>PluginCost</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PluginCost <span class="h-p">=</span> <span class="h-p">{</span>
+	LoadMs<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- What loaded it: &quot;start (eager)&quot;, &quot;command:/usage&quot;, &quot;key:saver.idle&quot;...</span>
+	<span class="h-c">--- nil while lazy and not loaded yet.</span>
+	Trigger<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- Calls of all its entries.</span>
+	Calls<span class="h-p">:</span> number<span class="h-p">,</span>
+	<span class="h-c">--- The 95th percentile of all its calls, plugin-wide (the Profile tab&#x27;s</span>
+	<span class="h-c">--- p95 column and sort); nil before the first call. Percentiles do not</span>
+	<span class="h-c">--- add up, so this is not derived from Entries.</span>
+	P95Ms<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- Time spent in all its entries, for sorting by total.</span>
+	TotalMs<span class="h-p">:</span> number<span class="h-p">,</span>
+	<span class="h-c">--- Reactive recomputes per second, averaged over the last few seconds.</span>
+	RecomputesPerSec<span class="h-p">:</span> number<span class="h-p">,</span>
+	<span class="h-c">--- Bytes of Luau heap now, and the limit.</span>
+	MemoryBytes<span class="h-p">:</span> number<span class="h-p">,</span>
+	MemoryLimit<span class="h-p">:</span> number<span class="h-p">,</span>
+	Entries<span class="h-p">:</span> <span class="h-p">{</span> EntryCost <span class="h-p">},</span>
+	Errors<span class="h-p">:</span> number<span class="h-p">,</span>
+	Overruns<span class="h-p">:</span> number<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>What the profiler shows for one plugin (/plugins -&gt; Profile).</p>
+<p>Since 2.0.</p>
+<h3 id="logentry"><a class="anchor" href="#logentry" aria-hidden="true" tabindex="-1">#</a><code>LogEntry</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> LogEntry <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- When it was written, Unix ms.</span>
+	AtMs<span class="h-p">:</span> number<span class="h-p">,</span>
+	<span class="h-c">--- Server-wide and increasing: orders lines written in the same ms.</span>
+	Seq<span class="h-p">:</span> number<span class="h-p">,</span>
+	Level<span class="h-p">:</span> Level<span class="h-p">,</span>
+	Plugin<span class="h-p">:</span> string<span class="h-p">,</span>
+	Text<span class="h-p">:</span> string<span class="h-p">,</span>
+	Fields<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> Json <span class="h-p">}?,</span>
+<span class="h-p">}</span></code></pre>
+<p>One plugin log line.</p>
+<p>Since 2.0.</p>
+<h3 id="logquery"><a class="anchor" href="#logquery" aria-hidden="true" tabindex="-1">#</a><code>LogQuery</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> LogQuery <span class="h-p">=</span> <span class="h-p">{</span>
+	Plugin<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- Only lines at this level.</span>
+	Level<span class="h-p">:</span> Level<span class="h-p">?,</span>
+	<span class="h-c">--- At most this many (default 200, at most 500).</span>
+	Limit<span class="h-p">:</span> number<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Which log lines to read. Every field narrows; none means all plugins.</p>
+<p>Since 2.0.</p>
+<h3 id="settingchoice"><a class="anchor" href="#settingchoice" aria-hidden="true" tabindex="-1">#</a><code>SettingChoice</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> SettingChoice <span class="h-p">=</span> <span class="h-p">{</span> Value<span class="h-p">:</span> string<span class="h-p">,</span> Label<span class="h-p">:</span> string <span class="h-p">}</span></span></code></pre>
+<p>One value of an enum, with its label (the value when plugin.toml gives no labels).</p>
+<p>Since 2.0.</p>
+<h3 id="settingitem"><a class="anchor" href="#settingitem" aria-hidden="true" tabindex="-1">#</a><code>SettingItem</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> SettingItem <span class="h-p">=</span> <span class="h-p">{</span>
+	Type<span class="h-p">:</span> <span class="h-s">&quot;bool&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;int&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;float&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;string&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;enum&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;path&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;model&quot;</span><span class="h-p">,</span>
+	<span class="h-c">--- enum: the values, in order.</span>
+	Choices<span class="h-p">:</span> <span class="h-p">{</span> SettingChoice <span class="h-p">}?,</span>
+	<span class="h-c">--- int and float: the bounds.</span>
+	Min<span class="h-p">:</span> number<span class="h-p">?,</span>
+	Max<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- string: the pattern&#x27;s source, and the length bounds.</span>
+	Pattern<span class="h-p">:</span> string<span class="h-p">?,</span>
+	MinLen<span class="h-p">:</span> number<span class="h-p">?,</span>
+	MaxLen<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- path: a folder rather than a file, and whether it must exist.</span>
+	Dir<span class="h-p">:</span> boolean<span class="h-p">?,</span>
+	MustExist<span class="h-p">:</span> boolean<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>What a value accepts, as plugin.toml declares it: a setting’s own rules, or a list’s item rules. Only the fields of its Type are set.</p>
+<p>Since 2.0.</p>
+<h3 id="settingfield"><a class="anchor" href="#settingfield" aria-hidden="true" tabindex="-1">#</a><code>SettingField</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> SettingField <span class="h-p">=</span> <span class="h-p">{</span>
+	Key<span class="h-p">:</span> string<span class="h-p">,</span>
+	Type<span class="h-p">:</span> <span class="h-s">&quot;bool&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;int&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;float&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;string&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;enum&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;path&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;model&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;list&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;secret&quot;</span><span class="h-p">,</span>
+	Title<span class="h-p">:</span> string<span class="h-p">,</span>
+	Help<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- The heading the form shows it under (plugin.toml group), nil for</span>
+	<span class="h-c">--- none. Fields of one group keep their manifest order.</span>
+	Group<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- plugin.toml advanced = true: shown only once the form&#x27;s advanced</span>
+	<span class="h-c">--- settings are opened.</span>
+	Advanced<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	<span class="h-c">--- enum: the values, in order, with their labels.</span>
+	Choices<span class="h-p">:</span> <span class="h-p">{</span> SettingChoice <span class="h-p">}?,</span>
+	<span class="h-c">--- int and float: the bounds.</span>
+	Min<span class="h-p">:</span> number<span class="h-p">?,</span>
+	Max<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- string: the pattern&#x27;s source, and the length bounds.</span>
+	Pattern<span class="h-p">:</span> string<span class="h-p">?,</span>
+	MinLen<span class="h-p">:</span> number<span class="h-p">?,</span>
+	MaxLen<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- path: a folder rather than a file, and whether it must exist.</span>
+	Dir<span class="h-p">:</span> boolean<span class="h-p">?,</span>
+	MustExist<span class="h-p">:</span> boolean<span class="h-p">?,</span>
+	<span class="h-c">--- list: what each item accepts.</span>
+	Item<span class="h-p">:</span> SettingItem<span class="h-p">?,</span>
+	<span class="h-c">--- list: no item twice.</span>
+	Unique<span class="h-p">:</span> boolean<span class="h-p">?,</span>
+	<span class="h-c">--- list: the bounds on the number of items.</span>
+	MinItems<span class="h-p">:</span> number<span class="h-p">?,</span>
+	MaxItems<span class="h-p">:</span> number<span class="h-p">?,</span>
+	<span class="h-c">--- nil when the setting has no default.</span>
+	Default<span class="h-p">:</span> Json<span class="h-p">?,</span>
+	<span class="h-c">--- The value config.toml sets, or nil for the default. Always nil for a</span>
+	<span class="h-c">--- secret: IsSet says whether it has one. &quot;&quot; for an optional string,</span>
+	<span class="h-c">--- path or model setting that was unset over its default.</span>
+	Value<span class="h-p">:</span> Json<span class="h-p">?,</span>
+	IsSet<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	<span class="h-c">--- Declared optional = true: it may have no value (read with a Maybe</span>
+	<span class="h-c">--- getter). Unset and reset then differ when it has a default: unset</span>
+	<span class="h-c">--- (h7.null in SaveSettings values) saves &quot;&quot; for a string, path or model</span>
+	<span class="h-c">--- setting, which MaybeString reads as nil; reset removes the key, back</span>
+	<span class="h-c">--- to the default. Another kind with a default cannot be unset, and with</span>
+	<span class="h-c">--- no default unset and reset are the same. A form offers unset only</span>
+	<span class="h-c">--- when Optional is true.</span>
+	Optional<span class="h-p">:</span> boolean<span class="h-p">,</span>
+	<span class="h-c">--- May a folder&#x27;s .h7/config.toml set it.</span>
+	Folder<span class="h-p">:</span> boolean<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>One declared setting of a plugin, for its settings form. A list of enum items is drawn as a multi-choice of Item.Choices, any other list as a text list, as settings_form.rs does.</p>
+<p>Since 2.0.</p>
+<h3 id="settingsform"><a class="anchor" href="#settingsform" aria-hidden="true" tabindex="-1">#</a><code>SettingsForm</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> SettingsForm <span class="h-p">=</span> <span class="h-p">{</span>
+	Rev<span class="h-p">:</span> string<span class="h-p">,</span>
+	Fields<span class="h-p">:</span> <span class="h-p">{</span> SettingField <span class="h-p">},</span>
+<span class="h-p">}</span></code></pre>
+<p>A plugin’s settings form, live. Rev changes whenever config.toml does: an opaque string (today a SHA-256 of the file), compared only for equality.</p>
+<p>Since 2.0.</p>
+<h3 id="healthcheck"><a class="anchor" href="#healthcheck" aria-hidden="true" tabindex="-1">#</a><code>HealthCheck</code></h3>
+<pre class="shell" tabindex="0" aria-label="Command"><code class="lang-luau"><span class="ln"><span class="h-k">export</span> <span class="h-k">type</span> HealthCheck <span class="h-p">=</span> <span class="h-p">{</span> Level<span class="h-p">:</span> Level<span class="h-p">?,</span> Text<span class="h-p">:</span> string<span class="h-p">,</span> Code<span class="h-p">:</span> string<span class="h-p">?</span> <span class="h-p">}</span></span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="registryentry"><a class="anchor" href="#registryentry" aria-hidden="true" tabindex="-1">#</a><code>RegistryEntry</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> RegistryEntry <span class="h-p">=</span> <span class="h-p">{</span>
+	Name<span class="h-p">:</span> string<span class="h-p">,</span>
+	Version<span class="h-p">:</span> string<span class="h-p">,</span>
+	Description<span class="h-p">:</span> string<span class="h-p">,</span>
+	Tier<span class="h-p">:</span> <span class="h-s">&quot;official&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;verified&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;community&quot;</span><span class="h-p">,</span>
+	Categories<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+	Services<span class="h-p">:</span> <span class="h-p">{</span> <span class="h-p">[</span>string<span class="h-p">]:</span> string <span class="h-p">},</span>
+	Installed<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- The newest version&#x27;s one-line note, for the Updates tab.</span>
+	Note<span class="h-p">:</span> string<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>Since 2.0.</p>
+<h3 id="permission"><a class="anchor" href="#permission" aria-hidden="true" tabindex="-1">#</a><code>Permission</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Permission <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- The service&#x27;s manifest key (&quot;git&quot;), or &quot;basic&quot; for the basic line.</span>
+	Service<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- Its scopes and parameters, as declared (&quot;read&quot;, &quot;net.hosts&quot;). For</span>
+	<span class="h-c">--- the basic line, the keys of the services it covers (&quot;ui&quot;, &quot;input&quot;).</span>
+	Scopes<span class="h-p">:</span> <span class="h-p">{</span> string <span class="h-p">},</span>
+	<span class="h-c">--- In plain words, as the prompt says it.</span>
+	Text<span class="h-p">:</span> string<span class="h-p">,</span>
+	Sensitivity<span class="h-p">:</span> <span class="h-s">&quot;basic&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;sensitive&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;powerful&quot;</span><span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>One permission line, as the install prompt shows it.</p>
+<p>Since 2.0.</p>
+<h3 id="permissionchange"><a class="anchor" href="#permissionchange" aria-hidden="true" tabindex="-1">#</a><code>PermissionChange</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PermissionChange <span class="h-p">=</span> <span class="h-p">{</span>
+	Change<span class="h-p">:</span> <span class="h-s">&quot;added&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;removed&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;changed&quot;</span><span class="h-p">,</span>
+	Permission<span class="h-p">:</span> Permission<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>A permission added, removed or changed between two versions.</p>
+<p>Since 2.0.</p>
+<h3 id="capture"><a class="anchor" href="#capture" aria-hidden="true" tabindex="-1">#</a><code>Capture</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Capture <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- The file name, without assets/ (&quot;dirty.txt&quot;).</span>
+	Name<span class="h-p">:</span> string<span class="h-p">,</span>
+	Text<span class="h-p">:</span> string<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>A text capture from assets/*.txt, shown in place of a screenshot.</p>
+<p>Since 2.0.</p>
+<h3 id="plugindetail"><a class="anchor" href="#plugindetail" aria-hidden="true" tabindex="-1">#</a><code>PluginDetail</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> PluginDetail <span class="h-p">=</span> <span class="h-p">{</span>
+	Name<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- The version this detail describes.</span>
+	Version<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- The installed version, if any.</span>
+	Installed<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- README.md as text, or nil when it has none.</span>
+	Readme<span class="h-p">:</span> string<span class="h-p">?,</span>
+	Captures<span class="h-p">:</span> <span class="h-p">{</span> Capture <span class="h-p">},</span>
+	Permissions<span class="h-p">:</span> <span class="h-p">{</span> Permission <span class="h-p">},</span>
+	<span class="h-c">--- For an update: this version against the installed one; nil when it</span>
+	<span class="h-c">--- is not installed or is this version.</span>
+	PermissionDiff<span class="h-p">:</span> <span class="h-p">{</span> PermissionChange <span class="h-p">}?,</span>
+	<span class="h-c">--- The version installed before the installed one, if it was updated.</span>
+	Previous<span class="h-p">:</span> string<span class="h-p">?,</span>
+	<span class="h-c">--- The installed version against Previous, for &quot;since 0.4.0: + Git</span>
+	<span class="h-c">--- (read)&quot;. nil when Previous is nil. Separate from PermissionDiff.</span>
+	PreviousDiff<span class="h-p">:</span> <span class="h-p">{</span> PermissionChange <span class="h-p">}?,</span>
+	<span class="h-c">--- CHANGELOG.md entries newer than the installed version, newest first;</span>
+	<span class="h-c">--- nil when there is none.</span>
+	Notes<span class="h-p">:</span> string<span class="h-p">?,</span>
+<span class="h-p">}</span></code></pre>
+<p>What a detail page shows that PluginInfo and RegistryEntry do not: the README, captures, permissions and their diff, and the update notes. For an installed plugin, from its folder; otherwise from the registry.</p>
+<p>Since 2.0.</p>
+<h3 id="installgrant"><a class="anchor" href="#installgrant" aria-hidden="true" tabindex="-1">#</a><code>InstallGrant</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> InstallGrant <span class="h-p">=</span> <span class="h-p">{</span>
+	<span class="h-c">--- The rule as written (&quot;mcp__h7__git_status&quot;).</span>
+	Rule<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- The tool it allows, as the plugin names it (&quot;status&quot;).</span>
+	Tool<span class="h-p">:</span> string<span class="h-p">,</span>
+	<span class="h-c">--- Where it applies: &quot;global&quot; for an install grant.</span>
+	Scope<span class="h-p">:</span> string<span class="h-p">,</span>
+<span class="h-p">}</span></code></pre>
+<p>An approval rule a plugin’s install wrote for a read-only tool, with the user’s consent (config.toml [approvals] allow, by = “install:&lt;name&gt;”).</p>
+<p>Since 2.0.</p>
+<h3 id="job"><a class="anchor" href="#job" aria-hidden="true" tabindex="-1">#</a><code>Job</code></h3>
+<pre tabindex="0"><code class="lang-luau"><span class="h-k">export</span> <span class="h-k">type</span> Job <span class="h-p">=</span> <span class="h-p">{</span>
+	Name<span class="h-p">:</span> string<span class="h-p">,</span>
+	Step<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span><span class="h-s">&quot;fetching&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;verifying&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;checking&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;confirming&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;installing&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;loading&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;done&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;declined&quot;</span> <span class="h-p">|</span> <span class="h-s">&quot;failed&quot;</span><span class="h-p">&gt;,</span>
+	<span class="h-c">--- Why it failed; nil unless Step is &quot;failed&quot;.</span>
+	Error<span class="h-p">:</span> ReadValue<span class="h-p">&lt;</span>string<span class="h-p">?&gt;,</span>
+	<span class="h-c">--- true when Step reaches &quot;done&quot;; false when &quot;declined&quot; or &quot;failed&quot;.</span>
+	Done<span class="h-p">:</span> Future<span class="h-p">&lt;</span>boolean<span class="h-p">&gt;,</span>
+<span class="h-p">}</span></code></pre>
+<p>Progress of an install, update or remove, live. An install, and an update whose permissions changed, stop at “confirming” while core shows its consent prompt (§4.5). Core draws that prompt, not the plugin that called: no plugin can answer it. The user’s esc ends the Job “declined” and changes nothing; Done then resolves false and Error stays nil.</p>
+<p>Since 2.0.</p></div>
+<footer class="doc-foot"><nav class="pager" aria-label="Previous and next page"><a class="prev" href="/docs/plugins/api/clipboard/" rel="prev"><span class="label">Previous</span>Clipboard</a><a class="next" href="/docs/plugins/api/tasks/" rel="next"><span class="label">Next</span>Tasks</a></nav><p class="edit"><a href="https://github.com/hkfe/h7/edit/staging/docs/plugins/api/plugins.md">Edit this page on GitHub</a> <span class="label">docs/plugins/api/plugins.md</span></p></footer>
+</article>
+</main>
+<nav class="side" id="docs-nav" aria-label="Docs"><div class="search" id="search" hidden><label class="label" for="q">Search the docs</label><input type="search" id="q" autocomplete="off" spellcheck="false" placeholder="Search" aria-controls="hits" aria-describedby="search-help"><p id="search-help" class="sr-only">Results show below as you type; Up and Down move, Enter opens.</p><ul id="hits" hidden></ul></div><p class="side-home"><a href="/docs/">Docs home</a></p><details class="side-g" open><summary><span>Guide</span><i>8</i></summary><ul><li><a href="/docs/guide/install/">Install</a></li><li><a href="/docs/guide/first-thread/">Your first thread</a></li><li><a href="/docs/guide/keys/">Keys</a></li><li><a href="/docs/guide/config/">Configuration</a></li><li><a href="/docs/guide/plugins/">Plugins</a></li><li><a href="/docs/guide/update/">Update</a></li><li><a href="/docs/guide/privacy/">Privacy</a></li><li><a href="/docs/guide/troubleshooting/">Troubleshooting</a></li></ul></details><details class="side-g" open><summary><span>Plugin API</span><i>4</i></summary><ul><li><a href="/docs/api/core-and-plugins/">Core and plugins</a></li><li><a href="/docs/api/manifest/">Manifest</a></li><li><a href="/docs/api/reference/">API reference</a></li><li><a href="/docs/api/contract/">Contract</a></li></ul></details><details class="side-g" open><summary><span>Writing plugins</span><i>1</i></summary><ul><li><a href="/docs/plugins/">Writing plugins</a></li></ul></details><details class="side-g" open><summary><span>Services</span><i>30</i></summary><ul><li><a href="/docs/plugins/api/">Plugin API reference</a></li><li><a href="/docs/plugins/api/ui/">UI</a></li><li><a href="/docs/plugins/api/input/">Input</a></li><li><a href="/docs/plugins/api/theme/">Theme</a></li><li><a href="/docs/plugins/api/sessions/">Sessions</a></li><li><a href="/docs/plugins/api/chat/">Chat</a></li><li><a href="/docs/plugins/api/settings/">Settings</a></li><li><a href="/docs/plugins/api/storage/">Storage</a></li><li><a href="/docs/plugins/api/net/">Net</a></li><li><a href="/docs/plugins/api/exec/">Exec</a></li><li><a href="/docs/plugins/api/fs/">Fs</a></li><li><a href="/docs/plugins/api/secrets/">Secrets</a></li><li><a href="/docs/plugins/api/notify/">Notify</a></li><li><a href="/docs/plugins/api/presence/">Presence</a></li><li><a href="/docs/plugins/api/clipboard/">Clipboard</a></li><li><a href="/docs/plugins/api/plugins/" aria-current="page">Plugins</a></li><li><a href="/docs/plugins/api/tasks/">Tasks</a></li><li><a href="/docs/plugins/api/log/">Log</a></li><li><a href="/docs/plugins/api/agents/">Agents</a></li><li><a href="/docs/plugins/api/approvals/">Approvals</a></li><li><a href="/docs/plugins/api/history/">History</a></li><li><a href="/docs/plugins/api/model/">Model</a></li><li><a href="/docs/plugins/api/tools/">Tools</a></li><li><a href="/docs/plugins/api/prompt/">Prompt</a></li><li><a href="/docs/plugins/api/workspace/">Workspace</a></li><li><a href="/docs/plugins/api/git/">Git</a></li><li><a href="/docs/plugins/api/backends/">Backends</a></li><li><a href="/docs/plugins/api/windows/">Windows</a></li><li><a href="/docs/plugins/api/shared/">Shared types and the h7 global</a></li><li><a href="/docs/plugins/api/testing/">The test harness</a></li></ul></details><details class="side-g" open><summary><span>Plugin directory</span><i>1</i></summary><ul><li><a href="/docs/plugins/directory/">Plugin directory</a></li></ul></details></nav>
+<nav class="toc" aria-labelledby="toc-title"><h2 class="side-sec" id="toc-title">On this page</h2><ul><li class="l2"><a href="#scopes">Scopes</a></li><li class="l2"><a href="#plugins">Plugins</a></li><li class="l3"><a href="#plugins-export"><code>Plugins:Export</code></a></li><li class="l3"><a href="#plugins-get"><code>Plugins:Get</code></a></li><li class="l3"><a href="#plugins-all"><code>Plugins.All</code></a></li><li class="l3"><a href="#plugins-costs"><code>Plugins:Costs</code></a></li><li class="l3"><a href="#plugins-log"><code>Plugins:Log</code></a></li><li class="l3"><a href="#plugins-health"><code>Plugins:Health</code></a></li><li class="l3"><a href="#plugins-registry"><code>Plugins:Registry</code></a></li><li class="l3"><a href="#plugins-detail"><code>Plugins:Detail</code></a></li><li class="l3"><a href="#plugins-install"><code>Plugins:Install</code></a></li><li class="l3"><a href="#plugins-update"><code>Plugins:Update</code></a></li><li class="l3"><a href="#plugins-remove"><code>Plugins:Remove</code></a></li><li class="l3"><a href="#plugins-enable"><code>Plugins:Enable</code></a></li><li class="l3"><a href="#plugins-settingsof"><code>Plugins:SettingsOf</code></a></li><li class="l3"><a href="#plugins-savesettings"><code>Plugins:SaveSettings</code></a></li><li class="l3"><a href="#plugins-keysof"><code>Plugins:KeysOf</code></a></li><li class="l3"><a href="#plugins-rebind"><code>Plugins:Rebind</code></a></li><li class="l3"><a href="#plugins-grants"><code>Plugins:Grants</code></a></li><li class="l3"><a href="#plugins-revoke"><code>Plugins:Revoke</code></a></li><li class="l3"><a href="#plugins-reload"><code>Plugins:Reload</code></a></li><li class="l2"><a href="#types">Types</a></li><li class="l3"><a href="#pluginstate"><code>PluginState</code></a></li><li class="l3"><a href="#plugininfo"><code>PluginInfo</code></a></li><li class="l3"><a href="#entrycost"><code>EntryCost</code></a></li><li class="l3"><a href="#plugincost"><code>PluginCost</code></a></li><li class="l3"><a href="#logentry"><code>LogEntry</code></a></li><li class="l3"><a href="#logquery"><code>LogQuery</code></a></li><li class="l3"><a href="#settingchoice"><code>SettingChoice</code></a></li><li class="l3"><a href="#settingitem"><code>SettingItem</code></a></li><li class="l3"><a href="#settingfield"><code>SettingField</code></a></li><li class="l3"><a href="#settingsform"><code>SettingsForm</code></a></li><li class="l3"><a href="#healthcheck"><code>HealthCheck</code></a></li><li class="l3"><a href="#registryentry"><code>RegistryEntry</code></a></li><li class="l3"><a href="#permission"><code>Permission</code></a></li><li class="l3"><a href="#permissionchange"><code>PermissionChange</code></a></li><li class="l3"><a href="#capture"><code>Capture</code></a></li><li class="l3"><a href="#plugindetail"><code>PluginDetail</code></a></li><li class="l3"><a href="#installgrant"><code>InstallGrant</code></a></li><li class="l3"><a href="#job"><code>Job</code></a></li></ul></nav>
+</div>
+<footer class="foot">
+  <div class="wrap">
+    <p class="foot-say"><span>A platform for all your agents.</span> <span>We cover the infrastructure for you.</span></p>
+    <div class="foot-row">
+      <a class="foot-mark" href="/" aria-label="H7, home"><svg class="footmark" data-mark="13" viewBox="0 0 12.9 7.9" width="208" height="128" fill="#ff6a1f" shape-rendering="crispEdges" aria-hidden="true" focusable="false"><rect x="0" y="0" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="0" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="0" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="0" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="0" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="0" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="0" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="0" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="1" width=".9" height=".9" data-c="0" data-y="0"/><rect x="1" y="1" width=".9" height=".9" data-c="1" data-y="0"/><rect x="7" y="1" width=".9" height=".9" data-c="7" data-y="0"/><rect x="8" y="1" width=".9" height=".9" data-c="8" data-y="0"/><rect x="9" y="1" width=".9" height=".9" data-c="9" data-y="0"/><rect x="10" y="1" width=".9" height=".9" data-c="10" data-y="0"/><rect x="11" y="1" width=".9" height=".9" data-c="11" data-y="0"/><rect x="12" y="1" width=".9" height=".9" data-c="12" data-y="0"/><rect x="0" y="2" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="2" width=".9" height=".9" data-c="1" data-y="1"/><rect x="2" y="2" width=".9" height=".9" data-c="2" data-y="1"/><rect x="3" y="2" width=".9" height=".9" data-c="3" data-y="1"/><rect x="4" y="2" width=".9" height=".9" data-c="4" data-y="1"/><rect x="11" y="2" width=".9" height=".9" data-c="11" data-y="1"/><rect x="12" y="2" width=".9" height=".9" data-c="12" data-y="1"/><rect x="0" y="3" width=".9" height=".9" data-c="0" data-y="1"/><rect x="1" y="3" width=".9" height=".9" data-c="1" data-y="1"/><rect x="4" y="3" width=".9" height=".9" data-c="4" data-y="1"/><rect x="5" y="3" width=".9" height=".9" data-c="5" data-y="1"/><rect x="10" y="3" width=".9" height=".9" data-c="10" data-y="1"/><rect x="11" y="3" width=".9" height=".9" data-c="11" data-y="1"/><rect x="0" y="4" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="4" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="4" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="4" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="4" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="4" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="5" width=".9" height=".9" data-c="0" data-y="2"/><rect x="1" y="5" width=".9" height=".9" data-c="1" data-y="2"/><rect x="4" y="5" width=".9" height=".9" data-c="4" data-y="2"/><rect x="5" y="5" width=".9" height=".9" data-c="5" data-y="2"/><rect x="9" y="5" width=".9" height=".9" data-c="9" data-y="2"/><rect x="10" y="5" width=".9" height=".9" data-c="10" data-y="2"/><rect x="0" y="6" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="6" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="6" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="6" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="6" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="6" width=".9" height=".9" data-c="10" data-y="3"/><rect x="0" y="7" width=".9" height=".9" data-c="0" data-y="3"/><rect x="1" y="7" width=".9" height=".9" data-c="1" data-y="3"/><rect x="4" y="7" width=".9" height=".9" data-c="4" data-y="3"/><rect x="5" y="7" width=".9" height=".9" data-c="5" data-y="3"/><rect x="9" y="7" width=".9" height=".9" data-c="9" data-y="3"/><rect x="10" y="7" width=".9" height=".9" data-c="10" data-y="3"/></svg></a>
+      <div class="foot-go">
+        <a class="key key-ember key-go" href="/#install">Install H7</a>
+        <p>Free. No account.</p>
+      </div>
+    </div>
+    <div class="foot-base">
+      <nav class="foot-nav" aria-label="Footer">
+        <a href="/docs/">Docs</a><a href="/plugins/">Plugins</a><a href="/roadmap/">Roadmap</a><a href="/changelog/">Changelog</a><a href="/status/">Status</a><a href="https://github.com/hkfe/h7">GitHub</a><a href="/docs/guide/privacy/">Privacy</a>
+      </nav>
+      <p>H7 is early. Expect changes.</p>
+    </div>
+  </div>
+  <div class="edge edge-o foot-edge" aria-hidden="true"></div>
+</footer>
+</body>
+</html>

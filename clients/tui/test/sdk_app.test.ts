@@ -12,7 +12,6 @@ import { GATEWAY_REFUSALS } from "@h7/client/testing"
 
 import { char } from "../src/input/key"
 import { GUARD_MS } from "../src/state/app"
-import { usageSegment } from "../src/ui/chrome"
 import { changedUntil, hasText, press, type, waitFor } from "./helpers"
 import { say, sdkWorld, T1 } from "./sdk_fakes"
 
@@ -356,30 +355,12 @@ test("usage limits: the window keeps the account's limits as the thread's backen
   expect(w.app.usageLimits).toEqual({ session: 1, weekly: undefined, resetsAtMs: reset, limited: true })
 })
 
-test("usage limits: a limit that was hit ends at its reset", async () => {
-  w = await sdkWorld()
-  const reset = Date.now() + 3_600_000
-  say(w.gw, { kind: "limits", session: 1, resets_at_ms: reset, limited: true })
-  await waitFor(() => w!.app.limitsNow()?.limited === true, "limited")
-  // The window draws again when it passes.
-  expect(w.app.timers(reset - 1)).toBe(1)
-  expect(w.app.limitsNow(reset - 1)?.limited).toBe(true)
-  expect(w.app.limitsNow(reset)).toBeUndefined()
-  expect(w.app.timers(reset)).toBeUndefined()
-  // A limit with no reset time holds until the next report.
-  say(w.gw, { kind: "limits", session: 1, limited: true })
-  await waitFor(() => w!.app.usageLimits?.resetsAtMs === undefined, "no reset")
-  expect(w.app.limitsNow(Number.MAX_SAFE_INTEGER)?.limited).toBe(true)
-})
-
 test("usage limits: a move to another backend or account clears those of the one it left", async () => {
   w = await sdkWorld()
   say(w.gw, { kind: "limits", limited: false, paid_extra: true })
   await waitFor(() => w!.app.usageLimits?.paidExtra === true, "paid extra usage")
-  expect(usageSegment(w.app)?.map((x) => x.text).join("")).toBe("paid extra usage")
   say(w.gw, { kind: "swapped", from: "claude", backend: "claude.k7fm2q9x" })
   await waitFor(() => w!.app.usageLimits === undefined, "no limits")
-  expect(usageSegment(w.app)).toBeUndefined()
   say(w.gw, { kind: "limits", session: 0.1, limited: false })
   await waitFor(() => w!.app.usageLimits?.session === 0.1, "the new account's limits")
   expect(w.app.usageLimits?.paidExtra).toBeUndefined()

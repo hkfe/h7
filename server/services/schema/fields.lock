@@ -563,9 +563,13 @@ risk = "Risk?"
 value = "string"
 
 [messages."h7.svc.catalog.Command".live]
+aliases = 11
 arg_option = 8
+args = 10
 args_hint = 3
+category = 12
 description = 2
+hidden = 13
 name = 1
 needs_thread = 6
 shadowed_by = 9
@@ -576,15 +580,35 @@ usage = 5
 [messages."h7.svc.catalog.Command".retired]
 
 [messages."h7.svc.catalog.Command".types]
+aliases = "list<string>"
 arg_option = "string?"
+args = "list<CommandArg>"
 args_hint = "string"
+category = "string?"
 description = "string"
+hidden = "bool?"
 name = "string"
 needs_thread = "bool?"
 shadowed_by = "string?"
 source = "string"
 takes_args = "bool?"
 usage = "string?"
+
+[messages."h7.svc.catalog.CommandArg".live]
+complete = 4
+doc = 5
+kind = 2
+name = 1
+required = 3
+
+[messages."h7.svc.catalog.CommandArg".retired]
+
+[messages."h7.svc.catalog.CommandArg".types]
+complete = "bool?"
+doc = "string"
+kind = "ArgKind"
+name = "string"
+required = "bool?"
 
 [messages."h7.svc.catalog.CommandsSetEvent".live]
 commands = 1
@@ -633,6 +657,26 @@ effort = "string?"
 mode = "string?"
 route = "thread.Route"
 thread = "address"
+
+[messages."h7.svc.catalog.HookCoverage".live]
+point = 1
+reach = 2
+
+[messages."h7.svc.catalog.HookCoverage".retired]
+
+[messages."h7.svc.catalog.HookCoverage".types]
+point = "string"
+reach = "HookReach"
+
+[messages."h7.svc.catalog.LayerValue".live]
+layer = 1
+value = 2
+
+[messages."h7.svc.catalog.LayerValue".retired]
+
+[messages."h7.svc.catalog.LayerValue".types]
+layer = "SettingLayer"
+value = "string?"
 
 [messages."h7.svc.catalog.ModelEntry".live]
 context_window = 8
@@ -712,7 +756,9 @@ help = 3
 id = 1
 kind = 4
 label = 2
+layers = 14
 list = 11
+origin = 13
 reason = 9
 secret = 12
 source = 10
@@ -728,7 +774,9 @@ help = "string"
 id = "string"
 kind = "OptionKind"
 label = "string"
+layers = "list<LayerValue>"
 list = "bool?"
+origin = "SettingLayer?"
 reason = "string?"
 secret = "bool?"
 source = "string"
@@ -768,6 +816,7 @@ plugin = "string"
 accounts = 7
 default = 6
 enabled = 2
+hook_coverage = 8
 label = 1
 order = 4
 reason = 3
@@ -779,6 +828,7 @@ takes_over = 5
 accounts = "list<Account>"
 default = "bool?"
 enabled = "bool"
+hook_coverage = "list<HookCoverage>"
 label = "string"
 order = "u32"
 reason = "string?"
@@ -797,6 +847,7 @@ accounts = 10
 commands = 7
 default = 9
 enabled = 3
+hook_coverage = 11
 id = 1
 label = 2
 models = 6
@@ -811,6 +862,7 @@ accounts = "list<Account>"
 commands = "list<Command>"
 default = "bool?"
 enabled = "bool"
+hook_coverage = "list<HookCoverage>"
 id = "string"
 label = "string"
 models = "list<ModelEntry>"
@@ -822,6 +874,7 @@ takes_over = "bool?"
 accounts = 7
 default = 6
 enabled = 2
+hook_coverage = 8
 label = 1
 order = 4
 reason = 3
@@ -833,6 +886,7 @@ takes_over = 5
 accounts = "list<Account>"
 default = "bool?"
 enabled = "bool"
+hook_coverage = "list<HookCoverage>"
 label = "string"
 order = "u32"
 reason = "string?"
@@ -954,12 +1008,16 @@ options = "list<Option>"
 
 [messages."h7.svc.catalog.SetRequest".live]
 id = 1
+layer = 3
+thread = 4
 value = 2
 
 [messages."h7.svc.catalog.SetRequest".retired]
 
 [messages."h7.svc.catalog.SetRequest".types]
 id = "string"
+layer = "SettingLayer?"
+thread = "address?"
 value = "string"
 
 [messages."h7.svc.catalog.SettingChangedEvent".live]
@@ -2446,32 +2504,46 @@ output_tokens = "u64"
 choices = 4
 default = 5
 form = 2
+pattern = 9
 placeholder = 6
+preview = 8
 prompt = 1
 question = 3
+source = 11
 timeout_ms = 7
+who = 10
 
 [messages."h7.svc.intents.Ask".retired]
+if_away = 12
 
 [messages."h7.svc.intents.Ask".types]
 choices = "list<AskChoice>"
 default = "string?"
 form = "AskForm"
+if_away = "AskIfAway?"
+pattern = "string?"
 placeholder = "string?"
+preview = "View?"
 prompt = "address"
 question = "string"
+source = "string?"
 timeout_ms = "u64?"
+who = "AskWho?"
 
 [messages."h7.svc.intents.AskChoice".live]
 detail = 3
+group = 4
 id = 1
+keywords = 5
 label = 2
 
 [messages."h7.svc.intents.AskChoice".retired]
 
 [messages."h7.svc.intents.AskChoice".types]
 detail = "string?"
+group = "string?"
 id = "string"
+keywords = "list<string>"
 label = "string"
 
 [messages."h7.svc.intents.Caller".live]
@@ -2616,6 +2688,7 @@ mount = 3
 option = 5
 plugin = 2
 plugin_log = 6
+prompt = 7
 thread = 4
 
 [messages."h7.svc.intents.View".retired]
@@ -2626,6 +2699,7 @@ mount = "string?"
 option = "string?"
 plugin = "string?"
 plugin_log = "string?"
+prompt = "address?"
 thread = "address?"
 
 [messages."h7.svc.limits.ChangedEvent".live]
@@ -2898,6 +2972,32 @@ path = "string"
 surface = "string"
 value = "string"
 
+[messages."h7.svc.plugin.AskPageReply".live]
+choices = 1
+more = 2
+
+[messages."h7.svc.plugin.AskPageReply".retired]
+
+[messages."h7.svc.plugin.AskPageReply".types]
+choices = "list<intents.AskChoice>"
+more = "bool"
+
+[messages."h7.svc.plugin.AskPageRequest".live]
+caller = 5
+page = 3
+prompt = 1
+query = 2
+thread = 4
+
+[messages."h7.svc.plugin.AskPageRequest".retired]
+
+[messages."h7.svc.plugin.AskPageRequest".types]
+caller = "intents.Caller?"
+page = "u32"
+prompt = "address"
+query = "string"
+thread = "address?"
+
 [messages."h7.svc.plugin.CommandReply".live]
 ran = 1
 reply = 2
@@ -2922,6 +3022,30 @@ args = "string"
 caller = "intents.Caller?"
 name = "string"
 request = "string?"
+thread = "address?"
+
+[messages."h7.svc.plugin.CompleteReply".live]
+choices = 1
+
+[messages."h7.svc.plugin.CompleteReply".retired]
+
+[messages."h7.svc.plugin.CompleteReply".types]
+choices = "list<intents.AskChoice>"
+
+[messages."h7.svc.plugin.CompleteRequest".live]
+arg = 2
+caller = 5
+name = 1
+partial = 3
+thread = 4
+
+[messages."h7.svc.plugin.CompleteRequest".retired]
+
+[messages."h7.svc.plugin.CompleteRequest".types]
+arg = "string"
+caller = "intents.Caller?"
+name = "string"
+partial = "string"
 thread = "address?"
 
 [messages."h7.svc.plugin.ExportsReply".live]
@@ -5465,7 +5589,9 @@ origin = "Route?"
 output = "string"
 
 [messages."h7.svc.thread.ToolView".live]
+command = 5
 kind = 1
+paths = 6
 summary = 4
 target = 3
 verb = 2
@@ -5473,7 +5599,9 @@ verb = 2
 [messages."h7.svc.thread.ToolView".retired]
 
 [messages."h7.svc.thread.ToolView".types]
+command = "string?"
 kind = "ToolKind"
+paths = "list<string>"
 summary = "string"
 target = "string"
 verb = "string"
@@ -5803,16 +5931,20 @@ input_schema_json = "string"
 name = "string"
 
 [messages."h7.svc.tools.ToolInfo".live]
+confirm = 6
 description = 2
 input_schema_json = 3
+model_doc = 5
 name = 1
 owner = 4
 
 [messages."h7.svc.tools.ToolInfo".retired]
 
 [messages."h7.svc.tools.ToolInfo".types]
+confirm = "string?"
 description = "string"
 input_schema_json = "string"
+model_doc = "string?"
 name = "string"
 owner = "address"
 
@@ -5861,6 +5993,16 @@ owner = 2
 [messages."h7.svc.tools.ToolsTakenDetails".types]
 name = "string"
 owner = "string"
+
+[messages."h7.svc.tools.ToolsTimeoutDetails".live]
+ms = 2
+name = 1
+
+[messages."h7.svc.tools.ToolsTimeoutDetails".retired]
+
+[messages."h7.svc.tools.ToolsTimeoutDetails".types]
+ms = "u64"
+name = "string"
 
 [messages."h7.svc.tools.ToolsUnknownDetails".live]
 name = 1
@@ -6158,7 +6300,9 @@ choices_detail = 9
 client = 8
 deadline_ms = 4
 form = 7
+pattern = 11
 question = 1
+source = 12
 state = 10
 status = 3
 
@@ -6172,7 +6316,9 @@ choices_detail = "list<intents.AskChoice>"
 client = "address?"
 deadline_ms = "time"
 form = "intents.AskForm?"
+pattern = "string?"
 question = "string"
+source = "string?"
 state = "PromptState?"
 status = "string"
 
@@ -6198,7 +6344,9 @@ choices_detail = 9
 client = 8
 deadline_ms = 4
 form = 7
+pattern = 11
 question = 1
+source = 12
 state = 10
 status = 3
 
@@ -6212,7 +6360,9 @@ choices_detail = "list<intents.AskChoice>"
 client = "address?"
 deadline_ms = "time"
 form = "intents.AskForm?"
+pattern = "string?"
 question = "string"
+source = "string?"
 state = "PromptState?"
 status = "string"
 
@@ -6820,6 +6970,16 @@ transcript = 3
 
 [enums."h7.svc.catalog.ActionMode".retired]
 
+[enums."h7.svc.catalog.ArgKind".live]
+choice = 2
+model = 5
+option = 6
+path = 4
+text = 1
+thread = 3
+
+[enums."h7.svc.catalog.ArgKind".retired]
+
 [enums."h7.svc.catalog.ConflictKind".live]
 action = 3
 command = 1
@@ -6827,6 +6987,12 @@ key = 4
 setting = 2
 
 [enums."h7.svc.catalog.ConflictKind".retired]
+
+[enums."h7.svc.catalog.HookReach".live]
+all = 1
+asked = 2
+
+[enums."h7.svc.catalog.HookReach".retired]
 
 [enums."h7.svc.catalog.OptionKind".live]
 choice = 1
@@ -6843,6 +7009,13 @@ normal = 1
 
 [enums."h7.svc.catalog.Risk".retired]
 
+[enums."h7.svc.catalog.SettingLayer".live]
+folder = 2
+global = 1
+thread = 3
+
+[enums."h7.svc.catalog.SettingLayer".retired]
+
 [enums."h7.svc.commands.Action".live]
 help = 3
 quit = 2
@@ -6852,10 +7025,17 @@ show = 1
 
 [enums."h7.svc.intents.AskForm".live]
 confirm = 1
+multi = 4
 pick = 2
 text = 3
 
 [enums."h7.svc.intents.AskForm".retired]
+
+[enums."h7.svc.intents.AskWho".live]
+any = 1
+caller = 2
+
+[enums."h7.svc.intents.AskWho".retired]
 
 [enums."h7.svc.intents.CallerKind".live]
 key = 2
@@ -6903,6 +7083,7 @@ warn = 3
 help = 6
 log = 7
 mount = 1
+pack = 8
 picker = 3
 plugins = 5
 settings = 4

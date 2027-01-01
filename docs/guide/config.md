@@ -18,6 +18,7 @@ H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in `H7_HOME`:
 | `server.lock` | held by the running server |
 | `logs/server.log` | the server's log ([Debugging](debugging.md)) |
 | `plugins/` | your installed plugins and their `lock.json` |
+| `trusted-folders.toml` | what you accepted of each repo's `.h7/config.toml` `[settings]` ([Settings](settings.md)) |
 
 Each H7 home has its own server, so a second home is a second, separate H7:
 
@@ -64,6 +65,10 @@ enabled = false
 # co-author commits made in threads (below)
 coauthor = true
 coauthor_trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+
+[approvals]
+# tool calls H7 allows without asking (below)
+allow = ["run(cargo test)", "edit(src)", "git.status"]
 ```
 
 A plugin that asks a model (`autotitle`, `thinking` with `summary = "model"`) runs your own `claude` headless: no tools, at most $0.05 and 60 seconds a call. A plugin that uses the Model service says so in its install prompt, as with every service ([Plugins](plugins.md#services-and-scopes)).
@@ -77,6 +82,19 @@ is the hook's name, such as `PreToolUse`, and `hook.Payload` what Claude
 sent). It is off by
 default: Claude's hook protocol is not a public contract yet. Your own hooks
 in Claude's `settings.json` run either way.
+
+`[approvals] allow` holds rules like those "don't ask again" keeps, and
+they name what a call does, not what one backend calls its tool, so a rule
+still holds after a thread moves from Claude to Codex: `run(cargo test)`
+allows that program and subcommand in any shell, `edit(src)`, `create(src)`
+and `look(src)` allow changing, writing or reading files in that folder,
+`web(docs.rs)` fetching from that host, and `git.status` one plugin tool.
+The deny and ask lists of the `approvals` plugin use the same kinds:
+`run(git push*)`, `edit(**/.env)`. Rules written with a backend's tool
+names still work, read as their kind: `Bash(x)` as `run(x)`, `Edit(x)` and
+`Write(x)` as `edit(x)` plus `create(x)`, `Read(x)` as `look(x)`. A deny or
+ask rule with any other tool name matches only that name, and H7 shows a
+notice (`h7/thread_rule_backend_bound`) once.
 
 Commits made in an H7 thread get the `[git] coauthor_trailer` line, once
 (amends and rebases never add it twice). H7 points the thread's git at its
@@ -158,6 +176,22 @@ is bound to that key.
 Idle keys, such as the screensaver's, are not actions: `[keys]` cannot move
 or unbind them. To turn the screensaver off, leave its plugin off with
 `[plugins] disabled = ["saver"]`.
+
+## A repo's .h7/config.toml
+
+A repo can hold its own `.h7/config.toml`. H7 reads it for each chat in
+the repo:
+
+| Table | What it does | Asks you first |
+| --- | --- | --- |
+| `[git]` | `coauthor = false` turns the co-author line off | no |
+| `[keys]` | `[]` unbinds a key; nothing else | no |
+| `[settings]` | sets plugin settings for the folder | yes, once per change ([Settings](settings.md)) |
+
+`[git]` and `[keys]` can only turn something off, so they apply at once.
+`[settings]` can change what a plugin does, so it applies only after you
+accept it.
+
 ## Experimental Codex sessions
 
 Codex support is experimental, and Claude Code remains the default. To use

@@ -8,7 +8,7 @@
 [service]
 name = "Thread"
 key = "thread"
-version = "1.8.0"
+version = "1.9.0"
 doc = "One thread: messages, turns, tools, approvals, subagents."
 
 [enums.TurnStatus]
@@ -56,8 +56,8 @@ doc = "One queued message as the queue record keeps it: what the Thread node sho
 fields = { id = { n = 1, type = "string" }, rev = { n = 2, type = "u64" }, text = { n = 3, type = "string" }, hashes = { n = 4, type = "list<bytes>" }, media_types = { n = 5, type = "list<string>" }, held = { n = 6, type = "bool?" } }
 
 [types.ToolView]
-doc = "One tool call in a few words, the same for every backend: Run cargo test, Read src/lib.rs. Paths inside the thread's folder are relative to it."
-fields = { kind = { n = 1, type = "ToolKind" }, verb = { n = 2, type = "string" }, target = { n = 3, type = "string" }, summary = { n = 4, type = "string" } }
+doc = "One tool call in a few words, the same for every backend: Run cargo test, Read src/lib.rs. Paths in target inside the thread's folder are relative to it. command and paths are the call's input in a form every backend shares: hooks and rules read them, never a backend's own input field."
+fields = { kind = { n = 1, type = "ToolKind" }, verb = { n = 2, type = "string" }, target = { n = 3, type = "string" }, summary = { n = 4, type = "string" }, command = { n = 5, type = "string?", doc = "The whole command line of a run tool." }, paths = { n = 6, type = "list<string>", doc = "The files an edit, create or look tool names, as it named them." } }
 
 [types.Usage]
 doc = "Tokens a turn used. raw_json is the backend's own usage object."
