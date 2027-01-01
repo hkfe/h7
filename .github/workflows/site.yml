@@ -12,6 +12,10 @@ on:
   pull_request:
     paths:
       - "site/**"
+      - "site-next/**"
+      - "api/**"
+      - "tests/tokens.test.mjs"
+      - "scripts/site-next-overlay.py"
       - "vercel.json"
       - "scripts/check-site-links.sh"
       - "packaging/install/install.*"
@@ -30,6 +34,10 @@ on:
     branches: [staging, master]
     paths:
       - "site/**"
+      - "site-next/**"
+      - "api/**"
+      - "tests/tokens.test.mjs"
+      - "scripts/site-next-overlay.py"
       - "vercel.json"
       - "scripts/check-site-links.sh"
       - "packaging/install/install.*"
@@ -89,5 +97,7 @@ jobs:
         run: test -s site/plugins/index.html && test -s site/plugins/git.html && test -s site/plugins/category/git.html
       - name: The install scripts are served
         run: test -s site/install.sh && test -s site/install.ps1
+      - name: Token counter tests
+        run: node --test tests/tokens.test.mjs
       - name: vercel.json is valid JSON
         run: jq empty vercel.json
