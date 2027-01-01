@@ -758,19 +758,28 @@ impl PluginHost {
         let kernel = s.kernel()?;
         // The lock again: the person may have taken their consents back.
         // An installed folder the lock does not name agreed to nothing.
-        let consents = match origin {
-            Origin::Registry => tiers_of(&s.home)
-                .remove(name)
-                .map(|(_, c)| c)
-                .unwrap_or_default(),
-            _ => Consents::dev(),
-        };
-        let fresh = {
-            let dir = dir.clone();
-            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier, consents))
-                .await
-                .map_err(std::io::Error::other)?
-        };
+        // A fork keeps the answers it was given while loaded.
+        let kept = s
+            .spec(name)
+            .filter(|spec| spec.origin == Origin::Dev && spec.consents.may_ask)
+            .map(|spec| spec.consents);
+        let home = s.home.clone();
+        let (folder, name_of) = (dir, name.to_string());
+        let fresh = tokio::task::spawn_blocking(move || {
+            let consents = match origin {
+                Origin::Registry => tiers_of(&home)
+                    .remove(&name_of)
+                    .map(|(_, c)| c)
+                    .unwrap_or_default(),
+                Origin::Dev => match dev_consents(&folder) {
+                    fork if fork.may_ask => kept.unwrap_or(fork),
+                    other => other,
+                },
+            };
+            read_one(&folder, origin, tier, consents)
+        })
+        .await
+        .map_err(std::io::Error::other)?;
         let fresh = fresh.and_then(|spec| renamed(name, spec));
         s.place(name, fresh);
         let books = &s.shared.books;
@@ -1372,7 +1381,7 @@ impl PluginHost {
         let fresh = {
             let dir = dir.to_path_buf();
             tokio::task::spawn_blocking(move || {
-                read_one(&dir, Origin::Dev, UNVERIFIED, Consents::dev())
+                read_one(&dir, Origin::Dev, UNVERIFIED, dev_consents(&dir))
             })
             .await
             .map_err(std::io::Error::other)?
@@ -1805,6 +1814,26 @@ struct Found {
 
 const UNVERIFIED: &str = "unverified";
 
+/// The file `h7 plugin fork` writes at the root of a fork's folder, with
+/// the fork's upstream (plugin API v3 16.1). The check and the pack skip it.
+pub const FORK_FILE: &str = ".h7-fork.toml";
+
+/// What the dev folder `dir` starts with. A fork (a folder with
+/// [`FORK_FILE`]) is asked again for each consent it needs, as the spec
+/// says (plugin API v3 16.1). It has no lock entry of its own, so the
+/// answers are kept in memory for as long as the fork is loaded. Any other
+/// dev folder gets `Consents::dev()`. Blocking: it reads the folder.
+fn dev_consents(dir: &Path) -> Consents {
+    if dir.join(FORK_FILE).is_file() {
+        Consents {
+            may_ask: true,
+            ..Consents::default()
+        }
+    } else {
+        Consents::dev()
+    }
+}
+
 /// Where a plugin comes from, for its node's `trust` (contract spec 6.1).
 /// A dev folder is dev. A registry plugin goes by the tier its index entry
 /// gave the lock: official is official, verified and community are
@@ -1845,6 +1874,8 @@ fn tiers_of(home: &Path) -> BTreeMap<String, (&'static str, Consents)> {
 
 /// Records the person's answer when `plugin` was asked for `scope` on
 /// first use, in the lock and in the plugin's spec for its next start.
+/// A fork has no lock entry of its own (the entry of its name is the
+/// installed copy's), so its answer is kept in the spec only.
 pub(crate) async fn record_first_use(
     state: &Arc<HostState>,
     plugin: &str,
@@ -1852,13 +1883,18 @@ pub(crate) async fn record_first_use(
     answer: crate::first_use::Answer,
 ) -> Result<(), InstallError> {
     let yes = answer == crate::first_use::Answer::Yes;
-    let (st, who) = (Arc::clone(state), plugin.to_string());
-    tokio::task::spawn_blocking(move || st.installer.first_use(&who, &scope, yes))
-        .await
-        .map_err(|e| InstallError::Failed {
-            name: plugin.to_string(),
-            why: e.to_string(),
-        })??;
+    let dev = read(&state.shared.specs)
+        .get(plugin)
+        .is_some_and(|spec| spec.origin == Origin::Dev);
+    if !dev {
+        let (st, who) = (Arc::clone(state), plugin.to_string());
+        tokio::task::spawn_blocking(move || st.installer.first_use(&who, &scope, yes))
+            .await
+            .map_err(|e| InstallError::Failed {
+                name: plugin.to_string(),
+                why: e.to_string(),
+            })??;
+    }
     if let Some(spec) = write(&state.shared.specs).get_mut(plugin) {
         if yes {
             spec.consents.allow(&scope);
@@ -1930,9 +1966,9 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
         );
     }
     // A dev plugin was never installed, so never consented to (see
-    // `Consents::dev`).
+    // `Consents::dev`). A fork is asked again (see `dev_consents`).
     for dir in dev {
-        put(read_one(dir, Origin::Dev, UNVERIFIED, Consents::dev()));
+        put(read_one(dir, Origin::Dev, UNVERIFIED, dev_consents(dir)));
     }
     // The set: API, H7 version, dependencies, conflicts, cycles.
     let origins: Vec<manifest::Origin> = specs
