@@ -8,6 +8,26 @@ the headings follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.6.1] - 2027-01-02
+
+**Overall:** New chats open again in the TUI on every platform, and h7 bug --public files a bug report as a GitHub issue.
+
+### 2 January 2027
+
+- **New threads open again.** Starting a thread in 0.6.0 failed with "a new thread's own environment variables: H7 0.6.0 has no call for it"; threads now start, with the environment of the shell that started the server.
+  Done by: Adam Bell (@hkfe)
+- **`h7 bug --public` files a bug on GitHub.** It writes the scrubbed report, shows what it will send, and after your yes opens an issue on hkfe/h7 with its short sections, through `gh` or the browser.
+  Done by: Adam Bell (@hkfe)
+- **Team packs.** A repo can propose plugins at exact versions and approval rules for everyone who clones it. Nothing installs or applies until you say yes, and a pack can only narrow what H7 allows.
+  Done by: Adam Bell (@hkfe)
+- **Plugin registry is back.** The official plugins are signed for 0.6.0 and install from the registry again.
+  Done by: Adam Bell (@hkfe)
+
+### 1 January 2027
+
+- **Trust card.** Every plugin shows one card with what it can do and what checked it, in listings, install and update questions, the manager, `h7 plugin dev` and the site.
+  Done by: Adam Bell (@hkfe)
+
 ## [0.6.0] - 2027-01-01
 
 **Overall:** H7 0.6.0 runs on a rebuilt core: a new server and protocol that the TUI talks to through one client SDK, and your 0.5 threads, approvals and plugins carry over on first start. Threads move between Claude Code, Codex, other agents and your accounts with their history, every error says what went wrong and what to do, and h7.adam.lol is redesigned with a plugin library and a changelog. Plugin API 3 lets plugins hook into prompts and tool calls, give tools to your agents and report their health, and you can pin a plugin, roll it back, or have a bad version switched off from the registry; the desktop app is not released yet.
