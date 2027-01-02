@@ -211,5 +211,5 @@ action = "actions.quit"
 
 [client_commands.settings]
 label = "Settings"
-doc = "Open the settings: H7's own and each plugin's, for this chat or everywhere."
+doc = "Open the settings: H7's own and each plugin's."
 action = "actions.open_settings"
