@@ -30,6 +30,7 @@ use crate::backends::{MODELS_SCOPE, PRESET_SCOPE, Shipped};
 use crate::consent::{self, Ask, Asked, AskedPreset, Consent, Scope, Update};
 use crate::grant_diff::{GrantDiff, Held};
 use crate::manifest::Manifest;
+use crate::trust_card::{Checks, Facts, TrustCard};
 use crate::workspaces::Consents;
 
 pub const PLUGIN_INSTALL: Code = codes::PLUGIN_INSTALL;
@@ -54,6 +55,7 @@ const OF_THE_BUILD: &[&str] = &[
     "registry",
     "commit",
     "api",
+    Checks::KEY,
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -259,7 +261,31 @@ impl Installer {
             upgrade: true,
             older: *req != VersionReq::STAR,
         }];
-        let (done, _) = self.apply(name, wants, true, false, consent).await?;
+        let (done, _) = self.apply(name, wants, true, false, None, consent).await?;
+        Ok(done)
+    }
+
+    /// Installs `name` at exactly `version`, and only if the registry's
+    /// build of it is `sha256`: a team pack's plugin (plugin API v3 17.7).
+    /// Otherwise as [`Installer::install`] by version, with the same
+    /// consent.
+    pub async fn install_build(
+        &self,
+        name: &str,
+        version: &Version,
+        sha256: &str,
+        consent: &dyn Consent,
+    ) -> Result<Vec<(String, Version)>, InstallError> {
+        let req = VersionReq::parse(&format!("={version}")).map_err(|e| failed(name, e))?;
+        let wants = vec![Want {
+            name: name.into(),
+            req,
+            upgrade: true,
+            older: true,
+        }];
+        let (done, _) = self
+            .apply(name, wants, true, false, Some(sha256), consent)
+            .await?;
         Ok(done)
     }
 
@@ -300,7 +326,7 @@ impl Installer {
         // Updating everything passes over a plugin that no longer starts
         // on this H7; naming one says why.
         let (done, mut diffs) = self
-            .apply(label, wants, false, name.is_none(), consent)
+            .apply(label, wants, false, name.is_none(), None, consent)
             .await?;
         Ok((done.into_iter())
             .map(|(name, version)| Updated {
@@ -314,13 +340,15 @@ impl Installer {
     /// Resolve, fetch and check every build, ask once when something needs
     /// a yes, then place each build, dependencies first; with each updated
     /// plugin's grant diff. With `pass_over`, a plugin the registry says
-    /// does not start on this H7 is left out, not refused.
+    /// does not start on this H7 is left out, not refused. With `build`,
+    /// the build placed for `label` must have that sha256.
     async fn apply(
         &self,
         label: &str,
         wants: Vec<Want>,
         mark_explicit: bool,
         pass_over: bool,
+        build: Option<&str>,
         consent: &dyn Consent,
     ) -> Result<Applied, InstallError> {
         let home = self.home.clone();
@@ -328,6 +356,7 @@ impl Installer {
         let keys = self.keys.clone();
         let h7 = self.h7.clone();
         let who = label.to_string();
+        let build = build.map(str::to_string);
         // Downloads take up to a minute each: off the async workers.
         let (held, prepared) = tokio::task::spawn_blocking(move || {
             let held = plugins_lock::exclusive(&home, LOCK_WAIT).map_err(|e| failed(&who, e))?;
@@ -340,6 +369,7 @@ impl Installer {
                 wants,
                 mark_explicit,
                 pass_over,
+                build.as_deref(),
             )?;
             Ok::<_, InstallError>((held, prepared))
         })
@@ -700,6 +730,7 @@ fn prepare(
     mut wants: Vec<Want>,
     mark_explicit: bool,
     pass_over: bool,
+    build: Option<&str>,
 ) -> Result<Prepared, InstallError> {
     let index = read_index(source, keys).map_err(|e| failed(label, e))?;
     let mut lock = lockfile::read(home).map_err(|e| failed(label, e))?;
@@ -760,12 +791,25 @@ fn prepare(
     let mut presets = Vec::new();
     let mut updates = Vec::new();
     let mut diffs = BTreeMap::new();
+    let mut cards = BTreeMap::new();
     // A new plugin always asks; an update only when it adds something
     // sensitive (plugin API v3 17.2).
     let mut needs_yes = false;
     for pick in picks {
         let name = pick.name.clone();
         own_folder(home, &lock, &name).map_err(|e| failed(&name, e))?;
+        // A team pack names the build it holds: another one is not it.
+        if let Some(want) = build.filter(|_| name == label)
+            && !pick.build.sha256.eq_ignore_ascii_case(want)
+        {
+            return Err(failed(
+                &name,
+                format!(
+                    "the registry's build of {} is {}, not the {want} the pack holds",
+                    pick.version, pick.build.sha256
+                ),
+            ));
+        }
         let rel = format!("builds/{}.tar.gz", pick.build.sha256.to_ascii_lowercase());
         let gz = source.get(&rel).map_err(|e| failed(&name, e))?;
         verify(keys, &name, &pick.version, &pick.build, &gz).map_err(|e| failed(&name, e))?;
@@ -785,9 +829,22 @@ fn prepare(
         // so the diff lists it.
         let shipped = Shipped::from_files(files.iter().map(|(r, b)| (r.as_str(), b.as_slice())))
             .map_err(|problems| failed(&name, problems.join("; ")))?;
-        let diff = (before.as_ref()).map(|(_, old)| {
-            GrantDiff::between(old, &Held::of(&manifest, &uses).with_presets(&shipped))
+        let held = Held::of(&manifest, &uses).with_presets(&shipped);
+        let diff = (before.as_ref()).map(|(_, old)| GrantDiff::between(old, &held));
+        // Its trust card (plugin API v3 17.3), for the question.
+        let from = before.as_ref().map(|(v, _)| v.to_string());
+        let checks = Checks::of(&pick.build);
+        let card = TrustCard::build(&Facts {
+            manifest: &manifest,
+            held: &held,
+            shipped: &shipped,
+            since: from.as_deref().zip(diff.as_ref()),
+            tier: pick.build.tier.as_str(),
+            checks: &checks,
+            dev: false,
+            revoked: false,
         });
+        cards.insert(name.clone(), card);
         let scopes: Vec<Scope> = (consent::held(&uses).into_iter())
             .filter(Scope::at_install)
             .filter(|s| {
@@ -886,6 +943,7 @@ fn prepare(
         scopes: asked,
         presets,
         updates,
+        card: cards.remove(&lead_name),
         name: lead_name,
         version: lead_version,
         tier: lead_tier,
@@ -1055,6 +1113,12 @@ fn entry(lock: &lockfile::Lock, p: &Pick, registry: &str, mark_explicit: bool) -
     other.insert("dependencies".into(), deps.into());
     other.insert("registry".into(), registry.into());
     other.insert("installed_at".into(), lockfile::now_rfc3339().into());
+    // What the index checked of the build, for the trust card of the
+    // installed plugin (plugin API v3 17.3).
+    let checks = Checks::of(&p.build);
+    if !checks.is_empty() {
+        other.insert(Checks::KEY.into(), checks.to_value());
+    }
     lockfile::Entry {
         version: p.version.to_string(),
         hash: String::new(),

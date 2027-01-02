@@ -10,6 +10,7 @@ use h7_plugins_host::packages::Folder;
 use h7_plugins_host::packages::install::{InstallError, Installer, Updated};
 use h7_plugins_host::packages::keys::Keys;
 use h7_plugins_host::packages::{builds, lockfile};
+use h7_plugins_host::trust_card::{Checks, SANDBOXED, TrustCard};
 use semver::{Version, VersionReq};
 
 use crate::registry;
@@ -605,6 +606,7 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
         scopes: Vec::new(),
         presets: Vec::new(),
         updates: Vec::new(),
+        card: None,
     };
     assert_eq!(
         ask.question(),
@@ -617,7 +619,48 @@ fn the_question_names_the_tier_the_tools_and_the_dependencies() {
         ask.question(),
         "Install manager 1.2.0 (community)? It uses no services."
     );
+    // The trust card adds what the question does not say yet (plugin
+    // API v3 17.3).
+    ask.card = Some(TrustCard {
+        authors: vec!["Ann".into()],
+        verified: true,
+        checks: Checks {
+            scan: Some("passed".into()),
+            ..Checks::default()
+        },
+        labels: vec![SANDBOXED.into()],
+        ..TrustCard::default()
+    });
+    assert_eq!(
+        ask.question(),
+        "Install manager 1.2.0 (community)? It uses no services. \
+         Author: Ann, verified. Checks: scan passed. Labels: sandboxed."
+    );
     assert_eq!(CHOICES, ["install", "cancel"]);
+}
+
+#[tokio::test]
+async fn the_install_question_carries_the_plugins_trust_card() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let inst = installer(reg.path(), home.path(), git_and_manager(reg.path()));
+    let record = Record::default();
+    inst.install("manager", &VersionReq::STAR, &record)
+        .await
+        .unwrap();
+    let asks = record.0.lock().unwrap();
+    let card = asks[0].card.as_ref().expect("a card");
+    assert_eq!(
+        (card.name.as_str(), card.version.as_str()),
+        ("manager", "1.0.0")
+    );
+    assert_eq!(card.labels, [SANDBOXED]);
+    assert!(!card.verified, "a community build");
+    assert!(card.since.is_empty(), "an install has no diff");
+    assert!(asks[0].question().ends_with(" Labels: sandboxed."));
+    // The test registry checks nothing, so the lock keeps no checks.
+    let lock = inst.installed().unwrap();
+    assert!(!lock.plugins["manager"].other.contains_key(Checks::KEY));
 }
 
 fn asked(plugin: &str, tool: &str, why: Option<&str>) -> Asked {
@@ -644,6 +687,7 @@ fn the_question_shows_each_install_scopes_doc_and_reason() {
         )],
         presets: Vec::new(),
         updates: Vec::new(),
+        card: None,
     };
     let doc = consent::scope("threads:create").unwrap().def.doc;
     assert_eq!(
@@ -944,7 +988,8 @@ async fn a_host_only_addition_asks_with_only_the_addition() {
     assert_eq!(asks.len(), 1);
     assert_eq!(
         asks[0].question(),
-        "Update hello 1.0.0 to 1.1.0 (community)? It adds: send requests to api.github.com."
+        "Update hello 1.0.0 to 1.1.0 (community)? It adds: send requests to api.github.com. \
+         Labels: sandboxed."
     );
     assert!(
         asks[0].scopes.is_empty(),

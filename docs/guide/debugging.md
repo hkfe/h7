@@ -4,7 +4,7 @@ order: 8
 description: What to run when something goes wrong: the logs, h7 debug and h7 bug.
 ---
 
-Each section below is a symptom and the commands that answer it. `h7 debug` and `h7 bug` never start a server; `h7 plugin list` and `h7 plugin log` start it when none runs. Only `h7 bug --issue` sends anything, after asking. A command marked "from 0.6.0" is not in your build yet.
+Each section below is a symptom and the commands that answer it. `h7 debug` and `h7 bug` never start a server; `h7 plugin list` and `h7 plugin log` start it when none runs. Only `h7 bug --issue` and `h7 bug --public` send anything, after asking. A command marked "from 0.6.0" is not in your build yet.
 
 ## Where the logs are
 
@@ -120,10 +120,13 @@ h7 bug --with-log       add the last 300 lines of server.log
 h7 bug --list           the crashes on file
 h7 bug --crash <id>     that crash instead of the newest
 h7 bug --issue          then, asked first, file it on hkfe/h7 with gh
+h7 bug --public         then file its short sections as a public issue on hkfe/h7
 ```
 
 The report has H7's versions, the newest crash, your plugins, and the names (never the values) of your config keys. It never holds chats or what you asked. It is a file on your machine: read it before you share it. `/version` in a window shows the version and the chat's state; include it too.
 
 From 0.6.0, `h7 bug` reads the running server when it can and asks "Attach the last 10 minutes of debug records (redacted)? [y/N]". No is the default.
+
+`h7 bug --public` writes the same report, then files its Versions, Crash, Plugins, Config keys and Live server sections as a new issue on [hkfe/h7](https://github.com/hkfe/h7/issues). The debug records and the server log stay in the local file, and the issue names that file so a maintainer can ask for it. It shows everything it will send first, and files only after `--yes`, or a `y` typed in a terminal. `--title "New threads fail"` titles the issue `Bug: New threads fail`; without it the title is `Bug: h7 <version> on <os>`. With [`gh`](https://cli.github.com) signed in it files the issue and prints its address; otherwise it opens the new-issue page in your browser with the body filled in, cut to about 6000 characters to fit the address.
 
 [Troubleshooting](troubleshooting.md) has fixes for known problems.

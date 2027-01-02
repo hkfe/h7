@@ -863,6 +863,174 @@ class IndexTest(Base):
             self.assertIn("usage:", err)
 
 
+def manifest_v4(name, body="", version="1.0.0"):
+    return (
+        f'schema = 4\nname = "{name}"\nversion = "{version}"\ndescription = "{name} plugin"\n'
+        f'authors = ["Ann"]\n\n[h7]\napi = "^3.0"\n\n' + textwrap.dedent(body)
+    )
+
+
+def scope_doc(key, scope):
+    grants = json.loads((ROOT / "server/services/schema/gen/grants.json").read_text(encoding="utf-8"))
+    return grants["services"][key]["scopes"][scope]["doc"]
+
+
+class TrustCardTest(Base):
+    """The trust card (plugin API v3 17.3) build_index.py writes next to
+    ``trust``, as the host builds it."""
+
+    def card(self, name, manifest, files=None, tier="community", compat=None):
+        self.t.plugin(name, manifest, files)
+        self.t.registry(f'[plugins.{name}]\ntier = "{tier}"\n')
+        return build_index.build(self.t.root, None, compat)["plugins"][name]["trust_card"]
+
+    def test_a_sandboxed_official_plugin(self):
+        card = self.card(
+            "notes",
+            manifest_v4(
+                "notes",
+                """\
+                [services]
+                storage = { version = "^1", scopes = ["write"] }
+                net = { version = "^1", scopes = ["request"], hosts = ["api.example.com"] }
+                """,
+            ),
+            tier="official",
+        )
+        self.assertEqual(
+            card,
+            {
+                "name": "notes",
+                "version": "1.0.0",
+                "can_do": [scope_doc("net", "request"), scope_doc("storage", "read"), scope_doc("storage", "write")],
+                "network": ["api.example.com"],
+                "programs": [],
+                "outside_sandbox": [],
+                "hooks": [],
+                "tools": [],
+                "jobs": [],
+                "since": "",
+                "adds": [],
+                "drops": [],
+                "authors": ["Ann"],
+                "verified": True,
+                "scan": "",
+                "quality": card["quality"],
+                "works_with": [],
+                "commit": "",
+                "attestation": "",
+                "labels": ["sandboxed"],
+            },
+        )
+
+    def test_a_plugin_with_an_acp_preset_runs_outside_the_sandbox(self):
+        preset = (
+            '[backend]\nid = "kiro"\nname = "Kiro"\nkind = "cli"\nprotocol = "acp"\n'
+            '[install]\nprogram = "kiro-cli"\nargs = ["acp"]\n'
+        )
+        card = self.card(
+            "kiro",
+            manifest_v4("kiro", '[services]\nbackends = { version = "^1", scopes = ["preset"] }\n'),
+            files={"backends/kiro.toml": preset},
+        )
+        self.assertEqual(card["can_do"], [scope_doc("backends", "preset"), scope_doc("backends", "read")])
+        self.assertEqual(card["programs"], ["kiro-cli"])
+        self.assertEqual(card["outside_sandbox"], ["kiro-cli acp"])
+        self.assertEqual(card["labels"], [])
+        self.assertFalse(card["verified"])
+
+    def test_a_plugin_holding_hooks_check(self):
+        card = self.card(
+            "guard",
+            manifest_v4(
+                "guard",
+                """\
+                [services]
+                git = { version = "^1" }
+
+                [hooks.tool_check]
+                why = "Stops pushes to main."
+                """,
+            ),
+        )
+        self.assertEqual(card["can_do"], [scope_doc("git", "read"), scope_doc("hooks", "check")])
+        self.assertEqual(card["hooks"], [{"label": "tool_check", "detail": "Stops pushes to main."}])
+        self.assertEqual(card["labels"], ["sandboxed"])
+
+    def published(self, name, version, fields, files=None):
+        """A published signed index in a temp folder: ``name`` ``version``
+        with ``fields``, its build holding ``files`` (the folder's files by
+        default)."""
+        import gzip
+        import hashlib
+        import tarfile
+
+        files = files if files is not None else core.read_dir(self.t.plugins / name)
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w") as tar:
+            for rel, data in sorted(files.items()):
+                info = tarfile.TarInfo(rel)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        build = gzip.compress(raw.getvalue(), mtime=0)
+        sha = hashlib.sha256(build).hexdigest()
+        folder = self.t.root / "published"
+        (folder / "builds").mkdir(parents=True, exist_ok=True)
+        (folder / "builds" / f"{sha}.tar.gz").write_bytes(build)
+        index = {"format": 3, "plugins": {name: {"versions": {version: {"sha256": sha, **fields}}}}}
+        (folder / "marketplace.json").write_text(json.dumps(index), encoding="utf-8")
+        return folder
+
+    def test_the_checks_come_from_the_version_entry_and_the_signed_index(self):
+        compat = {
+            "format": 1,
+            "checked": "2026-12-30",
+            "h7": ["0.6.0"],
+            "plugins": {"notes": {"1.0.0": {"0.6.0": "pass"}}},
+        }
+        self.t.plugin("notes", manifest_v4("notes"))
+        self.t.registry('[plugins.notes]\ntier = "community"\n')
+        recorded = {"scan": "passed", "commit": "abc", "attestation": "1", "quality": "gold"}
+        signed = build_index.signed_checks(self.published("notes", "1.0.0", recorded))
+        index = build_index.build(self.t.root, None, compat, signed)
+        plugin = index["plugins"]["notes"]
+        version = plugin["versions"]["1.0.0"]
+        card = plugin["trust_card"]
+        self.assertEqual(card["works_with"], ["0.6.0"])
+        # Quality is the one this build works out, not the signed one.
+        self.assertEqual(card["quality"], version["quality"] or "")
+        self.assertEqual((card["scan"], card["commit"], card["attestation"]), ("passed", "abc", "1"))
+        # They go on the card only.
+        self.assertNotIn("scan", version)
+        self.assertIsNone(version["commit"])
+
+    def test_a_published_build_with_other_files_gives_no_scan(self):
+        self.t.plugin("notes", manifest_v4("notes"))
+        self.t.registry('[plugins.notes]\ntier = "community"\n')
+        recorded = {"scan": "passed", "commit": "abc", "attestation": "1"}
+        other = {"plugin.toml": manifest_v4("notes").encode(), "init.luau": b"return 1\n"}
+        signed = build_index.signed_checks(self.published("notes", "1.0.0", recorded, other))
+        card = build_index.build(self.t.root, None, None, signed)["plugins"]["notes"]["trust_card"]
+        self.assertEqual((card["scan"], card["commit"], card["attestation"]), ("", "", ""))
+        # Nor does a build without --published.
+        card = build_index.build(self.t.root)["plugins"]["notes"]["trust_card"]
+        self.assertEqual(card["scan"], "")
+
+    def test_build_reads_the_published_index(self):
+        self.t.plugin("notes", manifest_v4("notes"))
+        self.t.registry('[plugins.notes]\ntier = "community"\n')
+        folder = self.published("notes", "1.0.0", {"scan": "passed"})
+        out = self.t.root / "out.json"
+        code, _, err = self.run_main("build", "--out", str(out), "--published", str(folder))
+        self.assertEqual(code, 0, err)
+        card = json.loads(out.read_text(encoding="utf-8"))["plugins"]["notes"]["trust_card"]
+        self.assertEqual(card["scan"], "passed")
+        (folder / "marketplace.json").write_text("not json", encoding="utf-8")
+        code, _, err = self.run_main("build", "--out", str(out), "--published", str(folder))
+        self.assertEqual(code, 1)
+        self.assertIn(str(folder), err)
+
+
 class RepoTest(unittest.TestCase):
     """The repository's own plugins/ folder."""
 

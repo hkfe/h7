@@ -1,6 +1,6 @@
 schema = 3
 name = "backend"
-version = "0.7.1"
+version = "0.7.2"
 description = "/backend [id]: carry on in this thread with another coding agent"
 authors = ["h7"]
 license = "MIT"
@@ -19,8 +19,9 @@ windows = { version = "^2.0", scopes = ["drive"], why = "opens a new thread on t
 storage = "^2.0"
 tasks = "^2.0"
 
+# It hears every turn end from the start, for the usage limit offers.
 [load]
-on = ["command:backend", "event:Sessions.TurnEnded"]
+eager = true
 
 [commands.backend]
 description = "Carry on in this thread with another coding agent: /backend [id] [--new]"

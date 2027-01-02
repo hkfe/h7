@@ -1612,6 +1612,32 @@ class CompatTest(unittest.TestCase):
         out, _ = r.publish(previous=out)
         self.assertEqual(index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["works_with"], ["0.5.0", "0.6.0"])
 
+    def test_each_published_build_records_its_quality(self):
+        # The trust card shows it (spec 17.3): the host reads it here.
+        files = {
+            "plugin.toml": manifest("notes", "1.0.0", {}),
+            "init.luau": "return {}\n",
+            "README.md": "# notes\n",
+            "tests/notes.spec.luau": "return {}\n",
+            "src/health.luau": "return {}\n",
+        }
+        matrix = {"format": 1, "checked": "2027-01-04", "h7": ["0.5.0"],
+                  "plugins": {"notes": {"1.0.0": {"0.5.0": "pass"}}}}
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0", build=tarball(files))
+        add_packed(r.packed, "boards", "0.3.0")
+        out, _ = r.publish()
+        versions = {name: p["versions"] for name, p in index_of(out)["plugins"].items()}
+        self.assertEqual(versions["notes"]["1.0.0"]["quality"], "silver")
+        # Below bronze (no specs, no README): no quality.
+        self.assertNotIn("quality", versions["boards"]["0.3.0"])
+        # The compat check passes with the matrix: gold.
+        r = Registry(self)
+        add_packed(r.packed, "notes", "1.0.0", build=tarball(files))
+        out, _ = r.publish(compat=sp.read_compat(self.matrix(matrix)))
+        self.assertEqual(index_of(out)["plugins"]["notes"]["versions"]["1.0.0"]["quality"], "gold")
+        self.assertEqual(sp.verify_dir(out, r.keys()), [])
+
     def test_without_a_matrix_no_version_has_works_with(self):
         r = Registry(self)
         add_packed(r.packed, "notes", "1.0.0")

@@ -157,28 +157,6 @@ There are no tags yet. Iteration 01 sat at `0.1.0` and was never released.
 since the history before it includes iteration 01's; the `[Unreleased]`
 notes cover it.
 
-### The site at the next release
-
-`api/` and `vercel.json` moved into `site/` on `staging` (`site/api/`,
-`site/vercel.json`), and the build now serves `site/dist/`. The Vercel
-project `h7` still builds from the repository root, which is right for
-`master` until the release that brings the move. At that release:
-
-1. Right before merging the **Release vX.Y.Z** PR into `master`, set the
-   Vercel project's Root Directory to `site` (*Settings → Build and
-   Deployment → Root Directory*). Leave *Include files outside the root
-   directory in the Build Step* on (the default): the build command,
-   `bash ../devtools/scripts/site-build.sh`, reads `docs/`, `plugins/`,
-   `packaging/install/` and `devtools/`.
-2. Merge the PR. The push to `master` deploys production with
-   `site/vercel.json`.
-3. Check https://h7.adam.lol/install.sh, /install.ps1, /docs, /plugins and
-   /api/tokens (`GET` answers the total). If any is wrong, roll production back
-   to the previous deployment (Vercel's *Instant Rollback*, which keeps
-   that deployment's build) and fix forward on `staging`.
-
-Then delete this section.
-
 ## Release checks (layer 3)
 
 The PR gate (`ci`, Linux and Windows) runs fast contract tests only, and

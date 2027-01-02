@@ -2,12 +2,41 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.13.0"
-doc = "The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health, and add dev folders."
+version = "1.14.0"
+doc = "The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health and trust cards, and add dev folders."
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."
-fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." }, refusals = { n = 11, type = "list<Refusal>", doc = "Calls the Warden refused the plugin since its last revive, a row per tool and code (contract spec 8.1). Empty from an older server." }, conflicts = { n = 12, type = "list<catalog.Conflict>", doc = "The catalog's conflicts the plugin is in, as winner or loser (contract spec 8.8). Empty from an older server." }, problem = { n = 13, type = "problems.Problem?", doc = "Why it stopped or is parked or broken, as the error codes envelope (error codes spec 9.3)." }, health = { n = 14, type = "list<HealthItem>", doc = "What its health() said last (plugin API v3 16.3). Empty when it has no src/health.luau, is not running, or from an older server." }, health_ms = { n = 15, type = "time?", doc = "When its health() last answered; unset before the first time." } }
+fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." }, refusals = { n = 11, type = "list<Refusal>", doc = "Calls the Warden refused the plugin since its last revive, a row per tool and code (contract spec 8.1). Empty from an older server." }, conflicts = { n = 12, type = "list<catalog.Conflict>", doc = "The catalog's conflicts the plugin is in, as winner or loser (contract spec 8.8). Empty from an older server." }, problem = { n = 13, type = "problems.Problem?", doc = "Why it stopped or is parked or broken, as the error codes envelope (error codes spec 9.3)." }, health = { n = 14, type = "list<HealthItem>", doc = "What its health() said last (plugin API v3 16.3). Empty when it has no src/health.luau, is not running, or from an older server." }, health_ms = { n = 15, type = "time?", doc = "When its health() last answered; unset before the first time." }, card = { n = 16, type = "TrustCard?", doc = "Its trust card (plugin API v3 17.3), set by plugins.list. Unset for a broken plugin, or from an older server." } }
+
+[types.TrustEntry]
+doc = "One entry of a trust card line: a hook point, a tool or a job, with the plugin's own words on it."
+fields = { label = { n = 1, type = "string" }, detail = { n = 2, type = "string", doc = "A hook's why, a tool's description or a job's why." } }
+
+[types.TrustCard]
+doc = "What a plugin may do and what checked it (plugin API v3 17.3): one card on every listing, install and update. The host builds it from the manifest, the grant, the grant diff and the index entry; devtools/registry/build_index.py builds the same card into marketplace.json for the site. Every badge comes from a check, none from a form the author fills in."
+
+[types.TrustCard.fields]
+name = { n = 1, type = "string" }
+version = { n = 2, type = "string" }
+can_do = { n = 3, type = "list<string>", doc = "What it can do: each granted scope's doc." }
+network = { n = 4, type = "list<string>", doc = "The net hosts its grant holds." }
+programs = { n = 5, type = "list<string>", doc = "The exec programs its grant holds, and the programs of its ACP presets." }
+outside_sandbox = { n = 6, type = "list<string>", doc = "What it starts outside the sandbox: each ACP preset's program and arguments." }
+hooks = { n = 7, type = "list<TrustEntry>", doc = "Each hook point it holds, with the manifest's why." }
+tools = { n = 8, type = "list<TrustEntry>", doc = "Each tool it gives the model, with its description." }
+jobs = { n = 9, type = "list<TrustEntry>", doc = "Each job it may set ([schedule.<name>]), with its why." }
+since = { n = 10, type = "string", doc = "For an update: the installed version that adds and drops are counted from. Empty otherwise." }
+adds = { n = 11, type = "list<string>", doc = "What the update adds, in the scope docs' words (the grant diff, 17.2)." }
+drops = { n = 12, type = "list<string>", doc = "What the update no longer uses." }
+authors = { n = 13, type = "list<string>", doc = "The manifest's authors." }
+verified = { n = 14, type = "bool", doc = "The author is verified: the build is signed by the official key, or the registry verified its publisher." }
+scan = { n = 15, type = "string", doc = "The registry's scan of the build: passed, or failed: <reason>. Empty when it was not scanned." }
+quality = { n = 16, type = "string", doc = "The registry's quality tier: bronze, silver or gold. Empty when it has none." }
+works_with = { n = 17, type = "list<string>", doc = "The H7 versions its specs passed on in the compat matrix, oldest first." }
+commit = { n = 18, type = "string", doc = "The commit H7 CI built it from. Empty when H7 CI did not build it." }
+attestation = { n = 19, type = "string", doc = "The id of the build's GitHub build attestation." }
+labels = { n = 20, type = "list<string>", doc = "Computed labels: sandboxed (nothing outside the sandbox), agent-written, dev, revoked." }
 
 [types.HealthItem]
 doc = "One line of a plugin's health() (plugin API v3 16.3)."

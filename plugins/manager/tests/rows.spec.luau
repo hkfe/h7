@@ -21,6 +21,46 @@ local function plugin(name: string, status: string, code: string?): PluginsPlugi
 end
 
 describe("the Plugins panel", function()
+	it("lays out a plugin's trust card in the host's words", function()
+		local p = plugin("notes", "running")
+		expect(#Rows.card(p)):toBe(0)
+		p.Card = {
+			Name = "notes",
+			Version = "1.0.0",
+			CanDo = { "Send HTTP requests to the hosts it lists." },
+			Network = { "api.example.com" },
+			Programs = {},
+			OutsideSandbox = {},
+			Hooks = { { Label = "tool_check", Detail = "Stops pushes to main." } },
+			Tools = {},
+			Jobs = {},
+			Since = "",
+			Adds = {},
+			Drops = {},
+			Authors = { "Ann" },
+			Verified = true,
+			Scan = "passed",
+			Quality = "gold",
+			WorksWith = { "0.6.0" },
+			Commit = "0123456789abcdef",
+			Attestation = "42",
+			Labels = { "sandboxed" },
+		}
+		local lines = Rows.card(p)
+		local got = {}
+		for _, line in lines do
+			table.insert(got, line.Label .. ": " .. line.Detail)
+		end
+		expect(table.concat(got, "\n")):toBe(table.concat({
+			"What it can do: Send HTTP requests to the hosts it lists.",
+			"Network: api.example.com",
+			"Hooks: tool_check (Stops pushes to main.)",
+			"Author: Ann, verified",
+			"Checks: scan passed; gold; works with H7 0.6.0; built by H7 CI from 0123456789ab",
+			"Labels: sandboxed",
+		}, "\n"))
+	end)
+
 	it("puts problems first, then the rest by name", function()
 		local list = Rows.sorted({
 			plugin("b", "running"),

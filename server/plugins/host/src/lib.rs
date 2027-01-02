@@ -25,6 +25,7 @@ pub mod language;
 pub mod listing;
 pub mod manifest;
 pub mod packages;
+pub mod packs;
 pub mod pump;
 pub mod redact;
 pub mod schedule;
@@ -34,6 +35,7 @@ pub mod settings;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tools;
+pub mod trust_card;
 pub mod ui;
 pub mod watch;
 pub mod workspaces;
