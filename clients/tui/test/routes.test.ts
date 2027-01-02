@@ -104,7 +104,7 @@ function shown(app: App): string[] {
 /** The chat drawn, as plain text. */
 const drawn = (app: App) => app.transcript.rows(80).lines.map((l) => plain(l))
 
-test("a recorded switch draws the route row, the seed line and origin labels", async () => {
+test("a recorded switch draws the route row and the seed line, and no origin label the row already says", async () => {
   const w = await world()
   await w.play(fixture("switch"))
   await changedUntil(w.app, () => shown(w.app).some((s) => s.includes("second")))
@@ -117,12 +117,21 @@ test("a recorded switch draws the route row, the seed line and origin labels", a
     "seed: sent turns 1 to 2, about 950 tokens",
     "Codex, GPT-6.3 | second",
   ])
-  // Each answer says which route wrote it, once the thread has run on two.
+  // The route row says the thread moved: the answers name no route over
+  // them, so the switch is one line.
+  const lines = drawn(w.app)
+  expect(lines.filter((l) => l.includes("Claude, Opus"))).toEqual([])
+  expect(lines.filter((l) => l.includes("Codex, GPT-6.3"))).toEqual([expect.stringContaining("Now on Codex, GPT-6.3")])
+})
+
+test("an old thread's swap, with no route row, names the new route over its first answer only", async () => {
+  const w = await world()
+  await w.play(fixture("old_swap"))
+  await waitFor(() => shown(w.app).some((s) => s.includes("from codex")), "the second answer")
   const lines = drawn(w.app)
   const at = (text: string) => lines.findIndex((l) => l.includes(text))
-  expect(at("Claude, Opus")).toBe(at("• first") - 1)
-  expect(at("Codex, GPT-6.3")).toBeLessThan(at("• second"))
-  expect(lines[at("• second") - 1]).toContain("Codex, GPT-6.3")
+  expect(lines[at("• from codex") - 1]).toContain("Codex, gpt-5.1")
+  expect(lines.some((l) => l.includes("Claude, Opus"))).toBe(false)
 })
 
 test("an old thread's swap and model change give its answers their origins", async () => {
