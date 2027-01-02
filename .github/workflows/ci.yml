@@ -105,8 +105,11 @@ jobs:
           gh api --paginate "repos/$REPO/pulls/$PR/files" > "$RUNNER_TEMP/files.json"
           jq -r '.[] | .filename, (.previous_filename // empty)' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/files"
           # The diff's hunks, and the files it sends none for (too large):
-          # whether the change touches platform code (a notice in the plan).
-          jq -r '.[] | .patch // empty' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/patch"
+          # whether the change touches platform code (the macOS leg and a
+          # notice in the plan). Not CI's own files or the docs: they name
+          # cfg(unix) and the like without being platform code.
+          jq -r '.[] | select(.filename | test("^\\.github/|\\.md$") | not) | .patch // empty' \
+            "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/patch"
           jq -r '.[] | select(.patch == null) | .filename' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/unpatched"
           # Read now, not from the event: a re-run sees labels added since,
           # and whether the pull request is still a draft.
@@ -164,7 +167,8 @@ jobs:
           jq '.files // []' "$RUNNER_TEMP/compare.json" > "$RUNNER_TEMP/files.json"
           # As for a pull request: a rename counts for both paths.
           jq -r '.[] | .filename, (.previous_filename // empty)' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/files"
-          jq -r '.[] | .patch // empty' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/patch"
+          jq -r '.[] | select(.filename | test("^\\.github/|\\.md$") | not) | .patch // empty' \
+            "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/patch"
           jq -r '.[] | select(.patch == null) | .filename' "$RUNNER_TEMP/files.json" > "$RUNNER_TEMP/unpatched"
           echo "diffed=true" >> "$GITHUB_OUTPUT"
           echo "$(jq length "$RUNNER_TEMP/files.json") changed file(s) in $base...$SHA"

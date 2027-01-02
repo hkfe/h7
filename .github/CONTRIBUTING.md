@@ -386,8 +386,9 @@ that each build the tests and run half of them; together they run every
 test the single job ran. Windows (18 to 25 minutes) never runs on an
 ordinary pull request by itself. macOS runs on one only when the change
 is Unix or macOS specific: a toolchain or build input
-(`rust-toolchain.toml`, `.cargo/`, `build.rs`), a diff that branches on
-Unix or macOS (`cfg(unix)`, `cfg(not(windows))`, `target_os = "macos"`,
+(`rust-toolchain.toml`, `.cargo/`, `build.rs`), a diff (outside
+`.github/` and the docs, which only name them) that branches on Unix or
+macOS (`cfg(unix)`, `cfg(not(windows))`, `target_os = "macos"`,
 `std::os::unix`, `libc::`, `nix::`, `process.platform === "darwin"` and
 the like), or a source file or folder named `unix`, `macos`, `darwin` or
 `apple`. A change that may behave differently on a system that does not
