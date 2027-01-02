@@ -11,13 +11,11 @@
 //! - At most [`MAX_CHIPS`] per thread and [`MAX_BODY`] bytes of body.
 //!
 //! Context the agent pulls (plugin API v3 23.3) is counted here too. H7's
-//! context tools send the thread a [`PullContext`] for each item the
-//! agent fetches. The thread holds the turn to [`PullCap`] (the setting
-//! `context/max_per_turn`, 16 items, and 256 KB of text) and logs the
-//! item as `thread.context_pulled`, tainted as a plugin's output.
-
-use std::path::Path;
-use std::{fs, io};
+//! context tools ask the thread for room ([`PullRoom`]) before each
+//! fetch, then send it a [`PullContext`] with the item. The thread holds
+//! the turn to [`PullCap`] (the catalog setting `context/max_per_turn`,
+//! 16 items by default, and 256 KB of text) and logs the item as
+//! `thread.context_pulled`, tainted as a plugin's output.
 
 use h7_errors::codes;
 use h7_kernel::{ActorFault, Body, Ctx, taint};
@@ -256,18 +254,16 @@ impl ThreadActor {
     }
 }
 
-/// Items the agent fetches in one turn by default.
+/// Items the agent fetches in one turn when the setting
+/// `context/max_per_turn` is unset (the catalog's default).
 pub const PULL_ITEMS: u32 = 16;
-/// The most `context/max_per_turn` may be set to.
-pub const PULL_ITEMS_MAX: u32 = 256;
 /// Bytes of fetched text in one turn.
 pub const PULL_BYTES: usize = 256 * 1024;
 
 /// How much context the agent may fetch in one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PullCap {
-    /// Items: the setting `context/max_per_turn` (`[context]
-    /// max_per_turn` in `config.toml`).
+    /// Items: the setting `context/max_per_turn`.
     pub items: u32,
     /// Bytes of text.
     pub bytes: usize,
@@ -275,38 +271,16 @@ pub struct PullCap {
 
 impl Default for PullCap {
     fn default() -> PullCap {
-        PullCap {
-            items: PULL_ITEMS,
-            bytes: PULL_BYTES,
-        }
+        PullCap::items(PULL_ITEMS)
     }
 }
 
 impl PullCap {
-    /// The cap `config.toml` sets; why not, when its value is bad.
-    pub fn from_toml(text: &str) -> Result<PullCap, String> {
-        let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
-        let mut cap = PullCap::default();
-        let Some(section) = table.get("context") else {
-            return Ok(cap);
-        };
-        let section = section.as_table().ok_or("[context] is not a table")?;
-        if let Some(items) = section.get("max_per_turn") {
-            let items = (items.as_integer())
-                .and_then(|n| u32::try_from(n).ok())
-                .filter(|n| (1..=PULL_ITEMS_MAX).contains(n))
-                .ok_or_else(|| format!("[context] max_per_turn must be 1 to {PULL_ITEMS_MAX}"))?;
-            cap.items = items;
-        }
-        Ok(cap)
-    }
-
-    /// Reads `<home>/config.toml`; a missing file is the default.
-    pub fn load(home: &Path) -> Result<PullCap, String> {
-        match fs::read_to_string(home.join("config.toml")) {
-            Ok(text) => PullCap::from_toml(text.strip_prefix('\u{feff}').unwrap_or(&text)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(PullCap::default()),
-            Err(e) => Err(e.to_string()),
+    /// The cap of `items` a turn and [`PULL_BYTES`].
+    pub fn items(items: u32) -> PullCap {
+        PullCap {
+            items,
+            bytes: PULL_BYTES,
         }
     }
 }
@@ -320,14 +294,21 @@ pub struct Pulled {
 }
 
 impl Pulled {
-    /// Counts one more item of `bytes` under `cap`; why not when it would
-    /// go past it, as `h7/context_turn_cap`'s message. A refused item is
-    /// not counted.
-    pub fn admit(&mut self, bytes: usize, cap: PullCap) -> Result<(), String> {
+    /// Whether one more item fits under `cap`, before it is fetched; why
+    /// not, as `h7/context_turn_cap`'s message. Nothing is counted.
+    pub fn room(&self, cap: PullCap) -> Result<(), String> {
         if self.items >= cap.items {
             let what = format!("{} items", self.items);
             return Err(cap_message(&what, u64::from(cap.items)));
         }
+        Ok(())
+    }
+
+    /// Counts one more item of `bytes` under `cap`; why not when it would
+    /// go past it, as `h7/context_turn_cap`'s message. A refused item is
+    /// not counted.
+    pub fn admit(&mut self, bytes: usize, cap: PullCap) -> Result<(), String> {
+        self.room(cap)?;
         let total = self.bytes.saturating_add(bytes);
         if total > cap.bytes {
             let what = format!("{} KB", total.div_ceil(1024));
@@ -346,6 +327,16 @@ impl Pulled {
 fn cap_message(what: &str, max: u64) -> String {
     format!("this turn has fetched {what} (the limit is {max})")
 }
+
+/// H7's context tools ask whether the turn may fetch one more item,
+/// before the provider fetches it (plugin API v3 23.3). The thread
+/// answers `Accepted`, or `Failed` with `h7/context_turn_cap`. Nothing is
+/// counted: two fetches at once may both have room, and the later
+/// [`PullContext`] is still refused past the cap. Not a
+/// [`crate::msg::ThreadMsg`]: the server admits it only from its MCP
+/// endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PullRoom;
 
 /// H7's context tools fetched an item for the agent (plugin API v3 23.3).
 /// The thread answers `Accepted` and logs it, or `Failed` with
@@ -366,6 +357,29 @@ pub struct PullContext {
 }
 
 impl ThreadActor {
+    /// The turn's cap, with `context/max_per_turn` as the catalog has it
+    /// for this thread now.
+    async fn pull_cap(&self) -> PullCap {
+        PullCap::items(self.deps.follower.max_per_turn(&self.me).await)
+    }
+
+    /// A [`PullRoom`]: whether the turn may fetch one more item.
+    pub(crate) async fn pull_room(&self) -> ThreadReply {
+        if self.state.created.is_none() {
+            let e = ThreadError::NotCreated {
+                addr: self.me.clone(),
+            };
+            return ThreadReply::failed(&e);
+        }
+        match self.pulled.room(self.pull_cap().await) {
+            Ok(()) => ThreadReply::Accepted,
+            Err(message) => ThreadReply::Failed {
+                code: codes::CONTEXT_TURN_CAP.as_str(),
+                message,
+            },
+        }
+    }
+
     /// A [`PullContext`]: counted against the turn's cap, then logged with
     /// the plugin taint.
     pub(crate) async fn pull_context(
@@ -379,7 +393,8 @@ impl ThreadActor {
             };
             return Ok(ThreadReply::failed(&e));
         }
-        if let Err(message) = self.pulled.admit(pull.text.len(), self.deps.pull_cap) {
+        let cap = self.pull_cap().await;
+        if let Err(message) = self.pulled.admit(pull.text.len(), cap) {
             return Ok(ThreadReply::Failed {
                 code: codes::CONTEXT_TURN_CAP.as_str(),
                 message,
@@ -408,13 +423,13 @@ mod tests {
 
     #[test]
     fn a_turn_fetches_at_most_its_items() {
-        let cap = PullCap {
-            items: 2,
-            bytes: PULL_BYTES,
-        };
+        let cap = PullCap::items(2);
         let mut pulled = Pulled::default();
         assert_eq!(pulled.admit(10, cap), Ok(()));
+        assert_eq!(pulled.room(cap), Ok(()));
         assert_eq!(pulled.admit(10, cap), Ok(()));
+        let room = pulled.room(cap).unwrap_err();
+        assert_eq!(room, "this turn has fetched 2 items (the limit is 2)");
         let why = pulled.admit(10, cap).unwrap_err();
         assert_eq!(why, "this turn has fetched 2 items (the limit is 2)");
         assert_eq!(
@@ -436,18 +451,5 @@ mod tests {
         let why = pulled.admit(1, cap).unwrap_err();
         assert_eq!(why, "this turn has fetched 257 KB (the limit is 256)");
         assert_eq!(pulled.items, 4, "a refused item is not counted");
-    }
-
-    #[test]
-    fn the_setting_is_read_from_config() {
-        assert_eq!(PullCap::from_toml(""), Ok(PullCap::default()));
-        let cap = PullCap::from_toml("[context]\nmax_per_turn = 4\n").unwrap();
-        assert_eq!((cap.items, cap.bytes), (4, PULL_BYTES));
-        for bad in [
-            "[context]\nmax_per_turn = 0",
-            "[context]\nmax_per_turn = \"x\"",
-        ] {
-            assert!(PullCap::from_toml(bad).is_err(), "{bad}");
-        }
     }
 }

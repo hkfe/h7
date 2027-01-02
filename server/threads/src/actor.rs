@@ -111,9 +111,6 @@ pub struct ThreadDeps {
     /// The session file trial (routes spec 7.8): set only while the
     /// config-only setting `claude_session_file` is on.
     pub session_files: Option<Arc<dyn seed::file::SessionFiles>>,
-    /// How much context the agent may fetch in one turn (`[context]
-    /// max_per_turn`, plugin API v3 23.3).
-    pub pull_cap: crate::context::PullCap,
 }
 
 impl ThreadDeps {
@@ -153,7 +150,6 @@ impl ThreadDeps {
             helpers: Arc::new(NoHelpers),
             summary_wait: SUMMARY_WAIT,
             session_files: None,
-            pull_cap: crate::context::PullCap::default(),
         }
     }
     pub fn with_shield(mut self, shield: Arc<Shield>) -> Self {
@@ -230,10 +226,6 @@ impl ThreadDeps {
     }
     pub fn with_summary_wait(mut self, wait: Duration) -> Self {
         self.summary_wait = wait;
-        self
-    }
-    pub fn with_pull_cap(mut self, cap: crate::context::PullCap) -> Self {
-        self.pull_cap = cap;
         self
     }
     pub fn with_session_files(mut self, files: Arc<dyn seed::file::SessionFiles>) -> Self {
@@ -2425,8 +2417,20 @@ impl ThreadActor {
             }
             Err(body) => body,
         };
-        // Context the agent fetched through H7's context tools
-        // (`context.rs`).
+        // Context the agent fetches through H7's context tools
+        // (`context.rs`): whether the turn has room, then the item.
+        let body = match body.take::<crate::context::PullRoom>() {
+            Ok(_) => {
+                let reply = self.pull_room().await;
+                if letter.kind == Kind::Call
+                    && let Err(e) = ctx.reply(&letter, Body::local(reply))
+                {
+                    tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
+                }
+                return Ok(());
+            }
+            Err(body) => body,
+        };
         let body = match body.take::<crate::context::PullContext>() {
             Ok(pull) => {
                 let reply = self.pull_context(ctx, pull).await?;

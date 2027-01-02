@@ -6,6 +6,7 @@
 //! list, each call gated once. A fake port stands for `svc/context` with
 //! two providers, and for the thread's per-turn cap.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,23 +35,35 @@ const DIFF_DOC: &str = "The current diff, staged and unstaged.";
 const TICKETS_DOC: &str = "Open tickets by title or id.";
 
 /// `svc/context` with two providers, `git` and `jira`, and the thread's
-/// cap: it keeps every item the thread was told of.
+/// cap: it keeps every item the thread was told of and counts the
+/// provider's fetches.
 struct Port {
     cap: PullCap,
     pulled: Mutex<Pulled>,
     told: Mutex<Vec<PullContext>>,
+    fetches: AtomicUsize,
+    sources_read: AtomicUsize,
 }
 
 impl Port {
     fn new(items: u32) -> Arc<Port> {
         Arc::new(Port {
-            cap: PullCap {
-                items,
-                ..PullCap::default()
-            },
+            cap: PullCap::items(items),
             pulled: Mutex::new(Pulled::default()),
             told: Mutex::new(Vec::new()),
+            fetches: AtomicUsize::new(0),
+            sources_read: AtomicUsize::new(0),
         })
+    }
+
+    /// How many times a provider fetched.
+    fn fetches(&self) -> usize {
+        self.fetches.load(Ordering::SeqCst)
+    }
+
+    /// How many times the sources were read.
+    fn sources_read(&self) -> usize {
+        self.sources_read.load(Ordering::SeqCst)
     }
 
     fn told(&self) -> Vec<PullContext> {
@@ -80,6 +93,7 @@ impl ContextPort for Port {
         _thread: &'a Address,
     ) -> BoxFuture<'a, Result<Vec<c::ContextSource>, McpError>> {
         Box::pin(async {
+            self.sources_read.fetch_add(1, Ordering::SeqCst);
             Ok(vec![
                 source("git", "diff", DIFF_DOC),
                 source("jira", "tickets", TICKETS_DOC),
@@ -117,6 +131,7 @@ impl ContextPort for Port {
         id: &'a str,
     ) -> BoxFuture<'a, Result<c::ContextItem, McpError>> {
         Box::pin(async move {
+            self.fetches.fetch_add(1, Ordering::SeqCst);
             Ok(c::ContextItem {
                 source: source.into(),
                 id: id.into(),
@@ -124,6 +139,16 @@ impl ContextPort for Port {
                 title: "Staged changes".into(),
                 text: "+fn pulled() {}".into(),
                 truncated: false,
+            })
+        })
+    }
+
+    fn room<'a>(&'a self, _thread: &'a Address) -> BoxFuture<'a, Result<(), McpError>> {
+        Box::pin(async move {
+            let room = self.pulled.lock().unwrap().room(self.cap);
+            room.map_err(|message| McpError::Tools {
+                code: codes::CONTEXT_TURN_CAP.as_str().into(),
+                message,
             })
         })
     }
@@ -366,10 +391,27 @@ async fn a_turn_past_its_cap_is_refused_the_text() {
     assert!(text.contains("h7/context_turn_cap"), "{text}");
     assert!(!text.contains("pulled()"), "no text past the cap: {text}");
     assert_eq!(rig.port.told().len(), 2);
+    assert_eq!(rig.port.fetches(), 2, "no provider fetches past the cap");
     // The next turn may fetch again.
     rig.port.new_turn();
     let (text, is_error) = call(&rig, &s, "h7_context_fetch", args).await;
     assert!(!is_error, "{text}");
+    assert_eq!(rig.port.fetches(), 3);
+}
+
+#[tokio::test]
+async fn a_tool_call_does_not_read_the_sources() {
+    let rig = rig(16).await;
+    let s = rig.endpoint.open(&thread(), Reach::All).unwrap();
+    let (text, is_error) = call(&rig, &s, "notes_search", json!({})).await;
+    assert!(!is_error, "{text}");
+    let args = json!({"source": "git.diff", "id": "staged"});
+    let (text, is_error) = call(&rig, &s, "h7_context_fetch", args).await;
+    assert!(!is_error, "{text}");
+    assert_eq!(*rig.tools.ran.lock().unwrap(), ["notes.search"]);
+    assert_eq!(rig.port.sources_read(), 0, "only tools/list reads them");
+    listed(&rig, &s).await;
+    assert_eq!(rig.port.sources_read(), 1);
 }
 
 #[tokio::test]

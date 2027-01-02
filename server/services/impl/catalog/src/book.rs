@@ -158,6 +158,18 @@ impl Book {
                 .map(String::as_str),
         )
     }
+
+    /// The `context/max_per_turn` setting for `thread` (an address as
+    /// the book keys it): the thread's own value, else the global one,
+    /// else the default.
+    pub fn max_per_turn(&self, thread: &str) -> u32 {
+        let id = crate::settings::MAX_PER_TURN;
+        let own = (self.selections.get(thread)).and_then(|s| s.options.get(id));
+        crate::settings::max_per_turn_of(
+            own.map(String::as_str),
+            self.values.get(id).map(String::as_str),
+        )
+    }
 }
 
 /// The client commands (contract spec 6.5): the `/` commands a window runs

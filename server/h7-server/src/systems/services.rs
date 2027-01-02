@@ -642,7 +642,7 @@ pub const THINKING_SUMMARY: &str = "thinking.summary";
 pub const MOTION_REDUCED: &str = "motion.reduced";
 
 /// The settings H7 itself offers: the ones clients read for what they
-/// draw, and `seed_fill`.
+/// draw, `seed_fill` and `context/max_per_turn`.
 fn builtin_settings() -> Vec<cat::Option> {
     let choice = |value: &str, label: &str, help: &str| cat::Choice {
         value: value.to_owned(),
@@ -696,8 +696,15 @@ fn builtin_settings() -> Vec<cat::Option> {
         layers: Vec::new(),
     };
     // How much of a new model's window a moved thread's history may fill
-    // (routes spec 7.3). `claude_session_file` is config-only, not listed.
-    vec![summary, reduced, h7_svc_catalog::seed_fill()]
+    // (routes spec 7.3), and how many context items the agent may fetch
+    // in a turn (plugin API v3 23.3). `claude_session_file` is
+    // config-only, not listed.
+    vec![
+        summary,
+        reduced,
+        h7_svc_catalog::seed_fill(),
+        h7_svc_catalog::max_per_turn(),
+    ]
 }
 
 /// What H7 itself offers the catalog: the built-in commands (spec 12), in

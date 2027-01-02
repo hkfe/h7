@@ -40,7 +40,6 @@ use h7_threads::approval::narrow::{ApprovalRules, RulesSource};
 use h7_threads::approval::plugins::{GateHooks, PluginHooks};
 use h7_threads::approve::WardenTools;
 use h7_threads::budgets::LogBudgets;
-use h7_threads::context::PullCap;
 use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::hooks::HookChains;
 use h7_threads::host::{BackendHost, CliFactory, EngineFactory, McpSessions, ProgramFor};
@@ -105,9 +104,10 @@ impl Classify<Body> for ThreadClassify {
             .payload
             .get::<h7_threads::context::PullContext>()
             .is_some()
+            || env.payload.get::<h7_threads::context::PullRoom>().is_some()
         {
-            // Only this node's MCP endpoint logs context the agent pulled
-            // and counts it against the turn's cap.
+            // Only this node's MCP endpoint asks for room for context the
+            // agent pulls, logs it and counts it against the turn's cap.
             let mcp = crate::mcp::caller_address(&env.to.node_address());
             let ok = ThreadKind::of(&env.to).is_some() && mcp.as_ref() == Some(&env.from);
             return if ok { Action::Call } else { unknown() };
@@ -471,6 +471,21 @@ impl RouteFollower for CatalogFollower {
             }
         })
     }
+
+    fn max_per_turn<'a>(&'a self, thread: &'a Address) -> BoxFuture<'a, u32> {
+        Box::pin(async move {
+            let Some(catalog) = self.services.upgrade().and_then(|s| s.catalog()) else {
+                return h7_threads::context::PULL_ITEMS;
+            };
+            match catalog.max_per_turn(&thread.to_string()).await {
+                Ok(n) => n,
+                Err(e) => {
+                    tracing::warn!(code = %e.code, "the context cap stays at its default: {}", e.message);
+                    h7_threads::context::PULL_ITEMS
+                }
+            }
+        })
+    }
 }
 
 pub struct ThreadsSystem {
@@ -773,12 +788,6 @@ impl System for ThreadsSystem {
                 root_limits(&core.name.owner, None, &self.isolation, now_secs()).map_err(coded)?;
             let grant = SystemGrant::new(grants, &core.node, wide).map_err(coded)?;
             let approvals = ApprovalsConfig::load(&core.home).map_err(coded)?;
-            // `[context] max_per_turn`: a bad value keeps the default.
-            let pull_cap = PullCap::load(&core.home).unwrap_or_else(|why| {
-                tracing::warn!("the context cap stays at its default: {why}");
-                PullCap::default()
-            });
-            let deps = deps.with_pull_cap(pull_cap);
             let gate_wait = approvals.prompt_timeout + MCP_GATE_SLACK;
             let cfg = SystemConfig {
                 home: core.node.clone(),

@@ -8,12 +8,16 @@
 use crate::settings::{call, created_on, state, turn};
 use crate::support;
 
+use std::sync::Arc;
+
+use h7_kernel::store::BoxFuture;
 use h7_kernel::{Address, Body, taint};
 use h7_services_api::pb;
 use h7_store::catchup::CatchUp;
-use h7_threads::context::{Chip, MAX_CHIPS, PullCap, PullContext, own_text, with_context};
+use h7_threads::context::{Chip, MAX_CHIPS, PullContext, PullRoom, own_text, with_context};
 use h7_threads::kinds::thread as tk;
 use h7_threads::msg::ThreadReply;
+use h7_threads::route::{Route, RouteFollower};
 use prost::Message;
 use support::{Rig, a, rig, rig_with};
 
@@ -179,27 +183,47 @@ async fn pulled(r: &mut Rig, t: &Address, text: &str) -> ThreadReply {
         .unwrap()
 }
 
+/// Whether the turn has room for one more fetch: the thread's reply.
+async fn room(r: &mut Rig, t: &Address) -> ThreadReply {
+    r.call_body(t, Body::local(PullRoom))
+        .await
+        .take::<ThreadReply>()
+        .unwrap()
+}
+
+/// A catalog whose `context/max_per_turn` is 2 for every thread.
+struct CapOfTwo;
+
+impl RouteFollower for CapOfTwo {
+    fn follow(&self, _: &Address, _: &Route, _: Option<String>, _: Option<String>) {}
+
+    fn max_per_turn<'a>(&'a self, _thread: &'a Address) -> BoxFuture<'a, u32> {
+        Box::pin(async { 2 })
+    }
+}
+
 #[tokio::test]
 async fn pulled_context_is_capped_per_turn_and_logged_with_the_plugin_taint() {
-    let cap = PullCap {
-        items: 2,
-        ..PullCap::default()
-    };
-    let mut r = rig_with(move |d| d.with_pull_cap(cap)).await;
+    let mut r = rig_with(|d| d.with_follower(Arc::new(CapOfTwo))).await;
     let t = a("h7://you/laptop/thread/34");
     assert!(matches!(
         pulled(&mut r, &t, "+a").await,
         ThreadReply::Failed { .. }
     ));
     created_on(&mut r, &t, "fake").await;
+    assert_eq!(room(&mut r, &t).await, ThreadReply::Accepted);
     assert_eq!(pulled(&mut r, &t, "+a").await, ThreadReply::Accepted);
     assert_eq!(pulled(&mut r, &t, "+b").await, ThreadReply::Accepted);
-    match pulled(&mut r, &t, "+c").await {
-        ThreadReply::Failed { code, message } => {
-            assert_eq!(code, "h7/context_turn_cap");
-            assert!(message.contains("2 items"), "{message}");
+    // The setting read from the catalog holds the turn to 2, before a
+    // third fetch and after it.
+    for reply in [room(&mut r, &t).await, pulled(&mut r, &t, "+c").await] {
+        match reply {
+            ThreadReply::Failed { code, message } => {
+                assert_eq!(code, "h7/context_turn_cap");
+                assert!(message.contains("2 items"), "{message}");
+            }
+            other => panic!("not refused: {other:?}"),
         }
-        other => panic!("not refused: {other:?}"),
     }
 
     let CatchUp::Entries { entries, .. } = r
@@ -234,5 +258,6 @@ async fn pulled_context_is_capped_per_turn_and_logged_with_the_plugin_taint() {
 
     // A new turn may fetch again.
     turn(&mut r, &t, "go on").await;
+    assert_eq!(room(&mut r, &t).await, ThreadReply::Accepted);
     assert_eq!(pulled(&mut r, &t, "+d").await, ThreadReply::Accepted);
 }

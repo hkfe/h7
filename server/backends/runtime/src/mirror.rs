@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use h7_backend_contract::{
     AgentId, BackendEvent, EventBody, SubagentKind, SubagentStatus, SubagentSupport, TurnStatus,
+    plugin_tool_name,
 };
 use h7_kernel::{Address, taint};
 use serde::{Deserialize, Serialize};
@@ -186,6 +187,22 @@ pub fn entry_kind(body: &EventBody) -> Option<&'static str> {
     })
 }
 
+/// H7's tool whose result is a plugin's text: `h7.context_fetch` (plugin
+/// API v3 23.3), on any backend.
+const H7_FETCH: &str = "h7.context_fetch";
+
+/// The taint of a result of H7's own tool `name`, as the agent names it:
+/// `mcp__h7__h7_context_fetch` on a CLI, the H7 name on the `api`
+/// backend. The thread logs the same text as `thread.context_pulled`.
+fn h7_taint(name: &str) -> u32 {
+    let h7 = plugin_tool_name(name);
+    if h7.as_deref().unwrap_or(name) == H7_FETCH {
+        taint::PLUGIN
+    } else {
+        taint::CLEAN
+    }
+}
+
 fn log(thread: Address, kind: &'static str, body: RecordBody, taint: u32) -> Routed {
     Routed::Log(Record {
         thread,
@@ -358,7 +375,7 @@ impl Mirror {
                         }
                         EventBody::ToolResult { id, .. } => {
                             if let Some(name) = self.tools.remove(id) {
-                                bits |= self.policy.tool_result(&name);
+                                bits |= self.policy.tool_result(&name) | h7_taint(&name);
                             }
                         }
                         _ => {}

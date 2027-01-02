@@ -19,11 +19,14 @@
 //!   and passes the thread's gate like any tool call, `tool.check`
 //!   included: the endpoint gates it on an `asked` backend, the backend's
 //!   own request on an `all` backend.
-//! - **Cap and taint.** A fetched item goes to the thread
+//! - **Cap and taint.** Before a fetch the thread is asked for room
+//!   (`h7_threads::context::PullRoom`), so no provider fetches past the
+//!   cap. The fetched item goes to the thread
 //!   (`h7_threads::context::PullContext`) before the agent gets it. The
-//!   thread holds the turn to its cap (16 items and 256 KB, the setting
-//!   `context/max_per_turn`), refusing past it with `h7/context_turn_cap`,
-//!   and logs the text tainted as the plugin's output.
+//!   thread holds the turn to its cap (the setting `context/max_per_turn`,
+//!   16 items by default, and 256 KB), refusing past it with
+//!   `h7/context_turn_cap`, and logs the text tainted as the plugin's
+//!   output.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,7 +37,7 @@ use h7_kernel::{Address, Body, Grant};
 use h7_services_api::pb::context as c;
 use h7_services_api::pb::intents::AskChoice;
 use h7_services_api::pb::tools as t;
-use h7_threads::context::PullContext;
+use h7_threads::context::{PullContext, PullRoom};
 use h7_threads::msg::ThreadReply;
 use h7_threads::system::Caller;
 use prost::Message;
@@ -83,6 +86,9 @@ pub trait ContextPort: Send + Sync + 'static {
         source: &'a str,
         id: &'a str,
     ) -> BoxFuture<'a, Result<c::ContextItem, McpError>>;
+    /// Asks `thread` whether its turn may fetch one more item: `Ok`, else
+    /// the thread's coded refusal (`h7/context_turn_cap`).
+    fn room<'a>(&'a self, thread: &'a Address) -> BoxFuture<'a, Result<(), McpError>>;
     /// Tells `thread` its agent fetched `pull`: `Ok` when the agent may
     /// have it, else the thread's coded refusal (`h7/context_turn_cap`).
     fn pulled<'a>(
@@ -196,7 +202,8 @@ pub fn infos(owner: &str, sources: &[c::ContextSource]) -> Vec<t::ToolInfo> {
             format!(
                 "Fetch one item from a context source by the id a search gave: its title \
                  and text, at most 64 KB (truncated is true when it was cut). A turn \
-                 fetches at most 16 items and 256 KB.\n{lines}"
+                 fetches at most 256 KB, and 16 items unless the person set another \
+                 limit.\n{lines}"
             ),
             &fetch,
             "Fetch {id} from {source}",
@@ -303,6 +310,8 @@ impl ContextTools {
             _ => {
                 let source = needed(input, "source")?;
                 let id = needed(input, "id")?;
+                // No provider fetches for a turn that has fetched enough.
+                self.port.room(thread).await?;
                 let item = self.port.fetch(thread, source, id).await?;
                 let source = if item.source.is_empty() {
                     source.to_owned()
@@ -326,7 +335,8 @@ impl ContextTools {
                     text: item.text,
                     truncated: item.truncated,
                 };
-                // The thread counts it and logs it first: past the cap the
+                // The thread counts it and logs it first: past the cap (in
+                // bytes, or in items when two fetches ran at once) the
                 // agent does not get the text.
                 self.port.pulled(thread, pull).await?;
                 Ok(out)
@@ -399,6 +409,20 @@ impl NodeContext {
     async fn call(&self, method: &str, args: Vec<u8>) -> Result<Vec<u8>, McpError> {
         service_call(&self.caller, &self.at, &self.grant, method, args, WAIT).await
     }
+
+    /// Sends `thread` `body`: `Ok` when it accepts, else its coded
+    /// refusal. `lost` is said when no answer comes.
+    async fn tell(&self, thread: &Address, body: Body, lost: &'static str) -> Result<(), McpError> {
+        let got = self.caller.call(thread, body, self.grant.clone(), WAIT);
+        match got.await?.take::<ThreadReply>() {
+            Ok(ThreadReply::Accepted) => Ok(()),
+            Ok(ThreadReply::Failed { code, message }) => Err(McpError::Tools {
+                code: code.to_owned(),
+                message,
+            }),
+            _ => Err(McpError::bad_reply(lost)),
+        }
+    }
 }
 
 impl ContextPort for NodeContext {
@@ -456,23 +480,16 @@ impl ContextPort for NodeContext {
         })
     }
 
+    fn room<'a>(&'a self, thread: &'a Address) -> BoxFuture<'a, Result<(), McpError>> {
+        Box::pin(self.tell(thread, Body::local(PullRoom), "no answer to a room check"))
+    }
+
     fn pulled<'a>(
         &'a self,
         thread: &'a Address,
         pull: PullContext,
     ) -> BoxFuture<'a, Result<(), McpError>> {
-        Box::pin(async move {
-            let body = Body::local(pull);
-            let got = self.caller.call(thread, body, self.grant.clone(), WAIT);
-            match got.await?.take::<ThreadReply>() {
-                Ok(ThreadReply::Accepted) => Ok(()),
-                Ok(ThreadReply::Failed { code, message }) => Err(McpError::Tools {
-                    code: code.to_owned(),
-                    message,
-                }),
-                _ => Err(McpError::bad_reply("no answer to a pulled item")),
-            }
-        })
+        Box::pin(self.tell(thread, Body::local(pull), "no answer to a pulled item"))
     }
 }
 

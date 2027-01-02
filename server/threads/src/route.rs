@@ -264,6 +264,14 @@ pub trait RouteFollower: Send + Sync {
     fn catalog(&self) -> BoxFuture<'_, crate::seed::Catalog> {
         Box::pin(async { crate::seed::Catalog::default() })
     }
+
+    /// The setting `context/max_per_turn` for `thread`: how many context
+    /// items its agent may fetch in one turn (plugin API v3 23.3). It
+    /// reads the catalog and never waits for its write lock. The default
+    /// when there is no catalog.
+    fn max_per_turn<'a>(&'a self, _thread: &'a Address) -> BoxFuture<'a, u32> {
+        Box::pin(async { crate::context::PULL_ITEMS })
+    }
 }
 
 /// Tells nobody: a server without a catalog, and tests.
