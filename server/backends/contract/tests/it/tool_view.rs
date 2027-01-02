@@ -124,6 +124,23 @@ fn each_tool_says_its_verb_target_and_kind() {
             json!({}),
             (Mcp, "h7:Notes_search", ""),
         ),
+        // H7's context tools only read: each is a look tool, by either
+        // name.
+        (
+            "mcp__h7__h7_context_fetch",
+            json!({"source": "git.diff"}),
+            (Look, "h7.context_fetch", r#"{"source":"git.diff"}"#),
+        ),
+        (
+            "h7.context_search",
+            json!({}),
+            (Look, "h7.context_search", ""),
+        ),
+        (
+            "mcp__h7__h7_plugin_new",
+            json!({}),
+            (Mcp, "h7.plugin_new", ""),
+        ),
         ("ExitPlanMode", json!(null), (Other, "ExitPlanMode", "")),
         (
             "Patch",

@@ -9,15 +9,27 @@
 //!   `</context>` (0.5's form, which clients read back as tags), then
 //!   `thread.context_removed` drops it. A slash command takes none.
 //! - At most [`MAX_CHIPS`] per thread and [`MAX_BODY`] bytes of body.
+//!
+//! Context the agent pulls (plugin API v3 23.3) is counted here too. H7's
+//! context tools send the thread a [`PullContext`] for each item the
+//! agent fetches. The thread holds the turn to [`PullCap`] (the setting
+//! `context/max_per_turn`, 16 items, and 256 KB of text) and logs the
+//! item as `thread.context_pulled`, tainted as a plugin's output.
 
-use h7_kernel::{ActorFault, Body, Ctx};
+use std::path::Path;
+use std::{fs, io};
+
+use h7_errors::codes;
+use h7_kernel::{ActorFault, Body, Ctx, taint};
 use h7_services_api::{pb, rt};
 use prost::Message;
 use serde::{Deserialize, Serialize};
 
+use crate::ThreadError;
 use crate::actor::ThreadActor;
 use crate::calls::{failed, ok};
 use crate::kinds::thread as tk;
+use crate::msg::ThreadReply;
 
 /// The most chips one thread holds.
 pub const MAX_CHIPS: usize = 8;
@@ -241,5 +253,201 @@ impl ThreadActor {
             self.drop_chip(ctx, id).await?;
         }
         Ok(())
+    }
+}
+
+/// Items the agent fetches in one turn by default.
+pub const PULL_ITEMS: u32 = 16;
+/// The most `context/max_per_turn` may be set to.
+pub const PULL_ITEMS_MAX: u32 = 256;
+/// Bytes of fetched text in one turn.
+pub const PULL_BYTES: usize = 256 * 1024;
+
+/// How much context the agent may fetch in one turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PullCap {
+    /// Items: the setting `context/max_per_turn` (`[context]
+    /// max_per_turn` in `config.toml`).
+    pub items: u32,
+    /// Bytes of text.
+    pub bytes: usize,
+}
+
+impl Default for PullCap {
+    fn default() -> PullCap {
+        PullCap {
+            items: PULL_ITEMS,
+            bytes: PULL_BYTES,
+        }
+    }
+}
+
+impl PullCap {
+    /// The cap `config.toml` sets; why not, when its value is bad.
+    pub fn from_toml(text: &str) -> Result<PullCap, String> {
+        let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut cap = PullCap::default();
+        let Some(section) = table.get("context") else {
+            return Ok(cap);
+        };
+        let section = section.as_table().ok_or("[context] is not a table")?;
+        if let Some(items) = section.get("max_per_turn") {
+            let items = (items.as_integer())
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| (1..=PULL_ITEMS_MAX).contains(n))
+                .ok_or_else(|| format!("[context] max_per_turn must be 1 to {PULL_ITEMS_MAX}"))?;
+            cap.items = items;
+        }
+        Ok(cap)
+    }
+
+    /// Reads `<home>/config.toml`; a missing file is the default.
+    pub fn load(home: &Path) -> Result<PullCap, String> {
+        match fs::read_to_string(home.join("config.toml")) {
+            Ok(text) => PullCap::from_toml(text.strip_prefix('\u{feff}').unwrap_or(&text)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(PullCap::default()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+/// What the agent fetched in the running turn. Memory only: each turn
+/// starts again at none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pulled {
+    pub items: u32,
+    pub bytes: usize,
+}
+
+impl Pulled {
+    /// Counts one more item of `bytes` under `cap`; why not when it would
+    /// go past it, as `h7/context_turn_cap`'s message. A refused item is
+    /// not counted.
+    pub fn admit(&mut self, bytes: usize, cap: PullCap) -> Result<(), String> {
+        if self.items >= cap.items {
+            let what = format!("{} items", self.items);
+            return Err(cap_message(&what, u64::from(cap.items)));
+        }
+        let total = self.bytes.saturating_add(bytes);
+        if total > cap.bytes {
+            let what = format!("{} KB", total.div_ceil(1024));
+            return Err(cap_message(
+                &what,
+                u64::try_from(cap.bytes / 1024).unwrap_or(u64::MAX),
+            ));
+        }
+        self.items += 1;
+        self.bytes = total;
+        Ok(())
+    }
+}
+
+/// `h7/context_turn_cap`'s message (`context.toml`).
+fn cap_message(what: &str, max: u64) -> String {
+    format!("this turn has fetched {what} (the limit is {max})")
+}
+
+/// H7's context tools fetched an item for the agent (plugin API v3 23.3).
+/// The thread answers `Accepted` and logs it, or `Failed` with
+/// `h7/context_turn_cap` when the turn has fetched enough: then the agent
+/// does not get the text. Not a [`crate::msg::ThreadMsg`]: the server
+/// admits it only from its MCP endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullContext {
+    /// The source's id, `<plugin>.<name>`.
+    pub source: String,
+    /// The plugin that provides it.
+    pub plugin: String,
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub text: String,
+    pub truncated: bool,
+}
+
+impl ThreadActor {
+    /// A [`PullContext`]: counted against the turn's cap, then logged with
+    /// the plugin taint.
+    pub(crate) async fn pull_context(
+        &mut self,
+        ctx: &Ctx,
+        pull: PullContext,
+    ) -> Result<ThreadReply, ActorFault> {
+        if self.state.created.is_none() {
+            let e = ThreadError::NotCreated {
+                addr: self.me.clone(),
+            };
+            return Ok(ThreadReply::failed(&e));
+        }
+        if let Err(message) = self.pulled.admit(pull.text.len(), self.deps.pull_cap) {
+            return Ok(ThreadReply::Failed {
+                code: codes::CONTEXT_TURN_CAP.as_str(),
+                message,
+            });
+        }
+        let ev = pb::thread::ContextPulledEvent {
+            source: pull.source,
+            plugin: pull.plugin,
+            id: pull.id,
+            kind: pull.kind,
+            title: pull.title,
+            text: pull.text,
+            truncated: pull.truncated,
+        };
+        self.append_tainted(ctx, tk::CONTEXT_PULLED, ev.encode_to_vec(), taint::PLUGIN)
+            .await?;
+        Ok(ThreadReply::Accepted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_turn_fetches_at_most_its_items() {
+        let cap = PullCap {
+            items: 2,
+            bytes: PULL_BYTES,
+        };
+        let mut pulled = Pulled::default();
+        assert_eq!(pulled.admit(10, cap), Ok(()));
+        assert_eq!(pulled.admit(10, cap), Ok(()));
+        let why = pulled.admit(10, cap).unwrap_err();
+        assert_eq!(why, "this turn has fetched 2 items (the limit is 2)");
+        assert_eq!(
+            pulled,
+            Pulled {
+                items: 2,
+                bytes: 20
+            }
+        );
+    }
+
+    #[test]
+    fn a_turn_fetches_at_most_256_kb() {
+        let cap = PullCap::default();
+        let mut pulled = Pulled::default();
+        for _ in 0..4 {
+            assert_eq!(pulled.admit(64 * 1024, cap), Ok(()));
+        }
+        let why = pulled.admit(1, cap).unwrap_err();
+        assert_eq!(why, "this turn has fetched 257 KB (the limit is 256)");
+        assert_eq!(pulled.items, 4, "a refused item is not counted");
+    }
+
+    #[test]
+    fn the_setting_is_read_from_config() {
+        assert_eq!(PullCap::from_toml(""), Ok(PullCap::default()));
+        let cap = PullCap::from_toml("[context]\nmax_per_turn = 4\n").unwrap();
+        assert_eq!((cap.items, cap.bytes), (4, PULL_BYTES));
+        for bad in [
+            "[context]\nmax_per_turn = 0",
+            "[context]\nmax_per_turn = \"x\"",
+        ] {
+            assert!(PullCap::from_toml(bad).is_err(), "{bad}");
+        }
     }
 }

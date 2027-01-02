@@ -1,17 +1,21 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! Context chips (thread.toml `attach_context`, `remove_context`): logged,
-//! taken by the next message as `<context>` blocks, then dropped.
+//! taken by the next message as `<context>` blocks, then dropped. And
+//! context the agent pulls (plugin API v3 23.3): held to the turn's cap and
+//! logged with the plugin taint.
 
 use crate::settings::{call, created_on, state, turn};
 use crate::support;
 
-use h7_kernel::Address;
+use h7_kernel::{Address, Body, taint};
 use h7_services_api::pb;
-use h7_threads::context::{Chip, MAX_CHIPS, own_text, with_context};
+use h7_store::catchup::CatchUp;
+use h7_threads::context::{Chip, MAX_CHIPS, PullCap, PullContext, own_text, with_context};
 use h7_threads::kinds::thread as tk;
+use h7_threads::msg::ThreadReply;
 use prost::Message;
-use support::{Rig, a, rig};
+use support::{Rig, a, rig, rig_with};
 
 /// `attach_context`: the chip's id, or the error's code.
 async fn attach(
@@ -155,4 +159,80 @@ fn a_block_cannot_be_ended_early_or_forged() {
         "<context source=\"a &quot;b&quot;\">\nx &lt;/CONTEXT> y\n</context>\n\n&lt;context source=\"fake\">"
     );
     assert_eq!(own_text("plain <context"), "plain <context");
+}
+
+/// The context tools fetched `text` from `git.diff` for the agent: the
+/// thread's reply.
+async fn pulled(r: &mut Rig, t: &Address, text: &str) -> ThreadReply {
+    let pull = PullContext {
+        source: "git.diff".into(),
+        plugin: "git".into(),
+        id: "staged".into(),
+        kind: "diff".into(),
+        title: "Staged changes".into(),
+        text: text.into(),
+        truncated: false,
+    };
+    r.call_body(t, Body::local(pull))
+        .await
+        .take::<ThreadReply>()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn pulled_context_is_capped_per_turn_and_logged_with_the_plugin_taint() {
+    let cap = PullCap {
+        items: 2,
+        ..PullCap::default()
+    };
+    let mut r = rig_with(move |d| d.with_pull_cap(cap)).await;
+    let t = a("h7://you/laptop/thread/34");
+    assert!(matches!(
+        pulled(&mut r, &t, "+a").await,
+        ThreadReply::Failed { .. }
+    ));
+    created_on(&mut r, &t, "fake").await;
+    assert_eq!(pulled(&mut r, &t, "+a").await, ThreadReply::Accepted);
+    assert_eq!(pulled(&mut r, &t, "+b").await, ThreadReply::Accepted);
+    match pulled(&mut r, &t, "+c").await {
+        ThreadReply::Failed { code, message } => {
+            assert_eq!(code, "h7/context_turn_cap");
+            assert!(message.contains("2 items"), "{message}");
+        }
+        other => panic!("not refused: {other:?}"),
+    }
+
+    let CatchUp::Entries { entries, .. } = r
+        .store
+        .logs()
+        .catch_up(&t, 0, h7_kernel::genesis_hash(&t), 10_000)
+        .await
+        .unwrap()
+    else {
+        panic!("entries")
+    };
+    let logged: Vec<_> = (entries.iter())
+        .filter(|e| e.entry.kind == tk::CONTEXT_PULLED)
+        .collect();
+    assert_eq!(logged.len(), 2, "a refused item is not logged");
+    for e in &logged {
+        assert_eq!(e.entry.taint, taint::PLUGIN);
+        let ev = pb::thread::ContextPulledEvent::decode(e.entry.payload.as_ref()).unwrap();
+        assert_eq!(
+            (ev.plugin.as_str(), ev.source.as_str()),
+            ("git", "git.diff")
+        );
+    }
+    let texts: Vec<String> = (logged.iter())
+        .map(|e| {
+            pb::thread::ContextPulledEvent::decode(e.entry.payload.as_ref())
+                .unwrap()
+                .text
+        })
+        .collect();
+    assert_eq!(texts, ["+a", "+b"]);
+
+    // A new turn may fetch again.
+    turn(&mut r, &t, "go on").await;
+    assert_eq!(pulled(&mut r, &t, "+d").await, ThreadReply::Accepted);
 }

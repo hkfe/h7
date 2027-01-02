@@ -5264,6 +5264,26 @@ id = "string"
 kind = "string"
 title = "string"
 
+[messages."h7.svc.thread.ContextPulledEvent".live]
+id = 3
+kind = 4
+plugin = 2
+source = 1
+text = 6
+title = 5
+truncated = 7
+
+[messages."h7.svc.thread.ContextPulledEvent".retired]
+
+[messages."h7.svc.thread.ContextPulledEvent".types]
+id = "string"
+kind = "string"
+plugin = "string"
+source = "string"
+text = "string"
+title = "string"
+truncated = "bool"
+
 [messages."h7.svc.thread.ContextRemovedEvent".live]
 id = 1
 

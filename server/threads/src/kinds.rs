@@ -44,6 +44,10 @@ pub mod thread {
     /// A plugin's hook answered other than pass, faulted or was lost
     /// (plugin API v3 8.3). Not in [`ALL`]: no deriver reads it.
     pub const HOOKED: &str = "thread.hooked";
+    /// An item the agent fetched through H7's context tools, tainted as
+    /// a plugin's output (plugin API v3 23.3). Not in [`ALL`]: no deriver
+    /// reads it.
+    pub const CONTEXT_PULLED: &str = "thread.context_pulled";
     pub const ALL: [&str; 16] = [
         CREATED,
         TITLED,
