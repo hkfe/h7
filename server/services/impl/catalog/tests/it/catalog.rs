@@ -1427,6 +1427,15 @@ async fn a_name_goes_by_precedence_and_each_loser_keeps_a_prefixed_name() {
             ("claude:resume", "skill:claude", Some("client")),
         ]
     );
+    // A plugin command a builtin shadows is hidden from the / menu (H7
+    // built it in); one another source shadows, and a skill, stay shown.
+    let hidden: Vec<&str> = merged
+        .commands
+        .iter()
+        .filter(|c| c.hidden == Some(true))
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(hidden, ["usage:help"]);
 }
 
 /// The losers stay reachable: `/claude:review`, not `/skill:claude:review`,

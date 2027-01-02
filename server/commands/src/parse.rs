@@ -19,6 +19,8 @@ pub enum Line {
     Explain(String),
     /// `/model`, `/mode`, `/effort` or `/backend`.
     Catalog(crate::catalog_cmds::CatalogLine),
+    /// `/rename`, `/pin`, `/unpin` or `/fork`.
+    Thread(crate::thread_cmds::ThreadLine),
 }
 
 /// Why a line is not a built-in command.
@@ -73,6 +75,9 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
     let lower = name.to_ascii_lowercase();
     if let Some(line) = crate::catalog_cmds::parse_words(&lower, &rest) {
         return line.map(Line::Catalog).map_err(ParseError::Usage);
+    }
+    if let Some(line) = crate::thread_cmds::parse_words(&lower, typed) {
+        return line.map(Line::Thread).map_err(ParseError::Usage);
     }
     match lower.as_str() {
         "help" => bare(Line::Help, "/help"),

@@ -2827,9 +2827,9 @@ export class App {
    * would take it from plugins; the server's `action` piece runs them, and
    * `/rename`, `/pin`, `/unpin` and `/fork` are typed). Rename puts `/rename <title>` in an empty
    * input to edit and send; pin, unpin and fork run their `/name` at once
-   * through the SDK's router, which hands them to the plugin that owns
-   * them; with no such plugin a toast says so and nothing reaches the
-   * agent. Clear clears the newest notice the server can clear.
+   * through `commands.run`, where they are H7's own commands; a server too
+   * old to have them says so in a toast and nothing reaches the agent.
+   * Clear clears the newest notice the server can clear.
    */
   // h7-lint: mirrors ACTIONS: the thread actions, typed ActionId.
   private threadAction(action: "actions.rename_thread" | "actions.pin_thread" | "actions.fork_thread" | "actions.clear_notice") {
@@ -2851,7 +2851,7 @@ export class App {
     const name = action === "actions.fork_thread" ? "fork" : session.pinned ? "unpin" : "pin"
     this.server
       .request({ type: "command.run", session_id: session.session_id, cwd: this.cwd, name, args: "" })
-      .then((ran) => ran.handled || this.showToast(`No plugin runs /${name}`))
+      .then((ran) => ran.handled || this.showToast(`This h7-server has no /${name}: update H7`))
       .catch((error) => this.fail(`could not ${name} the thread`, error, () => this.threadAction(action)))
   }
 
@@ -5420,6 +5420,12 @@ export class App {
             if (command.name === "account" && command.args === "" && (await this.openAccounts(session.session_id))) {
               this.stopContinuing(session.session_id)
               this.changed()
+              return
+            }
+            // `/rename` alone puts `/rename <title>` in the input to edit, as the rename action does.
+            if (command.name === "rename" && command.args.trim() === "" && this.composer.isEmpty()) {
+              this.stopContinuing(session.session_id)
+              this.threadAction("actions.rename_thread")
               return
             }
           const ran = await this.server.request({

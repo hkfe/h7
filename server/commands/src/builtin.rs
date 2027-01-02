@@ -1,5 +1,6 @@
 //! The command table and the commands that need no other system:
-//! `/help`, `/quit`, `/version`. `/explain` asks the `problems` service
+//! `/help`, `/quit`, `/version`. `/rename /pin /unpin /fork` call the
+//! thread service ([`crate::thread_cmds`]). `/explain` asks the `problems` service
 //! ([`crate::explain`]). The catalog's own built-ins (`/model`,
 //! `/mode`, `/effort`, `/backend`) run in [`crate::catalog_cmds`]. Every
 //! command answers a `CommandReply`
@@ -76,6 +77,34 @@ pub const COMMANDS: &[Builtin] = &[
         usage: crate::catalog_cmds::BACKEND_USAGE,
         needs_thread: true,
         arg_option: Some("backend"),
+    },
+    Builtin {
+        name: "rename",
+        summary: "Name this chat",
+        usage: crate::thread_cmds::RENAME_USAGE,
+        needs_thread: true,
+        arg_option: None,
+    },
+    Builtin {
+        name: "pin",
+        summary: "Pin this chat to the top of the chat list",
+        usage: crate::thread_cmds::PIN_USAGE,
+        needs_thread: true,
+        arg_option: None,
+    },
+    Builtin {
+        name: "unpin",
+        summary: "Unpin this chat",
+        usage: crate::thread_cmds::UNPIN_USAGE,
+        needs_thread: true,
+        arg_option: None,
+    },
+    Builtin {
+        name: "fork",
+        summary: "Branch this chat into a new one that goes on from here",
+        usage: crate::thread_cmds::FORK_USAGE,
+        needs_thread: true,
+        arg_option: None,
     },
     Builtin {
         name: "account",
