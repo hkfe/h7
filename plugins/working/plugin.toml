@@ -1,6 +1,6 @@
 schema = 4
 name = "working"
-version = "0.7.0"
+version = "0.7.1"
 description = "Playful words on the working line while an agent thinks"
 authors = ["h7"]
 license = "MIT"
@@ -28,9 +28,3 @@ item = "string"
 default = []
 title = "Extra words"
 help = "These words as well as the built-in list."
-
-[settings.every_s]
-type = "float"
-default = 4
-title = "Seconds per word"
-help = "Read by H7 0.5 only: on 0.6 your client sets the pace."
