@@ -320,6 +320,18 @@ impl Trust {
         }
     }
 
+    /// Moves `id` of the folder at `root` from accepted to declined, as it
+    /// was accepted: a pack plugin the person said no to at its own
+    /// install. It is not asked again while the pack holds it so.
+    pub fn decline(&mut self, root: &Path, id: &str) {
+        let Some(a) = self.folders.get_mut(&key_of(root)) else {
+            return;
+        };
+        if let Some(v) = a.accepted.remove(id) {
+            a.declined.insert(id.to_string(), v);
+        }
+    }
+
     /// Notes that the folder at `root` now has `p` and nothing to ask: a
     /// value went, or only refused values changed. Those stay unanswered.
     pub fn seen(&mut self, root: &Path, p: &Proposal) {
@@ -356,6 +368,9 @@ pub struct Item {
     pub was: Option<toml::Value>,
     /// Why it is never applied (shown greyed); `None` when it may be.
     pub refused: Option<String>,
+    /// Refused only because it is already in place (a pack plugin
+    /// installed at the pack's version): nothing to warn about.
+    pub in_place: bool,
     /// The line the view shows, when not `key = value`.
     pub label: Option<String>,
     /// The detail the view shows, when not the setting's.
@@ -427,6 +442,7 @@ pub fn review(
             value: value.clone(),
             was: was.cloned(),
             refused: refusal(id, value, declared.as_ref()),
+            in_place: false,
             label: None,
             note: None,
         });

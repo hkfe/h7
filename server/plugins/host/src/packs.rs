@@ -273,16 +273,20 @@ pub fn review(p: &Proposal, answered: Option<&Answered>, have: &dyn Fn(&str) -> 
             .and_then(|v| v.as_str())
             .map(|v| format!("the pack held {v}; "))
             .unwrap_or_default();
+        let mut in_place = false;
         let (refused, note) = match (&checked, have(name)) {
             (Err(why), _) => (Some(why.to_string()), None),
             (Ok(_), Have::Own) => (
                 Some("a plugin of your own has this name; a pack never replaces it".into()),
                 None,
             ),
-            (Ok(pp), Have::Registry(v)) if v == pp.version.to_string() => (
-                Some(format!("{v} is installed")),
-                Some(format!("{held}installed {v}")),
-            ),
+            (Ok(pp), Have::Registry(v)) if v == pp.version.to_string() => {
+                in_place = true;
+                (
+                    Some(format!("{v} is installed")),
+                    Some(format!("{held}installed {v}")),
+                )
+            }
             (Ok(pp), Have::Registry(v)) => (
                 None,
                 Some(format!(
@@ -307,6 +311,7 @@ pub fn review(p: &Proposal, answered: Option<&Answered>, have: &dyn Fn(&str) -> 
             value: entry.clone(),
             was: was.cloned(),
             refused,
+            in_place,
             label: Some(if version.is_empty() {
                 format!("install {name}")
             } else {
@@ -336,6 +341,7 @@ pub fn review(p: &Proposal, answered: Option<&Answered>, have: &dyn Fn(&str) -> 
             value: rule.clone(),
             was: None,
             refused: rule_of(decision, rule).err().map(|e| e.to_string()),
+            in_place: false,
             label: Some(format!("{decision} {text}")),
             note: None,
         });
@@ -344,7 +350,9 @@ pub fn review(p: &Proposal, answered: Option<&Answered>, have: &dyn Fn(&str) -> 
 }
 
 /// The plugins of `p`'s pack the person accepted as they are now, each
-/// one a valid entry. The caller installs the ones not yet there.
+/// one a valid entry. The host installs each one not in place at the
+/// pack's version, on every look at the folder, so one that did not
+/// install (no answer, a failed fetch, removed since) is tried again.
 pub fn accepted_plugins(p: &Proposal, answered: Option<&Answered>) -> Vec<PackPlugin> {
     let Some(a) = answered else {
         return Vec::new();

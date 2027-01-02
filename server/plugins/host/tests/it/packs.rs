@@ -137,7 +137,13 @@ fn an_installed_plugin_is_listed_greyed_and_a_plugin_of_your_own_is_never_replac
     assert_eq!(refused(&items, "plugin:review"), Some("1.2.0 is installed"));
     let review = items.iter().find(|i| i.id == "plugin:review").unwrap();
     assert_eq!(folders::detail_of(review), "installed 1.2.0");
-    assert!(refused(&items, "plugin:mine").unwrap().contains("your own"));
+    assert!(
+        review.in_place,
+        "an installed plugin is not a problem to show"
+    );
+    let mine = items.iter().find(|i| i.id == "plugin:mine").unwrap();
+    assert!(mine.refused.as_deref().unwrap().contains("your own"));
+    assert!(!mine.in_place);
     assert!(!folders::worth_asking(&items));
 
     let older = |_: &str| Have::Registry("1.0.0".into());
@@ -221,6 +227,31 @@ fn a_changed_lock_asks_again_with_only_the_change() {
     let changed = folders::parse(&more, Some(first.as_bytes()));
     let again = open(packs::review(&changed, answered.as_ref(), &nothing));
     assert_eq!(ids(&again), ["ask:agent"]);
+}
+
+#[test]
+fn a_no_at_the_install_keeps_the_plugin_declined() {
+    let root = Path::new("/repo");
+    let lock = lock_text(&[("review", "1.2.0", &sha('a'))]);
+    let p = folders::parse("", Some(lock.as_bytes()));
+    let asked = packs::review(&p, None, &nothing);
+    let mut trust = Trust::default();
+    trust.record(
+        root,
+        &p,
+        &asked,
+        &BTreeSet::from(["plugin:review".to_string()]),
+    );
+    assert_eq!(packs::accepted_plugins(&p, trust.get(root)).len(), 1);
+
+    trust.decline(root, "plugin:review");
+    assert!(packs::accepted_plugins(&p, trust.get(root)).is_empty());
+    assert!(
+        packs::review(&p, trust.get(root), &nothing).is_empty(),
+        "a declined plugin is not asked about again while the pack holds it"
+    );
+    trust.decline(Path::new("/elsewhere"), "plugin:review");
+    assert!(trust.get(Path::new("/elsewhere")).is_none());
 }
 
 /// A repo with `.git` and these `.h7` files.
@@ -424,4 +455,80 @@ async fn a_pack_plugin_whose_build_differs_is_not_installed() {
     .await;
     assert!(notice.contains("not the"), "{notice}");
     assert!(!h.home.join("plugins/later").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accepted_plugin_not_installed_is_tried_again_and_a_no_is_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let h = support::start_host_ui(home, &[], RestartPolicy::plugin(), fake_ui_sink()).await;
+    let sink = fake_intent_sink();
+    h.host.set_intent_sink(sink.clone());
+    let lock = lock_text(&[("later", "1.0.0", &h.registry.sha("later", "1.0.0"))]);
+    let dir = repo(None, Some(&lock));
+    let root = dir.path().to_path_buf();
+    // Accepted before, but it never installed (the first try failed).
+    let p = folders::read(&root);
+    let asked = packs::review(&p, None, &nothing);
+    let mut trust = Trust::default();
+    trust.record(
+        &root,
+        &p,
+        &asked,
+        &BTreeSet::from(["plugin:later".to_string()]),
+    );
+    trust.save(&h.home).unwrap();
+
+    h.host.open_folder(&root, None).await;
+    let svc: Address = SVC.parse().unwrap();
+    let open = support::until("the install prompt", || {
+        h.store.last(&svc, "tree.prompt_open")
+    })
+    .await;
+    let open = PromptOpenEvent::decode(open.as_slice()).unwrap();
+    assert!(
+        open.question.starts_with("Install later 1.0.0"),
+        "{}",
+        open.question
+    );
+    assert!(
+        packs_sent(&sink.sent()).is_empty(),
+        "an answered pack opens no view"
+    );
+
+    // A no at the install's own consent is kept as declined.
+    reply(
+        &h,
+        &format!("{SVC}/prompt/{}", open.id),
+        CHOICES[1].to_string(),
+    )
+    .await;
+    support::until("the no kept", || {
+        let trust = Trust::load(&h.home);
+        let a = trust.get(&root)?;
+        a.declined.contains_key("plugin:later").then_some(())
+    })
+    .await;
+    assert!(!h.home.join("plugins/later").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pack_with_only_refused_parts_says_why() {
+    let home = tempfile::tempdir().unwrap();
+    let h = support::start_host_ui(home, &[], RestartPolicy::plugin(), fake_ui_sink()).await;
+    let sink = fake_intent_sink();
+    h.host.set_intent_sink(sink.clone());
+    let dir = repo(Some("[approvals]\nallow = [\"run(*)\"]\n"), None);
+    let root = dir.path().to_path_buf();
+    h.host.open_folder(&root, None).await;
+    let notice = support::until("the notice", || {
+        (h.notices.0.lock().unwrap().iter())
+            .find(|n| n.detail.contains("allow run(*)"))
+            .map(|n| n.detail.clone())
+    })
+    .await;
+    assert!(notice.contains("never allow"), "{notice}");
+    assert!(
+        packs_sent(&sink.sent()).is_empty(),
+        "nothing to accept opens no view"
+    );
 }

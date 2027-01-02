@@ -38,11 +38,17 @@ Until you answer, nothing installs and no rule applies.
 
 - An accepted plugin installs as any install does: H7 asks again, with
   its trust card, before anything is placed. It installs only if the
-  registry's build of that version has the sha256 the pack names.
+  registry's build of that version has the sha256 the pack names. If it
+  does not install (the registry could not be reached, say), H7 tries
+  again the next time a chat opens in the repo. If you say no at that
+  install question, H7 keeps it as a no for the pack.
+- A plugin already installed shows the trust card of the copy you have.
 - A plugin already installed at the pack's version shows greyed as
   installed. A plugin of your own with the same name (a dev folder, or one
   you placed by hand) is never replaced.
 - An accepted rule applies to every chat in the repo, on every backend.
+- When nothing in a pack can apply (say it has only an `allow` list), H7
+  opens no list and shows a notice for each part, with why.
 
 H7 keeps your answer in `<home>/trusted-folders.toml`, by repo, with the
 folder's settings. When the pack changes (a new version in the lock, a
