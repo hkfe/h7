@@ -235,10 +235,7 @@ pub fn read_files(dir: &Path) -> io::Result<Files> {
             } else if kind.is_file() {
                 total = total.saturating_add(entry.metadata()?.len());
                 if total > MAX_BYTES {
-                    return Err(io::Error::other(format!(
-                        "{} holds more than {MAX_BYTES} bytes",
-                        dir.display()
-                    )));
+                    return Err(io::ErrorKind::FileTooLarge.into());
                 }
                 out.insert(rel, std::fs::read(entry.path())?);
             }

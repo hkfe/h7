@@ -212,7 +212,8 @@ async fn only_a_window_answers_a_request() {
     let all = [INSTALL, "git:write", "git:remote"];
     let client = "h7://you/laptop/client/tui";
     support::call_from(&h.kernel, client, SVC, answer(&ask.prompt, &all)).await;
-    let plugin = "h7://you/laptop/plugin/hello";
+    // Below plugin/hello, so the plugin route does not take the reply.
+    let plugin = "h7://you/laptop/plugin/hello/task/1";
     support::call_from(&h.kernel, plugin, SVC, answer(&ask.prompt, &all)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!req.is_finished(), "nobody but a window answered");
