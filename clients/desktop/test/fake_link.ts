@@ -38,6 +38,7 @@ export class FakeLink {
     models: () => [],
     providers: () => [],
     selection: () => undefined,
+    accountLabel: () => undefined,
   }
 
   readonly facts = { of: () => ({ used: {}, limits: undefined, chips: [] }), waits: 0, onChange: () => {} }

@@ -38,6 +38,14 @@ export class PageCatalog extends Catalog {
     return super.selection(thread) ?? this.running(thread)
   }
 
+  /** What the catalog calls the added account `login` (`claude.k7fm2q9x`): its provider lists its accounts by the part after the dot. */
+  accountLabel(login: string): string | undefined {
+    const dot = login.indexOf(".")
+    if (dot < 0) return undefined
+    const account = login.slice(dot + 1)
+    return this.providers().find((p) => p.id === providerOf(login))?.accounts.find((a) => a.id === account)?.label || undefined
+  }
+
   /** Whether agent `id` can take a chat over, with its conversation. */
   takesOver(id: string): boolean {
     return this.nodes.nodes().some((n) => n.type === "Provider" && n.address.endsWith(`/provider/${id}`) && n.props.get("takes_over") === true)

@@ -110,7 +110,7 @@ export async function moveTo(app: App, thread: string, to: string): Promise<void
     const { moved, needsOk, pending } = await link.useAccount(thread, to, accepted)
     if (needsOk.length === 0) {
       // A move that is done the server notes in the chat itself.
-      const name = link.accounts?.find((a) => a.id === to)?.name ?? UNKNOWN_ACCOUNT
+      const name = link.accounts?.find((a) => a.id === to)?.name ?? link.catalog.accountLabel(to) ?? UNKNOWN_ACCOUNT
       if (pending) app.tells.tell(`This chat moves to ${name} when its turn ends`, "info")
       else if (!moved && stays) app.tells.tell(`This chat goes on with ${name}`, "info")
       return
