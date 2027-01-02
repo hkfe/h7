@@ -159,7 +159,9 @@ notes cover it.
 
 ## Release checks (layer 3)
 
-The PR gate (`ci`, Linux and Windows) runs fast contract tests only, and
+The PR gate (`ci`: Linux on an ordinary pull request; Windows and macOS
+after the merge, every night and on release pull requests, which run CI
+in full) runs fast contract tests only, and
 the nightly runs the heavy suites. What only a release pays for runs in
 `.github/workflows/release-checks.yml`, on every pull request into
 `master` (release and hotfix PRs), on *Run workflow* with a `ref`, and as a

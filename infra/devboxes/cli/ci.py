@@ -338,6 +338,8 @@ SKIPPED = {
         ("set -euo pipefail\ntouch \"$RUNNER_TEMP/files\" \"$RUNNER_TEMP/labels\"", "devbox ci plans with changes.py itself"),
     ],
     "rust": [
+        ('echo "NEXTEST_PACKAGES=$NEXTEST_PACKAGES --partition',
+         "GitHub splits the Linux tests across two runners; the box runs them all in one slot"),
         ("cargo build --locked -p fake-claude\ncargo build --locked -p h7-manifest",
          "it fills GitHub's Rust cache on staging pushes; the box has its own"),
         ("mkdir -p junit", "flaky and timing reports for GitHub"),
