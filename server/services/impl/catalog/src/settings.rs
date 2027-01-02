@@ -4,15 +4,16 @@
 //! source of truth for plugin settings.
 //!
 //! Also the built-in settings the catalog itself checks: `seed_fill`
-//! (routes spec 7.3). `claude_session_file` (spec 7.8) is config-only
-//! and never listed here; the session file trial (R13) reads it.
+//! (routes spec 7.3) and `context/max_per_turn` (plugin API v3 23.3).
+//! `claude_session_file` (spec 7.8) is config-only and never listed
+//! here; the session file trial (R13) reads it.
 
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use h7_services_api::pb::catalog::{Option as CatOption, OptionKind};
+use h7_services_api::pb::catalog::{LayerValue, Option as CatOption, OptionKind, SettingLayer};
 use h7_services_api::rt::ServiceError;
 use h7_services_host::{bad_argument, internal};
 
@@ -67,24 +68,86 @@ pub fn seed_fill() -> CatOption {
     }
 }
 
+/// The built-in setting that caps the context items the agent fetches in
+/// one turn (plugin API v3 23.3). A thread may set its own.
+pub const MAX_PER_TURN: &str = "context/max_per_turn";
+/// `context/max_per_turn` when none is set.
+pub const MAX_PER_TURN_DEFAULT: u32 = 16;
+/// The values `context/max_per_turn` takes.
+pub const MAX_PER_TURN_RANGE: RangeInclusive<u32> = 1..=256;
+
+/// The `context/max_per_turn` setting as H7 offers it.
+pub fn max_per_turn() -> CatOption {
+    CatOption {
+        id: MAX_PER_TURN.to_owned(),
+        label: "Context fetched per turn".to_owned(),
+        help: "How many items the agent may fetch from your plugins' context sources in one \
+               turn, from 1 to 256."
+            .to_owned(),
+        kind: OptionKind::Number as i32,
+        choices: Vec::new(),
+        value: None,
+        default: Some(MAX_PER_TURN_DEFAULT.to_string()),
+        enabled: true,
+        reason: None,
+        source: "builtin".to_owned(),
+        list: None,
+        secret: None,
+        origin: None,
+        layers: vec![LayerValue {
+            layer: SettingLayer::Thread as i32,
+            value: None,
+        }],
+    }
+}
+
 /// Why `value` does not fit the built-in setting `id`'s range; `None`
 /// when it fits, when it is empty (the default applies), or when `id`
 /// has no range.
 pub fn out_of_range(id: &str, value: &str) -> Option<String> {
-    if id != SEED_FILL || value.is_empty() {
+    if value.is_empty() {
         return None;
     }
-    let fits = value
+    match id {
+        SEED_FILL => {
+            let fits = value
+                .trim()
+                .parse::<f64>()
+                .is_ok_and(|v| SEED_FILL_RANGE.contains(&v));
+            (!fits).then(|| {
+                format!(
+                    "{SEED_FILL} is from {} to {}",
+                    SEED_FILL_RANGE.start(),
+                    SEED_FILL_RANGE.end()
+                )
+            })
+        }
+        MAX_PER_TURN => max_per_turn_in(value).is_none().then(|| {
+            format!(
+                "{MAX_PER_TURN} is a whole number from {} to {}",
+                MAX_PER_TURN_RANGE.start(),
+                MAX_PER_TURN_RANGE.end()
+            )
+        }),
+        _ => None,
+    }
+}
+
+/// `value` as a `context/max_per_turn`, when it is one.
+fn max_per_turn_in(value: &str) -> Option<u32> {
+    value
         .trim()
-        .parse::<f64>()
-        .is_ok_and(|v| SEED_FILL_RANGE.contains(&v));
-    (!fits).then(|| {
-        format!(
-            "{SEED_FILL} is from {} to {}",
-            SEED_FILL_RANGE.start(),
-            SEED_FILL_RANGE.end()
-        )
-    })
+        .parse::<u32>()
+        .ok()
+        .filter(|n| MAX_PER_TURN_RANGE.contains(n))
+}
+
+/// The `context/max_per_turn` of a thread's own value and the global
+/// one: the first that is set and in range, else the default.
+pub fn max_per_turn_of(thread: Option<&str>, global: Option<&str>) -> u32 {
+    (thread.and_then(max_per_turn_in))
+        .or_else(|| global.and_then(max_per_turn_in))
+        .unwrap_or(MAX_PER_TURN_DEFAULT)
 }
 
 /// The `seed_fill` a stored value gives: the default when it is unset or

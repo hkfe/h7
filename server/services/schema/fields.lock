@@ -1346,6 +1346,140 @@ plugin = "string"
 rev = "string"
 values_toml = "string"
 
+[messages."h7.svc.context.ContextFailedDetails".live]
+name = 1
+why = 2
+
+[messages."h7.svc.context.ContextFailedDetails".retired]
+
+[messages."h7.svc.context.ContextFailedDetails".types]
+name = "string"
+why = "string"
+
+[messages."h7.svc.context.ContextItem".live]
+id = 2
+kind = 3
+source = 1
+text = 5
+title = 4
+truncated = 6
+
+[messages."h7.svc.context.ContextItem".retired]
+
+[messages."h7.svc.context.ContextItem".types]
+id = "string"
+kind = "string"
+source = "string"
+text = "string"
+title = "string"
+truncated = "bool"
+
+[messages."h7.svc.context.ContextSource".live]
+doc = 4
+id = 1
+kinds = 6
+model_doc = 5
+name = 3
+plugin = 2
+
+[messages."h7.svc.context.ContextSource".retired]
+
+[messages."h7.svc.context.ContextSource".types]
+doc = "string"
+id = "string"
+kinds = "list<string>"
+model_doc = "string"
+name = "string"
+plugin = "string"
+
+[messages."h7.svc.context.ContextTimeoutDetails".live]
+ms = 2
+name = 1
+
+[messages."h7.svc.context.ContextTimeoutDetails".retired]
+
+[messages."h7.svc.context.ContextTimeoutDetails".types]
+ms = "u64"
+name = "string"
+
+[messages."h7.svc.context.ContextTurnCapDetails".live]
+max = 2
+what = 1
+
+[messages."h7.svc.context.ContextTurnCapDetails".retired]
+
+[messages."h7.svc.context.ContextTurnCapDetails".types]
+max = "u64"
+what = "string"
+
+[messages."h7.svc.context.ContextUnknownSourceDetails".live]
+name = 1
+why = 2
+
+[messages."h7.svc.context.ContextUnknownSourceDetails".retired]
+
+[messages."h7.svc.context.ContextUnknownSourceDetails".types]
+name = "string"
+why = "string"
+
+[messages."h7.svc.context.FetchReply".live]
+item = 1
+
+[messages."h7.svc.context.FetchReply".retired]
+
+[messages."h7.svc.context.FetchReply".types]
+item = "ContextItem"
+
+[messages."h7.svc.context.FetchRequest".live]
+id = 3
+source = 2
+thread = 1
+
+[messages."h7.svc.context.FetchRequest".retired]
+
+[messages."h7.svc.context.FetchRequest".types]
+id = "string"
+source = "string"
+thread = "address"
+
+[messages."h7.svc.context.SearchReply".live]
+choices = 1
+
+[messages."h7.svc.context.SearchReply".retired]
+
+[messages."h7.svc.context.SearchReply".types]
+choices = "list<intents.AskChoice>"
+
+[messages."h7.svc.context.SearchRequest".live]
+limit = 4
+query = 3
+source = 2
+thread = 1
+
+[messages."h7.svc.context.SearchRequest".retired]
+
+[messages."h7.svc.context.SearchRequest".types]
+limit = "u32?"
+query = "string"
+source = "string"
+thread = "address"
+
+[messages."h7.svc.context.SourcesReply".live]
+sources = 1
+
+[messages."h7.svc.context.SourcesReply".retired]
+
+[messages."h7.svc.context.SourcesReply".types]
+sources = "list<ContextSource>"
+
+[messages."h7.svc.context.SourcesRequest".live]
+thread = 1
+
+[messages."h7.svc.context.SourcesRequest".retired]
+
+[messages."h7.svc.context.SourcesRequest".types]
+thread = "address"
+
 [messages."h7.svc.debug.ClientsReply".live]
 clients = 1
 
@@ -5129,6 +5263,26 @@ body = "string"
 id = "string"
 kind = "string"
 title = "string"
+
+[messages."h7.svc.thread.ContextPulledEvent".live]
+id = 3
+kind = 4
+plugin = 2
+source = 1
+text = 6
+title = 5
+truncated = 7
+
+[messages."h7.svc.thread.ContextPulledEvent".retired]
+
+[messages."h7.svc.thread.ContextPulledEvent".types]
+id = "string"
+kind = "string"
+plugin = "string"
+source = "string"
+text = "string"
+title = "string"
+truncated = "bool"
 
 [messages."h7.svc.thread.ContextRemovedEvent".live]
 id = 1

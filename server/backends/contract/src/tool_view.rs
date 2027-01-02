@@ -109,9 +109,17 @@ impl ToolView {
             }
             _ => {
                 let target = cut(&first_line(&compact(input)), 100);
-                // A plugin tool goes by its H7 name on every backend.
-                if let Some(h7) = plugin_tool_name(name) {
-                    return ToolView::new(ToolKind::Mcp, h7, target);
+                // A plugin tool goes by its H7 name on every backend. The
+                // `api` backend already gives that name.
+                let h7 = plugin_tool_name(name)
+                    .or_else(|| H7_LOOK_TOOLS.contains(&name).then(|| name.to_string()));
+                if let Some(h7) = h7 {
+                    let kind = if H7_LOOK_TOOLS.contains(&h7.as_str()) {
+                        ToolKind::Look
+                    } else {
+                        ToolKind::Mcp
+                    };
+                    return ToolView::new(kind, h7, target);
                 }
                 return match name.strip_prefix("mcp__") {
                     Some(rest) => {
@@ -153,6 +161,14 @@ impl ToolView {
         }
     }
 }
+
+/// H7's own tools that only read: the agent pulling context (plugin API
+/// v3 23.3). Each is a `look` tool, so rules and hooks read it as one.
+pub const H7_LOOK_TOOLS: [&str; 3] = [
+    "h7.context_sources",
+    "h7.context_search",
+    "h7.context_fetch",
+];
 
 /// What an agent puts before each plugin tool's name: H7's MCP server is
 /// `h7`, so Claude and Codex call `notes.search` `mcp__h7__notes_search`.

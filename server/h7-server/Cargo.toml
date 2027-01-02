@@ -47,6 +47,7 @@ h7-svc-approvals = { path = "../services/impl/approvals" }
 h7-svc-backends = { path = "../services/impl/backends" }
 h7-svc-catalog = { path = "../services/impl/catalog" }
 h7-svc-config = { path = "../services/impl/config" }
+h7-svc-context = { path = "../services/impl/context" }
 h7-svc-exec = { path = "../services/impl/exec" }
 h7-svc-files = { path = "../services/impl/files" }
 h7-svc-git = { path = "../services/impl/git" }
@@ -93,6 +94,10 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 toml.workspace = true
 
 [dev-dependencies]
+# The mock transport, and the `api` engine the context tools test pulls
+# through (tests/context_tools.rs).
+anthropic = { workspace = true, features = ["test-util"] }
+h7-backend-api = { path = "../backends/api" }
 h7-statetree = { path = "../statetree", features = ["testing"] }
 h7-services-host = { path = "../services/host", features = ["testing"] }
 h7-test-support = { workspace = true, features = ["proptest"] }

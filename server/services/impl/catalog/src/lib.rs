@@ -47,6 +47,7 @@ pub use service::{
     AppendHook, Builtins, Catalog, KeyBindings, LOG_ID, PluginOffer, builtin_actions,
 };
 pub use settings::{
-    PluginSettings, SEED_FILL, SEED_FILL_DEFAULT, SEED_FILL_RANGE, TomlSettings, local_key,
-    seed_fill, setting_id, valid_plugin,
+    MAX_PER_TURN, MAX_PER_TURN_DEFAULT, MAX_PER_TURN_RANGE, PluginSettings, SEED_FILL,
+    SEED_FILL_DEFAULT, SEED_FILL_RANGE, TomlSettings, local_key, max_per_turn, seed_fill,
+    setting_id, valid_plugin,
 };

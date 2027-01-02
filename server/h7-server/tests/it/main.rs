@@ -19,6 +19,7 @@ mod boot;
 mod catalog_e2e;
 mod check_equals_start;
 mod clients;
+mod context_tools;
 mod core_tools;
 mod debug;
 mod default_plugins;

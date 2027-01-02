@@ -3262,7 +3262,7 @@ end
 --
 -- H7 0.6's harness is H7Test.new, H7Test.Error, the matchers but
 -- toMatchSnapshot, and these harness members: Start, Stub, Command, Key,
--- Invoke, Hook, Health, CallTool, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
+-- Invoke, Hook, Health, CallTool, Search, Fetch, Emit, Advance, Now, Calls, Refused, Node, Panel, Mount, Accent,
 -- Status, Log, Notices, Reload, SetSetting, Options, Press, Change, Submit,
 -- Intents, Replies, Answer, Page, Complete, Close, EndSession, Workspace,
 -- Consent, LastRefusal, ExpectRefusal and Effects. The other members (windows, sessions, mocks...) were
@@ -3839,6 +3839,21 @@ declare extern type H7TestHarness with
 	--- with h7/unavailable.
 	--- @since 3.1
 	function CallTool(self, name: string, input: { [string]: any }?, thread: string?): (string, boolean)
+	--- Search one of the plugin's context sources ([context.<source>],
+	--- Context:Provide) with query, as a client or the agent would, and
+	--- return its choices: { Id, Label, Detail?, Group?, Keywords } each, at
+	--- most 50. A lazy plugin wakes first. A provider that fails gives none
+	--- and its log says why; one that takes longer than 1 s fails with
+	--- h7/context_timeout.
+	--- @since 3.1
+	function Search(self, source: string, query: string?, thread: string?): { { Id: string, Label: string, Detail: string?, Group: string?, Keywords: { string } } }
+	--- Fetch one item from one of the plugin's context sources, as a
+	--- client or the agent would: { Source, Id, Kind, Title, Text,
+	--- Truncated }. The text is cut at 64 KB, with Truncated set. A
+	--- provider that fails fails with h7/context_failed,
+	--- and one that takes longer than 5 s with h7/context_timeout.
+	--- @since 3.1
+	function Fetch(self, source: string, id: string, thread: string?): { Source: string, Id: string, Kind: string, Title: string, Text: string, Truncated: boolean }
 	--- Send a service event to every subscriber: how many it reached. An
 	--- event with one field is that field's value. Given a thread
 	--- (thread/<id>) and a log kind (text or thread.text) instead, append

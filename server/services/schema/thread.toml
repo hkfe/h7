@@ -8,7 +8,7 @@
 [service]
 name = "Thread"
 key = "thread"
-version = "1.9.0"
+version = "1.10.0"
 doc = "One thread: messages, turns, tools, approvals, subagents."
 
 [enums.TurnStatus]
@@ -538,6 +538,12 @@ doc = "A context chip was removed or sent."
 visibility = "replicated"
 log = true
 fields = { id = { n = 1, type = "string" } }
+
+[events.context_pulled]
+doc = "An item the agent fetched from a context source through H7's context tools (plugin API v3 23.3). The entry carries the plugin taint: its text is the provider's output."
+visibility = "server-only"
+log = true
+fields = { source = { n = 1, type = "string", doc = "The source's id, <plugin>.<name>." }, plugin = { n = 2, type = "string", doc = "The provider: the entry's taint is plugin:<plugin>." }, id = { n = 3, type = "string" }, kind = { n = 4, type = "string" }, title = { n = 5, type = "string" }, text = { n = 6, type = "string", doc = "At most 64 KB." }, truncated = { n = 7, type = "bool" } }
 
 [events.closed]
 doc = "The thread was closed."

@@ -10,7 +10,8 @@
 //!   the thread the path names ([`super::auth`]).
 //! - `tools/list` lists the thread's plugin tools as `<plugin>_<tool>`
 //!   (the MCP server is `h7`, so Claude shows `mcp__h7__<plugin>_<tool>`),
-//!   and H7's core tools as `h7_<tool>` (`super::core_tools`).
+//!   and H7's core and context tools as `h7_<tool>` (`super::core_tools`,
+//!   `super::context_tools`).
 //!   `tools/call` passes the gate when the session's backend lets H7 see
 //!   only the calls it asks about, then runs the tool through `svc/tools`.
 
@@ -19,6 +20,7 @@ use std::time::Duration;
 
 use h7_backend_contract::Reach;
 use h7_errors::Coded;
+use h7_kernel::Address;
 use h7_threads::msg::Gated;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -353,7 +355,7 @@ async fn call(state: &State, grant: &Grant, method: &str, params: &Value) -> Ans
         "initialize" => Ok(initialize(params)),
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let tools = listed(state).await?;
+            let tools = listed(state, Some(&grant.thread)).await?;
             let described: Vec<Value> = tools.iter().map(Listed::describe).collect();
             Ok(json!({"tools": described}))
         }
@@ -405,10 +407,17 @@ pub fn mcp_name(h7: &str) -> Option<String> {
         .then(|| format!("{plugin}_{tool}"))
 }
 
-/// The thread's plugin tools: every `<plugin>.<tool>` the source lists,
-/// H7's core tools among them when it is a `WithCore`.
-async fn listed(state: &State) -> Result<Vec<Listed>, (i64, String)> {
-    let tools = (state.tools.list().await).map_err(|e| (INTERNAL_ERROR, said(&e)))?;
+/// The thread's plugin tools: every `<plugin>.<tool>` the source lists
+/// for `thread`, H7's core and context tools among them when it is a
+/// `WithCore` or a `WithContext`. Without a thread the tools are listed
+/// as [`super::ToolSource::list`] gives them: the same names, read with
+/// no call to another service, which is all a call needs.
+async fn listed(state: &State, thread: Option<&Address>) -> Result<Vec<Listed>, (i64, String)> {
+    let listed = match thread {
+        Some(thread) => state.tools.list_for(thread).await,
+        None => state.tools.list().await,
+    };
+    let tools = listed.map_err(|e| (INTERNAL_ERROR, said(&e)))?;
     Ok(tools
         .into_iter()
         .filter_map(|t| {
@@ -460,7 +469,9 @@ async fn tools_call(state: &State, grant: &Grant, params: &Value) -> Answer {
             return Err((INVALID_PARAMS, String::from("arguments is a JSON object")));
         }
     };
-    let tools = listed(state).await?;
+    // Only the name is looked up: the descriptions, which read the
+    // context sources, are for `tools/list`.
+    let tools = listed(state, None).await?;
     let Some(tool) = tools.into_iter().find(|t| t.mcp == name) else {
         return Err((INVALID_PARAMS, format!("no tool {name}")));
     };

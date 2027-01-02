@@ -453,6 +453,8 @@ pub struct ThreadActor {
     pub(crate) continues: u32,
     /// The end of the running turn's agent text, for `turn.on_stop`.
     pub(crate) turn_text: String,
+    /// The context the agent fetched in the running turn.
+    pub(crate) pulled: crate::context::Pulled,
 }
 
 /// Told when a command goes to a backend that lacks the conversation
@@ -625,6 +627,7 @@ impl ThreadActor {
             turn_over: None,
             continues: 0,
             turn_text: String::new(),
+            pulled: crate::context::Pulled::default(),
         }
     }
 
@@ -687,7 +690,19 @@ impl ThreadActor {
         kind: &str,
         payload: Vec<u8>,
     ) -> Result<(), ActorFault> {
-        let entry = NewEntry::new(self.me.clone(), kind, Bytes::from(payload));
+        self.append_tainted(ctx, kind, payload, h7_kernel::taint::CLEAN)
+            .await
+    }
+
+    /// `append`, with the `taint::*` bits of where the payload came from.
+    pub(crate) async fn append_tainted(
+        &mut self,
+        ctx: &Ctx,
+        kind: &str,
+        payload: Vec<u8>,
+        taint: u32,
+    ) -> Result<(), ActorFault> {
+        let entry = NewEntry::new(self.me.clone(), kind, Bytes::from(payload)).with_taint(taint);
         // The request's id, so `h7 debug --cause` finds what it led to.
         let entry = match ctx.trace() {
             Some(cause) => entry.caused_by(cause),
@@ -2156,6 +2171,8 @@ impl ThreadActor {
             EventBody::Started { .. } if agent.is_none() => self.retell_pid(),
             EventBody::TurnStarted if agent.is_none() => {
                 self.turn_text.clear();
+                // The cap on pulled context is per turn.
+                self.pulled = crate::context::Pulled::default();
                 self.deps.tiers.tier(TierEvent::Busy {
                     thread: self.me.clone(),
                     busy: true,
@@ -2391,6 +2408,32 @@ impl ThreadActor {
         let body = match body.take::<GateTool>() {
             Ok(call) => {
                 let reply = self.gate_tool(ctx, call).await?;
+                if letter.kind == Kind::Call
+                    && let Err(e) = ctx.reply(&letter, Body::local(reply))
+                {
+                    tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
+                }
+                return Ok(());
+            }
+            Err(body) => body,
+        };
+        // Context the agent fetches through H7's context tools
+        // (`context.rs`): whether the turn has room, then the item.
+        let body = match body.take::<crate::context::PullRoom>() {
+            Ok(_) => {
+                let reply = self.pull_room().await;
+                if letter.kind == Kind::Call
+                    && let Err(e) = ctx.reply(&letter, Body::local(reply))
+                {
+                    tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
+                }
+                return Ok(());
+            }
+            Err(body) => body,
+        };
+        let body = match body.take::<crate::context::PullContext>() {
+            Ok(pull) => {
+                let reply = self.pull_context(ctx, pull).await?;
                 if letter.kind == Kind::Call
                     && let Err(e) = ctx.reply(&letter, Body::local(reply))
                 {

@@ -384,7 +384,14 @@ fn a_plugin_with_no_trigger_is_a_library_that_get_loads() {
 
 #[test]
 fn with_no_load_on_the_commands_keys_and_tools_are_the_triggers() {
-    let on = derived("p", ["wt", "usage"], ["jump"], ["status"], ["refresh"]);
+    let on = derived(
+        "p",
+        ["wt", "usage"],
+        ["jump"],
+        ["status"],
+        ["refresh"],
+        ["tickets"],
+    );
     assert_eq!(
         on,
         [
@@ -392,7 +399,8 @@ fn with_no_load_on_the_commands_keys_and_tools_are_the_triggers() {
             "command:usage",
             "key:p.jump",
             "tool:status",
-            "schedule:refresh"
+            "schedule:refresh",
+            "context:tickets"
         ]
     );
     let on: Vec<&str> = on.iter().map(String::as_str).collect();
@@ -404,6 +412,7 @@ fn with_no_load_on_the_commands_keys_and_tools_are_the_triggers() {
             Trigger::Key("p.jump".into()),
             Trigger::Tool("status".into()),
             Trigger::Schedule("refresh".into()),
+            Trigger::Context("tickets".into()),
         ])
     );
     let mut l = Lazy::default();
@@ -414,7 +423,7 @@ fn with_no_load_on_the_commands_keys_and_tools_are_the_triggers() {
         Some(&Cause::Trigger(Trigger::Key("p.jump".into())))
     );
     // A plugin that declares none of them stays a library.
-    let none = derived("p", [], [], [], []);
+    let none = derived("p", [], [], [], [], []);
     assert!(none.is_empty());
     assert_eq!(lazy(&[]), Load::Library);
     // A forced scope still wins over derived triggers.
@@ -561,5 +570,36 @@ fn a_job_coming_due_loads_only_its_own_plugin() {
     assert_eq!(
         Cause::Trigger(Trigger::Schedule("refresh".into())).to_string(),
         "schedule:refresh"
+    );
+}
+
+#[test]
+fn a_context_source_searched_loads_only_its_own_plugin() {
+    let mut l = Lazy::default();
+    l.add("a", lazy(&["context:tickets"]));
+    l.add("b", lazy(&["context:tickets"]));
+    let asked = |plugin| Happening::Context {
+        plugin,
+        source: "tickets",
+    };
+    assert_eq!(l.fire(&asked("b")), ["b"]);
+    assert_eq!(
+        l.cause("b"),
+        Some(&Cause::Trigger(Trigger::Context("tickets".into())))
+    );
+    assert!(
+        l.fire(&Happening::Context {
+            plugin: "a",
+            source: "docs"
+        })
+        .is_empty()
+    );
+    assert_eq!(
+        Trigger::parse("context:tickets"),
+        Ok(Trigger::Context("tickets".into()))
+    );
+    assert_eq!(
+        Cause::Trigger(Trigger::Context("tickets".into())).to_string(),
+        "context:tickets"
     );
 }

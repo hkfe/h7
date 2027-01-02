@@ -15,7 +15,9 @@
 //!   (`h7_plugin_new` on the wire). The `api` backend's native tool list
 //!   does not have them yet: h7-server builds no `PluginToolSource` for
 //!   it. When one is built server side, it should be built on
-//!   [`WithCore`] so both lists stay the same.
+//!   [`WithCore`] and `super::context_tools::WithContext` so both lists
+//!   stay the same. Its adapter must hold the thread and list with
+//!   `ToolSource::list_for`: `PluginToolSource::list` names no thread.
 //! - **Gate.** A core tool call is a tool call of the thread like any
 //!   plugin tool's: the endpoint gates it on an `asked` backend, and the
 //!   backend's own request on an `all` backend. None is asked twice.
@@ -263,6 +265,18 @@ impl ToolSource for WithCore {
         Box::pin(async move {
             let mut tools = infos(&self.core.owner);
             let inner = self.inner.list().await?;
+            tools.extend(inner.into_iter().filter(|t| !is_core(&t.name)));
+            Ok(tools)
+        })
+    }
+
+    fn list_for<'a>(
+        &'a self,
+        thread: &'a Address,
+    ) -> BoxFuture<'a, Result<Vec<t::ToolInfo>, McpError>> {
+        Box::pin(async move {
+            let mut tools = infos(&self.core.owner);
+            let inner = self.inner.list_for(thread).await?;
             tools.extend(inner.into_iter().filter(|t| !is_core(&t.name)));
             Ok(tools)
         })

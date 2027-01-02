@@ -366,6 +366,7 @@ pub fn start_asking(
         tools: Arc::default(),
         health: Arc::default(),
         jobs: Arc::default(),
+        context: Arc::default(),
         threads: Default::default(),
     });
     kernel.register_with(

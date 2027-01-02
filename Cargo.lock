@@ -1810,6 +1810,7 @@ dependencies = [
  "h7-services-host",
  "h7-statetree",
  "h7-store",
+ "h7-svc-context",
  "h7-svc-schedule",
  "h7-svc-secrets",
  "h7-svc-tools",
@@ -1855,12 +1856,14 @@ dependencies = [
 name = "h7-server"
 version = "0.6.1"
 dependencies = [
+ "anthropic",
  "blake3",
  "bytes",
  "futures-util",
  "getrandom 0.4.4",
  "h7-accounts",
  "h7-backend-acp",
+ "h7-backend-api",
  "h7-backend-claude",
  "h7-backend-codex",
  "h7-backend-contract",
@@ -1885,6 +1888,7 @@ dependencies = [
  "h7-svc-backends",
  "h7-svc-catalog",
  "h7-svc-config",
+ "h7-svc-context",
  "h7-svc-exec",
  "h7-svc-files",
  "h7-svc-git",
@@ -2152,6 +2156,17 @@ dependencies = [
  "prost",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "h7-svc-context"
+version = "0.6.1"
+dependencies = [
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "prost",
+ "tokio",
 ]
 
 [[package]]

@@ -35,6 +35,7 @@ Their calls go to H7, and each needs a scope, listed under Permissions on its pa
 | [Catalog](catalog.md) | 1.8.0 | What a person can pick: providers, models, their options, commands, settings |
 | [Commands](commands.md) | 1.5.0 | H7's built-in commands (spec 12): /help /quit /version /account /plugin /log /explain, the catalog's /model /mode /effort /backend (contract spec 6.5), and `stop` and `update_ready` (h7 stop, h7 update). They run on the server, so every client gets the same commands, help text and coded errors. Each command needs its own tool too: /plugin the plugins tools, /log `logs:read`, /explain `problems:read`, /account `accounts:use`, `stop` and `update_ready` `server:stop`. |
 | [Config](config.md) | 1.0.0 | H7's effective configuration and plugin settings. |
+| [Context](context.md) | 1.0.0 | Sources of context that plugins provide, searched and fetched by clients and the agent. |
 | [Exec](exec.md) | 1.0.0 | Runs programs the grant allows. |
 | [Files](files.md) | 1.0.0 | Reads and writes files in the caller's workspace. |
 | [Git](git.md) | 1.0.0 | Git status and worktrees in the caller's workspace. |

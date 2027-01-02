@@ -6,9 +6,9 @@
 //! draws, or a tool the agent first calls. `eager = true` loads it at
 //! start, and so does declaring a scope that forces it (a hook scope: a
 //! guard must never be missed). With no `[load] on`, its triggers are
-//! [`derived`] from the commands, keys, tools and jobs it declares (plugin
-//! API v3 12, 23.5). A plugin with none of these is a library, loaded when
-//! a dependent calls `Plugins:Get`.
+//! [`derived`] from the commands, keys, tools, jobs and context sources it
+//! declares (plugin API v3 12, 23.5, 23.3). A plugin with none of these is
+//! a library, loaded when a dependent calls `Plugins:Get`.
 //!
 //! [`plan`] turns a manifest's `[load]` into a [`Load`]. [`Lazy`] holds
 //! every plugin's state: [`Lazy::start`] names the eager ones,
@@ -90,6 +90,10 @@ pub enum Trigger {
     /// `schedule:refresh`: one of its jobs comes due (plugin API v3 23.5).
     /// Job names are the plugin's own, so it matches the owner's job only.
     Schedule(String),
+    /// `context:tickets`: one of its context sources is first searched or
+    /// fetched (plugin API v3 23.3). Source names are the plugin's own, so
+    /// it matches the owner's source only.
+    Context(String),
 }
 
 /// Why a `[load] on` entry is not a trigger.
@@ -130,7 +134,7 @@ pub enum TriggerError {
     },
     /// A kind H7 does not know.
     #[error(
-        "{kind} is not a trigger kind: command, key, event, file, folder, row, tool or schedule"
+        "{kind} is not a trigger kind: command, key, event, file, folder, row, tool, schedule or context"
     )]
     UnknownKind {
         /// The kind as written.
@@ -199,6 +203,7 @@ impl Trigger {
             "row" => Trigger::Row(value),
             "tool" => Trigger::Tool(value),
             "schedule" => Trigger::Schedule(value),
+            "context" => Trigger::Context(value),
             _ => {
                 return Err(TriggerError::UnknownKind { kind: kind.into() });
             }
@@ -219,6 +224,9 @@ impl Trigger {
             (Trigger::Tool(a), Happening::Tool { plugin, tool }) => owner == *plugin && a == tool,
             (Trigger::Schedule(a), Happening::Schedule { plugin, job }) => {
                 owner == *plugin && a == job
+            }
+            (Trigger::Context(a), Happening::Context { plugin, source }) => {
+                owner == *plugin && a == source
             }
             (Trigger::File(glob), Happening::Opened(folder)) => {
                 at_root(folder, glob)
@@ -241,6 +249,7 @@ impl fmt::Display for Trigger {
             Trigger::Row(v) => ("row", v),
             Trigger::Tool(v) => ("tool", v),
             Trigger::Schedule(v) => ("schedule", v),
+            Trigger::Context(v) => ("context", v),
         };
         write!(f, "{kind}:{value}")
     }
@@ -264,6 +273,8 @@ pub enum Happening<'a> {
     Tool { plugin: &'a str, tool: &'a str },
     /// The job `job` of `plugin` came due.
     Schedule { plugin: &'a str, job: &'a str },
+    /// A client or the agent searched or fetched `source` of `plugin`.
+    Context { plugin: &'a str, source: &'a str },
 }
 
 /// Why a plugin loads at start.
@@ -329,15 +340,17 @@ pub fn plan(
 }
 
 /// The `[load] on` of a plugin that writes none (plugin API v3 12): a
-/// trigger for each command, key action, tool and job it declares, in
-/// that order, as `plan` reads them. Commands, tools and jobs are named
-/// as in the manifest; actions are its own, `<owner>.<action>`.
+/// trigger for each command, key action, tool, job and context source it
+/// declares, in that order, as `plan` reads them. Commands, tools, jobs
+/// and sources are named as in the manifest; actions are its own,
+/// `<owner>.<action>`.
 pub fn derived<'a>(
     owner: &str,
     commands: impl IntoIterator<Item = &'a str>,
     actions: impl IntoIterator<Item = &'a str>,
     tools: impl IntoIterator<Item = &'a str>,
     jobs: impl IntoIterator<Item = &'a str>,
+    sources: impl IntoIterator<Item = &'a str>,
 ) -> Vec<String> {
     let mut on: Vec<String> = (commands.into_iter())
         .map(|c| format!("command:{c}"))
@@ -345,6 +358,7 @@ pub fn derived<'a>(
     on.extend(actions.into_iter().map(|a| format!("key:{owner}.{a}")));
     on.extend(tools.into_iter().map(|t| format!("tool:{t}")));
     on.extend(jobs.into_iter().map(|j| format!("schedule:{j}")));
+    on.extend(sources.into_iter().map(|s| format!("context:{s}")));
     on
 }
 

@@ -950,7 +950,7 @@ impl NoteOpts {
 }
 
 /// One `Choice` table: `{ Id, Label, Detail?, Group?, Keywords? }`.
-fn choice_of(what: &str, item: &Table) -> mlua::Result<i::AskChoice> {
+pub(crate) fn choice_of(what: &str, item: &Table) -> mlua::Result<i::AskChoice> {
     let keywords: Option<Vec<String>> = field(item, "Choice", "Keywords")?;
     let keywords = keywords.unwrap_or_default();
     if keywords.len() > MAX_KEYWORDS {

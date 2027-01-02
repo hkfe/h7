@@ -526,6 +526,37 @@ fn tool_results_carry_the_backends_taint() {
 }
 
 #[test]
+fn a_context_fetch_result_carries_the_plugin_taint() {
+    let mut m = mirror();
+    for (n, name) in [
+        "mcp__h7__h7_context_fetch",
+        "h7.context_fetch",
+        "mcp__h7__notes_search",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("c{n}");
+        m.route(BackendEvent::main(EventBody::ToolCall {
+            id: id.clone(),
+            name: name.into(),
+            input: json!({}),
+        }));
+        let out = m.route(BackendEvent::main(EventBody::ToolResult {
+            id,
+            output: "+fn pulled() {}".into(),
+            is_error: false,
+        }));
+        let want = if name.ends_with("notes_search") {
+            taint::CLEAN
+        } else {
+            taint::PLUGIN
+        };
+        assert_eq!(logs(&out)[0].2, want, "{name}");
+    }
+}
+
+#[test]
 fn ids_that_are_not_address_segments_are_hashed() {
     assert_eq!(agent_segment(&id("toolu_01AbC-x.y~z")), "toolu_01AbC-x.y~z");
     let odd = agent_segment(&id("a/b c"));

@@ -50,7 +50,12 @@ pub struct ApiConfig {
     pub system: Option<String>,
     pub tools: Vec<ApiTool>,
     /// The thread's plugin tools, which H7 runs itself and gates each call
-    /// of (plugin API v3 14.1). `None` offers none.
+    /// of (plugin API v3 14.1). H7's own agent tools should come in the
+    /// same list under the name `h7` (`h7.context_fetch`, 23.3, offered as
+    /// `h7_context_fetch`), but h7-server builds no such list yet. The
+    /// adapter that builds it must hold the thread and list with the MCP
+    /// source's `list_for`: [`PluginToolSource::list`] names no thread, so
+    /// the context tools would name no source. `None` offers none.
     pub plugins: Option<Arc<dyn PluginToolSource>>,
     pub retries: u32,
     pub backoff: Duration,

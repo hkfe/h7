@@ -229,7 +229,8 @@ async fn every_schema_service_answers_a_paired_client_on_a_running_server() {
 }
 
 /// H7's own settings follow the catalog's rules, so none is left out, and
-/// the thinking summary, reduced motion and seed fill are among them.
+/// the thinking summary, reduced motion, seed fill and the context cap
+/// are among them.
 #[test]
 fn the_builtin_settings_are_published_whole() {
     use h7_server::systems::services::{MOTION_REDUCED, THINKING_SUMMARY, builtins};
@@ -252,6 +253,18 @@ fn the_builtin_settings_are_published_whole() {
     assert_eq!(fill.kind, OptionKind::Number as i32);
     assert_eq!(fill.default.as_deref(), Some("0.8"));
     assert!(!kept.iter().any(|o| o.id == "claude_session_file"));
+    // Plugin API v3 23.3: the context cap is a number a thread may set.
+    let cap = kept
+        .iter()
+        .find(|o| o.id == "context/max_per_turn")
+        .unwrap();
+    assert_eq!(cap.kind, OptionKind::Number as i32);
+    assert_eq!(cap.default.as_deref(), Some("16"));
+    assert!(
+        cap.layers
+            .iter()
+            .any(|l| l.layer == h7_services_api::pb::catalog::SettingLayer::Thread as i32)
+    );
 }
 
 /// A window that follows the tree sees a notice when it is raised, and sees

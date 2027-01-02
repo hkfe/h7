@@ -1355,6 +1355,16 @@ impl Catalog {
         Ok(self.book().await?.seed_fill())
     }
 
+    /// The `context/max_per_turn` setting for `thread` (an address,
+    /// plugin API v3 23.3): its own value, else the global one, else the
+    /// default. It reads the book and never waits for the write lock.
+    pub async fn max_per_turn(&self, thread: &str) -> Result<u32, ServiceError> {
+        let key = thread
+            .parse::<Address>()
+            .map_or_else(|_| thread.to_owned(), |a| a.to_string());
+        Ok(self.book().await?.max_per_turn(&key))
+    }
+
     /// The thread names the route it runs or waits for (routes spec 6.5):
     /// `Selection` takes its provider, model and account. The options are
     /// kept while the provider and model stay; a mode or effort given

@@ -11,7 +11,8 @@
 //!   the thread, every `<plugin>.<tool>` in `svc/tools`; `tools/call`
 //!   runs one through `svc/tools` ([`ToolSource`]). H7's own agent tools
 //!   (`h7.plugin_new` and the rest) are listed and run beside them
-//!   ([`core_tools`]).
+//!   ([`core_tools`]), and so are its context tools (`h7.context_search`
+//!   and the rest, [`context_tools`]).
 //! - **Approval.** On a backend whose `tool_check` coverage is `asked`,
 //!   every call passes the thread's gate as a tool call of the thread
 //!   ([`ToolGate`]), which reuses the decision when the backend asked
@@ -24,6 +25,7 @@
 //! its CLI.
 
 pub mod auth;
+pub mod context_tools;
 pub mod core_tools;
 pub mod server;
 
@@ -54,7 +56,8 @@ pub enum McpError {
     /// The letter to `svc/tools` was refused or got no reply in time.
     #[error(transparent)]
     Call(#[from] SystemError),
-    /// `svc/tools` answered with its own coded error.
+    /// `svc/tools`, `svc/context` or the thread answered with its own
+    /// coded error.
     #[error("{message}")]
     Tools { code: String, message: String },
     /// `svc/tools` gave an answer that is empty or does not decode.
@@ -64,7 +67,8 @@ pub enum McpError {
         #[source]
         source: Option<prost::DecodeError>,
     },
-    /// The node's address has no `system/mcp` or `svc/tools` under it.
+    /// The node's address has no `system/mcp`, `svc/tools` or
+    /// `svc/context` under it.
     #[error("the MCP endpoint has no address on this node")]
     NoAddress,
     /// The OS gave no random bytes for a session token.
@@ -120,6 +124,14 @@ impl Coded for McpError {
 pub trait ToolSource: Send + Sync + 'static {
     /// Every registered tool; an error is said to the client.
     fn list(&self) -> BoxFuture<'_, Result<Vec<t::ToolInfo>, McpError>>;
+    /// The tools as listed for `thread`: [`ToolSource::list`] unless a
+    /// source describes its tools by what the thread can reach.
+    fn list_for<'a>(
+        &'a self,
+        _thread: &'a Address,
+    ) -> BoxFuture<'a, Result<Vec<t::ToolInfo>, McpError>> {
+        self.list()
+    }
     /// Runs `name` (`<plugin>.<tool>`) with `input_json` for `thread`:
     /// the output and whether it is an error.
     fn invoke<'a>(
@@ -240,30 +252,43 @@ pub struct NodeTools {
 
 impl NodeTools {
     async fn call(&self, method: &str, args: Vec<u8>, wait: Duration) -> Result<Vec<u8>, McpError> {
-        let call = pb::common::Call {
-            target: Some(pb::common::call::Target::Method(method.to_owned())),
-            args,
-        };
-        let body = Body::wire(call.encode_to_vec());
-        let got = self.caller.call(&self.at, body, self.grant.clone(), wait);
-        let got = got.await?;
-        let reply = match got.take::<pb::common::Reply>() {
-            Ok(reply) => reply,
-            Err(body) => {
-                let bytes = body
-                    .as_wire()
-                    .ok_or_else(|| McpError::bad_reply("no answer"))?;
-                pb::common::Reply::decode(bytes.as_ref()).map_err(McpError::undecoded)?
-            }
-        };
-        match reply.result {
-            Some(pb::common::reply::Result::Ok(bytes)) => Ok(bytes),
-            Some(pb::common::reply::Result::Error(e)) => Err(McpError::Tools {
-                code: e.code,
-                message: e.message,
-            }),
-            None => Err(McpError::bad_reply("an empty answer")),
+        service_call(&self.caller, &self.at, &self.grant, method, args, wait).await
+    }
+}
+
+/// Calls `method` of the service at `at` with `args`: the answer's bytes,
+/// or the service's coded error.
+pub(crate) async fn service_call(
+    caller: &Caller,
+    at: &Address,
+    grant: &Grant,
+    method: &str,
+    args: Vec<u8>,
+    wait: Duration,
+) -> Result<Vec<u8>, McpError> {
+    let call = pb::common::Call {
+        target: Some(pb::common::call::Target::Method(method.to_owned())),
+        args,
+    };
+    let body = Body::wire(call.encode_to_vec());
+    let got = caller.call(at, body, grant.clone(), wait);
+    let got = got.await?;
+    let reply = match got.take::<pb::common::Reply>() {
+        Ok(reply) => reply,
+        Err(body) => {
+            let bytes = body
+                .as_wire()
+                .ok_or_else(|| McpError::bad_reply("no answer"))?;
+            pb::common::Reply::decode(bytes.as_ref()).map_err(McpError::undecoded)?
         }
+    };
+    match reply.result {
+        Some(pb::common::reply::Result::Ok(bytes)) => Ok(bytes),
+        Some(pb::common::reply::Result::Error(e)) => Err(McpError::Tools {
+            code: e.code,
+            message: e.message,
+        }),
+        None => Err(McpError::bad_reply("an empty answer")),
     }
 }
 

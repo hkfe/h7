@@ -17,7 +17,7 @@ use h7_services_host::own_log::read_all;
 use h7_services_host::testing::{FakeOutbound, TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
 use h7_store::store::Store;
-use h7_svc_catalog::{Builtins, Catalog, PluginOffer, TomlSettings};
+use h7_svc_catalog::{Builtins, Catalog, MAX_PER_TURN, PluginOffer, TomlSettings, max_per_turn};
 use prost::Message;
 
 const T1: &str = "h7://you/laptop/thread/t1";
@@ -49,12 +49,17 @@ fn layer(l: SettingLayer, value: Option<&str>) -> LayerValue {
 /// Claude with two models, and the plugin notes: `style` a thread may
 /// set, `days` it may not.
 async fn fixture() -> Fixture {
+    fixture_with(Builtins::default()).await
+}
+
+/// [`fixture`], with H7's own `builtins`.
+async fn fixture_with(builtins: Builtins) -> Fixture {
     let env = TestEnv::new();
     let store = env.store();
     let svc = Catalog::new(
         &env.node,
         Arc::clone(&store),
-        Builtins::default(),
+        builtins,
         Arc::new(TomlSettings::new(env.home())),
         None,
     )
@@ -336,4 +341,31 @@ async fn reset_clears_one_layer() {
         .unwrap();
     assert_eq!(f.options(T1).await.get(STYLE), None);
     assert_eq!(f.setting(STYLE).await.value.as_deref(), Some("long"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_context_cap_reads_the_thread_then_the_global_value() {
+    let f = fixture_with(Builtins {
+        commands: Vec::new(),
+        settings: vec![max_per_turn()],
+    })
+    .await;
+    f.follow(T1, "opus").await;
+    f.follow(T2, "opus").await;
+    assert_eq!(f.svc.max_per_turn(T1).await.unwrap(), 16, "the default");
+    for bad in ["0", "257", "2.5", "many"] {
+        let e = f.set(set(MAX_PER_TURN, bad, None, None)).await.unwrap_err();
+        assert_eq!(e, "h7/catalog_bad_value", "{bad:?}");
+    }
+    f.set(set(MAX_PER_TURN, "4", None, None)).await.unwrap();
+    f.set(set(
+        MAX_PER_TURN,
+        "32",
+        Some(SettingLayer::Thread),
+        Some(T1),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(f.svc.max_per_turn(T1).await.unwrap(), 32);
+    assert_eq!(f.svc.max_per_turn(T2).await.unwrap(), 4);
 }
