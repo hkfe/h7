@@ -103,7 +103,7 @@ program = "claude"
 min_version = "2.1.346"
 checked_version = "2.1.356"
 version_args = ["--version"]
-hint = "Install Claude Code: npm install -g @anthropic-ai/claude-code"
+hint = "Install Claude Code, or update it: npm install -g @anthropic-ai/claude-code@latest"
 # What a Claude Code session sets for the programs it runs. A claude that
 # sees them acts as if it were nested in that session, or reaches its
 # messaging socket with its token. Every other CLAUDE_CODE_* variable is a
