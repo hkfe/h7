@@ -328,6 +328,19 @@ class InstallTest(InstallCase):
         self.assertNotIn("\x1b[38", done.stdout)
         self.assertIn("\u256d", done.stdout)
 
+    def test_the_summary_names_the_agent_clis_found(self):
+        # H7 installs no agent CLI: the summary says which it found on the PATH.
+        tools = self.root / "tools"
+        tools.mkdir()
+        fake = tools / ("claude.cmd" if WINDOWS else "claude")
+        fake.write_text("@echo 2.1.356\r\n" if WINDOWS else "#!/bin/sh\necho 2.1.356\n", encoding="utf-8")
+        fake.chmod(0o755)
+        env = dict(self.env, PATH=str(tools) + os.pathsep + self.env.get("PATH", ""))
+        done = self.run_script(*self.args("--yes", "--dir", str(self.home), "--no-path"), env=env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertRegex(done.stdout, r"agents\s+claude")
+        self.assertNotIn("none found", done.stdout)
+
     def test_uninstall(self):
         done = self.run_script(*self.args("--yes", "--dir", str(self.home), "--no-path"))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
