@@ -152,9 +152,9 @@ export function setStatusSegment(set: (node: string, type: string, prop: string,
   set(at, "Mount", "target", thread)
   set(at, "Mount", "nodes", [
     n({ path: "", depth: 0, component: C.ROW }),
-    n({ path: "0", depth: 1, component: C.TEXT, text: "━───── 23%", tone: "normal" }),
+    n({ path: "0", depth: 1, component: C.TEXT, text: "context 23%", tone: "normal" }),
     n({ path: "1", depth: 1, component: C.TEXT, text: "$0.38", tone: "normal" }),
-    n({ path: "2", depth: 1, component: C.TEXT, text: "5h 97%", tone: "warn" }),
-    n({ path: "3", depth: 1, component: C.TEXT, text: "week 83%", tone: "normal" }),
+    n({ path: "2", depth: 1, component: C.TEXT, text: "5h limit 97%", tone: "warn" }),
+    n({ path: "3", depth: 1, component: C.TEXT, text: "week limit 83%", tone: "normal" }),
   ])
 }

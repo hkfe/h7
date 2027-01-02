@@ -159,7 +159,7 @@ id = "P-STATUS-03"
 area = "status"
 given = "a reopened chat with no context window known"
 when = "open"
-then = "`12k context` instead of a meter"
+then = "`context 12k` instead of a percentage"
 status = "done"
 prs = [811]
 
@@ -167,9 +167,9 @@ prs = [811]
 id = "P-STATUS-04"
 area = "status"
 new = true
-given = "`Session.Limits` at 0.82 / 0.96 / limited"
+given = "`Session.Limits` at 0.5 / 0.82 / 0.96 / limited"
 when = "it changes"
-then = "`5h 82%` / the same in warn / `limited · resets 14:05`"
+then = "nothing / `5h limit 82%` / the same in warn / `limit reached, resets 14:05`"
 status = "done"
 prs = [811]
 

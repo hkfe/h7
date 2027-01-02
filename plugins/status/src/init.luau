@@ -1,7 +1,7 @@
 --!strict
 -- status: each thread's context, cost and usage limits in the status line,
 --
---   ━───── 21%  $1.84  5h 42%  week 18%
+--   context 21%  $1.84  week limit 83%
 --
 -- one status segment per thread, targeted at it, so a window shows the
 -- one of the thread it shows. It is drawn from the thread's typed events
