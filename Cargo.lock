@@ -2160,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "h7-svc-context"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "h7-kernel",
  "h7-services-api",
