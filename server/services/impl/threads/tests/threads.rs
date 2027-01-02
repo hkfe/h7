@@ -4,7 +4,7 @@ use h7_services_api::pb::{thread as t, threads as th};
 use h7_services_host::Hosted;
 use h7_services_host::testing::{FakeOutbound, TestEnv, collect, unary};
 use h7_store::log::NewEntry;
-use h7_svc_threads::{Summaries, Summary, Threads};
+use h7_svc_threads::{Folders, Summaries, Summary, Threads};
 use h7_warden::{PathAccess, Paths};
 use prost::Message;
 
@@ -566,4 +566,51 @@ async fn list_and_get_carry_the_summary_fields() {
     )
     .unwrap();
     assert_eq!(got.info.unwrap().title.as_deref(), Some("Fix the build"));
+}
+
+#[derive(Default)]
+struct Adopted(std::sync::Mutex<Vec<std::path::PathBuf>>);
+
+impl Folders for Adopted {
+    fn adopt(&self, folder: &std::path::Path) {
+        self.0.lock().unwrap().push(folder.to_path_buf());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_the_person_starts_names_its_folder_a_workspace() {
+    let env = TestEnv::new();
+    let adopted = std::sync::Arc::new(Adopted::default());
+    let svc = Threads::new(env.store())
+        .unwrap()
+        .with_folders(adopted.clone());
+    let out = FakeOutbound::answering(|_, _, _| Ok(t::InitReply {}.encode_to_vec()));
+    let req = th::CreateRequest {
+        title: None,
+        backend: "claude".into(),
+        model: None,
+        cwd: env.root().to_string_lossy().into_owned(),
+    };
+    // A plugin's call carries the workspace its folder is in: nothing to name.
+    let plugin = env.ctx_out(
+        "plugin/dispatch",
+        env.limits(h7_identity::Level::I1, &["threads:create"], false),
+        out.clone(),
+    );
+    unary(svc.dispatch(&plugin, "create", &req.encode_to_vec()))
+        .await
+        .unwrap();
+    assert!(adopted.0.lock().unwrap().is_empty());
+    // The person's window has no workspace: its folder becomes one.
+    let mut window = env.limits(h7_identity::Level::I0, &["threads:create"], false);
+    window.workspace = None;
+    let person = env.ctx_out("client/tui", window, out.clone());
+    unary(svc.dispatch(&person, "create", &req.encode_to_vec()))
+        .await
+        .unwrap();
+    assert_eq!(
+        adopted.0.lock().unwrap().as_slice(),
+        [env.root().to_path_buf()]
+    );
+    assert_eq!(out.calls().len(), 2);
 }
