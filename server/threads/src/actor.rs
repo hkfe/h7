@@ -2216,6 +2216,12 @@ impl ThreadActor {
             }
             // The call ran: a later request is another call.
             EventBody::ToolResult { id, .. } => self.decided.end(&id),
+            // A backend that asks only about some calls still shows each
+            // one: the agent-written plugins it may change are marked
+            // (plugin API v3 17.5).
+            EventBody::ToolCall { name, input, .. } => {
+                self.deps.tools.will_run(&self.me, &name, &input);
+            }
             _ => {}
         }
         Ok(())

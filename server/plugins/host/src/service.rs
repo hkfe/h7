@@ -946,6 +946,10 @@ async fn install(
     args: &[u8],
 ) -> Result<Vec<u8>, ServiceError> {
     let r: InstallRequest = decode(args)?;
+    // One name, one plugin: an agent-written one keeps its name.
+    if host.agent_book().plugins.contains_key(&r.name) {
+        return Err(coded(&crate::host::HostError::AgentTaken(r.name)));
+    }
     let wanted = r.version.as_deref().unwrap_or("*");
     let req = VersionReq::parse(wanted).map_err(|e| {
         ServiceError::new(

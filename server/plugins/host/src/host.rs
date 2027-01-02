@@ -160,13 +160,18 @@ pub enum HostError {
     NotAgent(String),
     #[error("the agent's plugin {name} cannot be installed: {why}")]
     AgentPlugin { name: String, why: &'static str },
+    #[error("{0} is a plugin the agent wrote")]
+    // h7-lint: allow(plain-error) the plugin's name, not a message
+    AgentTaken(String),
 }
 
 impl Coded for HostError {
     fn code(&self) -> Code {
         match self {
             HostError::Unknown(_) | HostError::NotAgent(_) => PLUGIN_UNKNOWN,
-            HostError::DevFolder { .. } | HostError::DevTaken { .. } => codes::BAD_ARGUMENT,
+            HostError::DevFolder { .. } | HostError::DevTaken { .. } | HostError::AgentTaken(_) => {
+                codes::BAD_ARGUMENT
+            }
             HostError::AgentPlugin { .. } => codes::PLUGIN_FOLDER,
             HostError::Kernel(KernelError::Cold { .. }) => codes::BUSY,
             HostError::Kernel(_)
@@ -195,6 +200,9 @@ impl Coded for HostError {
             }
             HostError::AgentPlugin { name, .. } => {
                 format!("fix it in plugins/dev/agent/{name}, then ask again")
+            }
+            HostError::AgentTaken(name) => {
+                format!("/plugin remove {name} removes the agent's plugin first")
             }
             HostError::DevTaken { name, .. } => format!(
                 "stop the other h7 plugin dev, or take {name} out of [plugins] dev in config.toml"
@@ -493,7 +501,7 @@ impl HostState {
 
     /// Sends the listings of the current specs to [`PluginHost::listings`]'s
     /// receivers, when they changed.
-    fn send_listings(&self) {
+    pub(crate) fn send_listings(&self) {
         let now: BTreeMap<String, Listing> = read(&self.shared.specs)
             .values()
             .map(|s| {
@@ -1841,6 +1849,10 @@ impl PluginHost {
             Ok(spec) => spec.name.clone(),
             Err(b) => b.name.clone(),
         };
+        // One name, one plugin: an agent-written one keeps its name.
+        if lock(&s.agents.book).plugins.contains_key(&name) {
+            return Err(HostError::AgentTaken(name));
+        }
         if let Some((other, Origin::Dev, _)) = s.source_of(&name) {
             return Err(HostError::DevTaken { name, dir: other });
         }
@@ -1969,6 +1981,17 @@ impl PluginHost {
         let _manage = s.manage.lock().await;
         // Removed, it has nothing to roll back to.
         s.fresh.forget(name);
+        // An agent-written plugin leaves its book (plugin API v3 17.5).
+        match self.forget_agent(name).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) => {
+                return Err(InstallError::Failed {
+                    name: name.to_string(),
+                    why: e.to_string(),
+                });
+            }
+        }
         let registry = |o: Origin| o == Origin::Registry;
         let spec = {
             let mut specs = write(&s.shared.specs);
@@ -2527,8 +2550,20 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
     }
     // The agent's plugins the person installed, each from its running
     // copy, with only the switches they turned on (plugin API v3 17.5).
+    // A name an installed or dev plugin has stays that plugin's.
     for (name, record) in &crate::probation::Book::load(home).plugins {
-        put(crate::probation::read_agent(home, name, record));
+        if specs.contains_key(name) || broken.contains_key(name) {
+            tracing::warn!(plugin = %name, "an agent plugin has the name of another plugin: it does not run");
+            continue;
+        }
+        match crate::probation::read_agent(home, name, record) {
+            Ok(spec) => {
+                specs.insert(name.clone(), spec);
+            }
+            Err(b) => {
+                broken.insert(name.clone(), *b);
+            }
+        }
     }
     // The set: API, H7 version, dependencies, conflicts, cycles.
     let origins: Vec<manifest::Origin> = specs

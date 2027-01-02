@@ -9,15 +9,16 @@ use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use h7_kernel::budget::RestartPolicy;
-use h7_plugins_host::host::PluginHost;
-use h7_plugins_host::probation::{self, Answered, DRY_RUN, INSTALL};
+use h7_plugins_host::probation::{self, Answered, DRY_RUN, DryRun, INSTALL};
 use h7_plugins_host::testing::{FakeIntentSink, fake_intent_sink};
 use h7_plugins_host::watch::{POLL, QUIET};
-use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::pb::common::{Call, Reply, call::Target, reply};
 use h7_services_api::pb::intents as i;
+use h7_services_api::pb::plugins::RemoveRequest;
 use h7_services_api::pb::prompt::ReplyRequest;
 use prost::Message;
 use serde_json::json;
@@ -25,8 +26,15 @@ use support::addr;
 
 const NAME: &str = "scribe";
 const SVC: &str = "h7://you/laptop/svc/plugins";
+/// Numbers the prompt desk's addresses: a test client's address takes
+/// one reply per kernel, so each answer comes from a new one.
+static DESKS: AtomicUsize = AtomicUsize::new(0);
+
 /// The prompt desk: the node's gateway, for a window.
-const DESK: &str = "h7://you/laptop/gateway/desk-1";
+fn desk() -> String {
+    let n = DESKS.fetch_add(1, Ordering::Relaxed);
+    format!("h7://you/laptop/gateway/desk-{n}")
+}
 
 const MANIFEST: &str = r#"schema = 4
 name = "scribe"
@@ -76,13 +84,24 @@ async fn host() -> (support::Host, Arc<FakeIntentSink>) {
     (h, sink)
 }
 
-/// Starts a request; its answer comes when someone answers the ask.
+/// The hash of the agent's files as they are now.
+fn hash_now(home: &Path) -> String {
+    let files = probation::read_files(&probation::source_dir(home, NAME)).unwrap();
+    probation::hash_of(&files)
+}
+
+/// Starts a request, with a dry run `trace` of the files as they are
+/// now; its answer comes when someone answers the ask.
 fn request(
-    host: &PluginHost,
+    h: &support::Host,
     trace: Option<&str>,
 ) -> tokio::task::JoinHandle<Result<Answered, h7_plugins_host::host::HostError>> {
-    let (host, trace) = (host.clone(), trace.map(String::from));
-    tokio::spawn(async move { host.request_install(NAME, trace).await })
+    let dry = trace.map(|t| DryRun {
+        trace: t.to_string(),
+        hash: hash_now(&h.home),
+    });
+    let host = h.host.clone();
+    tokio::spawn(async move { host.request_install(NAME, dry).await })
 }
 
 /// The `n`th agent install request sent, counting from 1.
@@ -114,12 +133,12 @@ fn answer(prompt: &str, ticked: &[&str]) -> Call {
 }
 
 async fn answer_from_window(h: &support::Host, ask: &i::Ask, ticked: &[&str]) {
-    support::call_from(&h.kernel, DESK, SVC, answer(&ask.prompt, ticked)).await;
+    support::call_from(&h.kernel, &desk(), SVC, answer(&ask.prompt, ticked)).await;
 }
 
 /// Installs the agent's plugin with `git:write` switched on, once it ran.
 async fn installed(h: &support::Host, sink: &FakeIntentSink) {
-    let req = request(&h.host, Some("0 calls held back"));
+    let req = request(h, Some("0 calls held back"));
     let ask = asked(sink, 1).await;
     answer_from_window(h, &ask, &[INSTALL, "git:write"]).await;
     let got = req.await.unwrap().unwrap();
@@ -132,7 +151,7 @@ async fn installed(h: &support::Host, sink: &FakeIntentSink) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_installs_with_only_the_switches_turned_on() {
     let (h, sink) = host().await;
-    let req = request(&h.host, Some("0 calls held back on thread/dry-run"));
+    let req = request(&h, Some("0 calls held back on thread/dry-run"));
     let ask = asked(&sink, 1).await;
     assert_eq!(ask.form, i::AskForm::Multi as i32);
     // Every risky scope is a switch; a dry run ran, so none is offered.
@@ -187,7 +206,7 @@ async fn a_request_installs_with_only_the_switches_turned_on() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_window_answers_a_request() {
     let (h, sink) = host().await;
-    let req = request(&h.host, Some("trace"));
+    let req = request(&h, Some("trace"));
     let ask = asked(&sink, 1).await;
     // A client that is not the prompt desk, and a plugin, cannot answer.
     let all = [INSTALL, "git:write", "git:remote"];
@@ -221,7 +240,7 @@ async fn an_agent_edit_waits_for_a_new_request_with_the_code_diff() {
     assert!(record.edited);
     assert_eq!(record.build, build);
 
-    let req = request(&h.host, Some("trace two"));
+    let req = request(&h, Some("trace two"));
     let ask = asked(&sink, 2).await;
     let q = &ask.question;
     assert!(q.contains("Code diff"), "{q}");
@@ -263,7 +282,7 @@ async fn after_keep_a_request_offers_the_dry_run_and_still_asks() {
     assert_eq!(starts(&h), 1, "a kept plugin's agent edit still waits");
 
     // No trace ran first: the request offers it.
-    let req = request(&h.host, None);
+    let req = request(&h, None);
     let ask = asked(&sink, 2).await;
     assert!(ids(&ask).contains(&DRY_RUN));
     assert!(ask.question.contains("+-- kept, then changed"));
@@ -272,7 +291,7 @@ async fn after_keep_a_request_offers_the_dry_run_and_still_asks() {
     assert_eq!(req.await.unwrap().unwrap(), Answered::DryRun);
     assert_eq!(starts(&h), 1);
 
-    let req = request(&h.host, Some("trace after keep"));
+    let req = request(&h, Some("trace after keep"));
     let ask = asked(&sink, 3).await;
     assert!(!ids(&ask).contains(&DRY_RUN));
     answer_from_window(&h, &ask, &[INSTALL]).await;
@@ -309,4 +328,109 @@ async fn keep_is_only_for_agent_plugins() {
         e.to_string().contains("not a plugin the agent wrote"),
         "{e}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dry_run_of_other_files_asks_nothing() {
+    let (h, sink) = host().await;
+    let dry = DryRun {
+        trace: "a trace of files since changed".into(),
+        hash: "not these files".into(),
+    };
+    let got = h.host.request_install(NAME, Some(dry)).await.unwrap();
+    assert_eq!(got, Answered::Changed);
+    let asks = (sink.sent().iter())
+        .filter(|(it, _)| it.ask.is_some())
+        .count();
+    assert_eq!(asks, 0, "nothing was asked");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keep_or_a_mark_made_while_the_person_reads_stays() {
+    let (h, sink) = host().await;
+    installed(&h, &sink).await;
+    let req = request(&h, Some("trace two"));
+    let ask = asked(&sink, 2).await;
+    // While the request is open: the person keeps it, and the agent's
+    // call marks it (its write may land after the install reads).
+    h.host.keep(NAME).await.unwrap();
+    let file = init(&h.home);
+    h.host
+        .agent_wrote("Edit", &json!({"file_path": file.to_string_lossy()}));
+    answer_from_window(&h, &ask, &[INSTALL]).await;
+    assert!(matches!(
+        req.await.unwrap().unwrap(),
+        Answered::Installed { .. }
+    ));
+    let record = h.host.agent_book().plugins[NAME].clone();
+    assert!(record.kept, "the keep stays");
+    assert!(record.edited, "the mark stays");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_no_clears_the_mark_and_the_refused_files_never_run() {
+    let (h, sink) = host().await;
+    installed(&h, &sink).await;
+    let file = init(&h.home);
+    h.host
+        .agent_wrote("Edit", &json!({"file_path": file.to_string_lossy()}));
+    append(&file, "-- refused change\n");
+    tokio::time::sleep(QUIET + POLL * 8).await;
+    let req = request(&h, Some("trace two"));
+    let ask = asked(&sink, 2).await;
+    answer_from_window(&h, &ask, &[]).await;
+    assert_eq!(req.await.unwrap().unwrap(), Answered::Refused);
+    let record = h.host.agent_book().plugins[NAME].clone();
+    assert!(!record.edited, "a no is an answer: the mark clears");
+    assert_eq!(record.refused, Some(hash_now(&h.home)));
+
+    // The same files touched again still do not run.
+    let same = std::fs::read(&file).unwrap();
+    std::fs::write(&file, same).unwrap();
+    tokio::time::sleep(QUIET + POLL * 8).await;
+    assert_eq!(starts(&h), 1, "the refused files never run");
+
+    // The person's own edit reloads.
+    append(&file, "-- changed by hand\n");
+    support::until("a reload", || (starts(&h) == 2).then_some(())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn remove_takes_an_agent_plugin_out() {
+    let (h, sink) = host().await;
+    installed(&h, &sink).await;
+    let remove = Call {
+        target: Some(Target::Method("remove".into())),
+        args: RemoveRequest { name: NAME.into() }.encode_to_vec(),
+    };
+    match support::call(&h.kernel, SVC, remove).await {
+        Reply {
+            result: Some(reply::Result::Ok(_)),
+            ..
+        } => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(h.host.spec(NAME).is_none());
+    assert!(!h.host.agent_book().plugins.contains_key(NAME));
+    assert!(!probation::Book::load(&h.home).plugins.contains_key(NAME));
+    assert!(!probation::builds_root(&h.home).join(NAME).exists());
+    // The agent's own folder stays.
+    assert!(
+        probation::source_dir(&h.home, NAME)
+            .join("plugin.toml")
+            .is_file()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_folder_cannot_take_an_agent_plugins_name() {
+    let (h, sink) = host().await;
+    installed(&h, &sink).await;
+    let other = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(other.path().join("src")).unwrap();
+    std::fs::write(other.path().join("plugin.toml"), MANIFEST).unwrap();
+    std::fs::write(other.path().join("src").join("init.luau"), "-- other\n").unwrap();
+    let e = h.host.dev_add(other.path()).await.unwrap_err();
+    assert!(e.to_string().contains("a plugin the agent wrote"), "{e}");
+    assert!((h.host.spec(NAME).unwrap().dir).starts_with(probation::builds_root(&h.home)));
 }

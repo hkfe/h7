@@ -24,8 +24,10 @@
 //!   one of the agent's plugins. The plugin host draws the request in the
 //!   person's window, never the agent ([`Installs`]). While the plugin is
 //!   on probation the dry run runs first and its trace is in the request;
-//!   once the person kept it, the request offers the dry run instead. An
-//!   install is recorded as a notice in the thread. No core tool answers
+//!   once the person kept it, the request offers the dry run instead. The
+//!   trace goes with the hash of the files it ran on: files changed since
+//!   are run again before the person is asked. An install is recorded as
+//!   a notice in the thread. No core tool answers
 //!   a prompt: only a window does.
 //!
 //! They are core, not a plugin: making and installing plugins is an
@@ -39,7 +41,7 @@ use h7_kernel::Address;
 use h7_kernel::store::BoxFuture;
 use h7_plugins_host::host::HostError;
 use h7_plugins_host::manifest;
-use h7_plugins_host::probation::{self, Answered};
+use h7_plugins_host::probation::{self, Answered, DryRun};
 use h7_services_api::pb::tools as t;
 use serde_json::{Value, json};
 
@@ -172,13 +174,12 @@ pub trait Installs: Send + Sync + 'static {
     /// Whether the person kept the agent plugin `name`: its requests then
     /// offer the dry run instead of running it first.
     fn kept(&self, name: &str) -> bool;
-    /// Asks the person to install `name`, with the dry run's `trace` when
-    /// one ran, and waits for their answer. `None` when no plugin host
-    /// runs.
+    /// Asks the person to install `name`, with the dry run when one ran,
+    /// and waits for their answer. `None` when no plugin host runs.
     fn request<'a>(
         &'a self,
         name: &'a str,
-        trace: Option<String>,
+        dry: Option<DryRun>,
     ) -> BoxFuture<'a, Option<Result<Answered, HostError>>>;
     /// Writes `text` as a notice in `thread`'s conversation.
     fn tell<'a>(&'a self, thread: &'a Address, text: String) -> BoxFuture<'a, ()>;
@@ -209,13 +210,15 @@ enum CoreError {
     Host(#[from] HostError),
     #[error("no plugin host runs here, so nothing can be installed")]
     NoHost,
+    #[error("the files of {name} kept changing while its dry run ran")]
+    Changing { name: String },
 }
 
 impl Coded for CoreError {
     fn code(&self) -> Code {
         match self {
             CoreError::Cmd(e) => e.code(),
-            CoreError::Missing { .. } => codes::PLUGIN_FOLDER,
+            CoreError::Missing { .. } | CoreError::Changing { .. } => codes::PLUGIN_FOLDER,
             CoreError::Stopped(_) => codes::TOOLS_FAILED,
             CoreError::Host(e) => e.code(),
             CoreError::NoHost => codes::PLUGIN_INSTALL,
@@ -226,6 +229,9 @@ impl Coded for CoreError {
         match self {
             CoreError::Cmd(e) => e.next_step(),
             CoreError::Host(e) => e.next_step(),
+            CoreError::Changing { .. } => {
+                Some("finish changing the plugin's files, then ask again".into())
+            }
             _ => None,
         }
     }
@@ -281,16 +287,23 @@ impl CoreTools {
         if !dir.join("plugin.toml").is_file() {
             return Err(CoreError::Missing { name });
         }
-        let mut trace = if installs.kept(&name) {
+        let mut dry = if installs.kept(&name) {
             None
         } else {
-            Some(dry_trace(&dir).await?)
+            Some(dry_run(&name, &dir).await?)
         };
+        // The files changed after the dry run: it runs again, a few times.
+        let mut runs = 1;
         loop {
             let answered =
-                (installs.request(&name, trace.clone()).await).ok_or(CoreError::NoHost)??;
+                (installs.request(&name, dry.clone()).await).ok_or(CoreError::NoHost)??;
             match answered {
-                Answered::DryRun if trace.is_none() => trace = Some(dry_trace(&dir).await?),
+                Answered::DryRun if dry.is_none() => dry = Some(dry_run(&name, &dir).await?),
+                Answered::Changed if runs < DRY_RUNS => {
+                    runs += 1;
+                    dry = Some(dry_run(&name, &dir).await?);
+                }
+                Answered::Changed => return Err(CoreError::Changing { name }),
                 Answered::Installed { version, on } => {
                     let text = probation::installed_text(&name, &version, &on);
                     installs.tell(thread, text).await;
@@ -352,15 +365,38 @@ impl CoreTools {
     }
 }
 
-/// The dry run of the plugin at `dir`, as the person reads it.
-async fn dry_trace(dir: &Path) -> Result<String, CoreError> {
-    let dir = dir.to_path_buf();
-    let done = tokio::task::spawn_blocking(move || plugin_cmd::dry_run::trace(&dir)).await;
-    let trace = done.map_err(|e| CoreError::Stopped(e.to_string()))??;
-    Ok(plugin_cmd::dry_run::render(
-        &trace,
-        &crate::term::Term::PLAIN,
-    ))
+/// How many times one request runs the dry run of files that change.
+const DRY_RUNS: usize = 3;
+
+/// The dry run of the plugin `name` at `dir`, as the person reads it,
+/// with the hash of the files it ran on. The files are hashed before and
+/// after it runs; a change between runs it again, a few times.
+async fn dry_run(name: &str, dir: &Path) -> Result<DryRun, CoreError> {
+    for _ in 0..DRY_RUNS {
+        let dir = dir.to_path_buf();
+        let done = tokio::task::spawn_blocking(move || {
+            let hash = |dir: &Path| {
+                let files = probation::read_files(dir).map_err(|source| PluginCmdError::Read {
+                    path: dir.to_path_buf(),
+                    source,
+                })?;
+                Ok::<_, PluginCmdError>(probation::hash_of(&files))
+            };
+            let before = hash(&dir)?;
+            let trace = plugin_cmd::dry_run::trace(&dir)?;
+            let after = hash(&dir)?;
+            Ok::<_, PluginCmdError>((before == after).then_some((trace, after)))
+        })
+        .await;
+        let done = done.map_err(|e| CoreError::Stopped(e.to_string()))??;
+        if let Some((trace, hash)) = done {
+            let trace = plugin_cmd::dry_run::render(&trace, &crate::term::Term::PLAIN);
+            return Ok(DryRun { trace, hash });
+        }
+    }
+    Err(CoreError::Changing {
+        name: name.to_string(),
+    })
 }
 
 /// The `name` the input gives, when it is a plugin name. Checked before

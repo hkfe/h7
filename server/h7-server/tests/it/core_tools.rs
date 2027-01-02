@@ -14,7 +14,7 @@ use h7_backend_contract::Reach;
 use h7_kernel::Address;
 use h7_kernel::store::BoxFuture;
 use h7_plugins_host::host::HostError;
-use h7_plugins_host::probation::Answered;
+use h7_plugins_host::probation::{self, Answered, DryRun};
 use h7_server::mcp::core_tools::{CoreTools, Installs, NAMES, WithCore, agent_dir};
 use h7_server::mcp::{Endpoint, Gated, McpError, Session, ToolGate, ToolSource};
 use h7_services_api::pb::tools as t;
@@ -312,8 +312,10 @@ async fn a_core_tool_stays_in_the_agent_folder() {
 struct FakeInstalls {
     kept: bool,
     answers: Mutex<VecDeque<Answered>>,
-    /// Each request: the plugin and whether a trace came with it.
+    /// Each request: the plugin and the trace that came with it.
     requests: Mutex<Vec<(String, Option<String>)>>,
+    /// The hash of the files each dry run ran on.
+    hashes: Mutex<Vec<String>>,
     told: Mutex<Vec<(Address, String)>>,
 }
 
@@ -335,8 +337,12 @@ impl Installs for FakeInstalls {
     fn request<'a>(
         &'a self,
         name: &'a str,
-        trace: Option<String>,
+        dry: Option<DryRun>,
     ) -> BoxFuture<'a, Option<Result<Answered, HostError>>> {
+        if let Some(d) = &dry {
+            self.hashes.lock().unwrap().push(d.hash.clone());
+        }
+        let trace = dry.map(|d| d.trace);
         self.requests.lock().unwrap().push((name.to_owned(), trace));
         let next = self.answers.lock().unwrap().pop_front();
         Box::pin(async move { Some(Ok(next.unwrap_or(Answered::Refused))) })
@@ -432,6 +438,49 @@ async fn a_kept_plugin_asks_without_the_dry_run_until_the_person_wants_it() {
     let told = installs.told.lock().unwrap().clone();
     assert_eq!(told.len(), 1);
     assert!(told[0].1.ends_with("with no switch turned on"), "{told:?}");
+}
+
+#[tokio::test]
+async fn files_changed_after_the_dry_run_run_it_again() {
+    let installed = Answered::Installed {
+        version: "1.0.0".into(),
+        on: Vec::new(),
+    };
+    let installs = FakeInstalls::answering(false, vec![Answered::Changed, installed]);
+    let rig = rig_with(Some(installs.clone())).await;
+    agent_plugin(&rig);
+    let s = rig.endpoint.open(&thread(), Reach::Asked).unwrap();
+    let (text, is_error) = call(
+        &rig,
+        &s,
+        "h7_plugin_request_install",
+        json!({"name": "dry"}),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let requests = installs.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "asked again with a new dry run");
+    assert!(requests.iter().all(|(_, t)| t.is_some()));
+    // Each trace names the files it ran on.
+    let dir = agent_dir(rig.home.path()).join("dry");
+    let now = probation::hash_of(&probation::read_files(&dir).unwrap());
+    assert_eq!(*installs.hashes.lock().unwrap(), [now.clone(), now]);
+
+    // Files that keep changing are an error, not a request with no trace.
+    let installs = FakeInstalls::answering(false, vec![Answered::Changed; 5]);
+    let rig = rig_with(Some(installs.clone())).await;
+    agent_plugin(&rig);
+    let s = rig.endpoint.open(&thread(), Reach::Asked).unwrap();
+    let (text, is_error) = call(
+        &rig,
+        &s,
+        "h7_plugin_request_install",
+        json!({"name": "dry"}),
+    )
+    .await;
+    assert!(is_error, "{text}");
+    assert!(text.contains("kept changing"), "{text}");
+    assert_eq!(installs.requests.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]

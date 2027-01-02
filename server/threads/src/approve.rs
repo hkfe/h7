@@ -422,6 +422,14 @@ impl ThreadActor {
         agent: Option<String>,
         body: EventBody,
     ) -> Result<(), ActorFault> {
+        // The call may change an agent-written plugin: it is marked
+        // before anything answers, a stopping session's pass too (plugin
+        // API v3 17.5).
+        if let EventBody::ApprovalNeeded { tool, input, .. }
+        | EventBody::ToolPrecheck { tool, input, .. } = &body
+        {
+            self.deps.tools.will_run(&self.me, tool, input);
+        }
         if self.cooling || self.summarizing {
             // The session is stopping: a prompt would only be cancelled a
             // moment later (and flash on every client), so answer now. A
@@ -475,7 +483,6 @@ impl ThreadActor {
             } => {
                 self.note_ask(&request_id, &tool, &input);
                 self.store_flush_before_tool().await;
-                self.deps.tools.will_run(&self.me, &tool, &input);
                 if let Err(refusal) = self.deps.tools.check_tool(
                     &self.me,
                     self.grant.as_ref(),
@@ -587,7 +594,6 @@ impl ThreadActor {
                 // The backend asks before it decides (Claude's
                 // `PreToolUse`): the chain runs once for the call, and an
                 // ask comes back as an approval request that reuses it.
-                self.deps.tools.will_run(&self.me, &tool, &input);
                 let cwd = self.cwd();
                 let touch = self.touch(&tool, &input, &cwd);
                 if touch == Touch::Login {

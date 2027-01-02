@@ -19,12 +19,14 @@
 //!   granted. Only a window answers: the answer comes back as the prompt
 //!   desk's `plugins.reply`, which no plugin and no agent tool may send.
 //! - **Edits.** The agent's tool calls mark the plugin edited before they
-//!   run ([`PluginHost::agent_wrote`]). A change to a marked plugin leaves
-//!   the running copy as it is; it goes live only through a new request,
-//!   kept or not. A change to an unmarked plugin is the person's own: it
-//!   is copied and reloaded, as any dev plugin's is. The mark clears only
-//!   when the person installs a request; a refused request keeps it, so a
-//!   later hand edit never carries the refused change in.
+//!   run ([`PluginHost::agent_wrote`]), and again when the thread sees the
+//!   call. A call H7 cannot judge, such as a shell command, marks every
+//!   agent plugin. A change to a marked plugin leaves the running copy as
+//!   it is; it goes live only through a new request, kept or not. A change
+//!   to an unmarked plugin is the person's own: it is copied and reloaded,
+//!   as any dev plugin's is. The mark clears when the person answers a
+//!   request, yes or no. After a no, the refused files never run: a folder
+//!   with their hash is not reloaded.
 //! - **Keep.** `/plugin keep` ends probation: later requests offer the dry
 //!   run instead of running it first. Every agent edit still needs a yes.
 
@@ -78,7 +80,9 @@ pub const MAX_SHOWN: usize = 64 * 1024;
 const MAX_CELLS: usize = 1_000_000;
 /// What every path to an agent plugin has in it, with `/` separators.
 const MARK: &str = "plugins/dev/agent/";
-/// Tools that only read: their calls never mark a plugin edited.
+/// Tools that change no file: their calls never mark a plugin edited.
+/// Any tool not here and not in [`WRITES`] may change anything, so it
+/// marks every agent plugin.
 const READS: &[&str] = &[
     "Read",
     "Grep",
@@ -87,6 +91,23 @@ const READS: &[&str] = &[
     "NotebookRead",
     "WebFetch",
     "WebSearch",
+    "TodoWrite",
+    "TodoRead",
+    "Task",
+    "AskUserQuestion",
+    "ExitPlanMode",
+    "BashOutput",
+    "KillShell",
+    "KillBash",
+    "ListMcpResourcesTool",
+    "ReadMcpResourceTool",
+];
+/// H7's own agent tools that write no agent plugin's files.
+const H7_READS: &[&str] = &[
+    "plugin_check",
+    "plugin_test",
+    "plugin_dry_run",
+    "plugin_request_install",
 ];
 /// File tools whose relative paths are judged too.
 const WRITES: &[&str] = &["Edit", "MultiEdit", "Write", "NotebookEdit", "Patch"];
@@ -122,9 +143,14 @@ pub struct Record {
     /// The person kept it.
     #[serde(default)]
     pub kept: bool,
-    /// The agent changed its files since the person last installed it.
+    /// The agent may have changed its files since the person last
+    /// answered a request.
     #[serde(default)]
     pub edited: bool,
+    /// The hash of the files of the last request the person refused:
+    /// a folder with those files is never reloaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// `<home>/plugins/agent.toml`.
@@ -331,15 +357,33 @@ fn detail_of(m: &Manifest, tool: &str, held: &Held) -> String {
     d
 }
 
-/// The agent plugins a tool call may change, by name. Every string in
-/// its input that names `plugins/dev/agent/<name>` counts, unless the tool
-/// only reads. A file tool's relative path counts when one of its parts
-/// is an agent plugin's name: the call's folder is not known here, so it
-/// is judged the careful way. `known` says which names are agent plugins.
-pub fn written(tool: &str, input: &Value, known: impl Fn(&str) -> bool) -> BTreeSet<String> {
+/// The agent plugins a tool call may change, by name, of the `known`
+/// ones. A file tool changes the plugins its paths name: every string in
+/// its input that names `plugins/dev/agent/<name>`, and a relative path
+/// when one of its parts is an agent plugin's name (the call's folder is
+/// not known here, so it is judged the careful way). A tool that only
+/// reads changes none. Any other tool, a shell above all, cannot be
+/// judged from its input: it may change every one.
+pub fn written(tool: &str, input: &Value, known: &BTreeSet<String>) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     if READS.contains(&tool) {
         return out;
+    }
+    match h7_tool(tool) {
+        Some(t) if H7_READS.contains(&t) => return out,
+        // It writes the new plugin's folder.
+        Some("plugin_new") => {
+            if let Some(name) = input.get("name").and_then(Value::as_str)
+                && known.contains(name)
+            {
+                out.insert(name.to_string());
+            }
+            return out;
+        }
+        _ => {}
+    }
+    if !WRITES.contains(&tool) {
+        return known.clone();
     }
     let mut strings: Vec<(Option<&str>, &str)> = Vec::new();
     strings_of(None, input, &mut strings);
@@ -352,22 +396,32 @@ pub fn written(tool: &str, input: &Value, known: impl Fn(&str) -> bool) -> BTree
                 .chars()
                 .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
                 .collect();
-            if known(&name) {
+            if known.contains(&name) {
                 out.insert(name);
             }
         }
         let relative = !text.starts_with('/')
             && !text.starts_with('~')
             && !text.chars().nth(1).is_some_and(|c| c == ':');
-        if relative && WRITES.contains(&tool) && key.is_some_and(|k| PATH_KEYS.contains(&k)) {
+        if relative && key.is_some_and(|k| PATH_KEYS.contains(&k)) {
             for part in text.split('/') {
-                if known(part) {
+                if known.contains(part) {
                     out.insert(part.to_string());
                 }
             }
         }
     }
     out
+}
+
+/// The name of one of H7's own agent tools as a backend names it:
+/// `mcp__h7__plugin_new`, `h7.plugin_new` or `h7_plugin_new` give
+/// `plugin_new`. `None` for any other tool.
+fn h7_tool(tool: &str) -> Option<&str> {
+    ["mcp__h7__", "h7.", "h7_"]
+        .iter()
+        .find_map(|p| tool.strip_prefix(*p))
+        .filter(|t| t.starts_with("plugin_"))
 }
 
 fn strings_of<'a>(key: Option<&'a str>, v: &'a Value, out: &mut Vec<(Option<&'a str>, &'a str)>) {
@@ -513,6 +567,14 @@ pub fn installed_text(name: &str, version: &str, on: &[String]) -> String {
     format!("you installed agent-written plugin {name} {version} with {scopes}")
 }
 
+/// A dry run's trace, with the hash of the files it ran on
+/// ([`hash_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DryRun {
+    pub trace: String,
+    pub hash: String,
+}
+
 /// What the person said to a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answered {
@@ -524,6 +586,9 @@ pub enum Answered {
     Refused,
     /// No window was open to ask.
     NoWindow,
+    /// The files changed after the dry run, so its trace is not of them:
+    /// nothing was asked. Run it again and ask again.
+    Changed,
 }
 
 /// The host's state of agent plugins.
@@ -534,6 +599,12 @@ pub(crate) struct AgentState {
     pub asks: Mutex<HashMap<String, oneshot::Sender<Option<String>>>>,
     /// Held while the book is written, so writes land in order.
     pub save: tokio::sync::Mutex<()>,
+    /// How many times the agent's calls marked each plugin, in this
+    /// process: the book's plugins and the ones a request was opened for.
+    /// A request reads the count when it starts, so an answer knows
+    /// whether a call marked the plugin while the person read. Taken
+    /// while the book's lock is held.
+    pub marks: Mutex<HashMap<String, u64>>,
 }
 
 impl AgentState {
@@ -542,7 +613,15 @@ impl AgentState {
             book: Mutex::new(book),
             asks: Mutex::default(),
             save: tokio::sync::Mutex::new(()),
+            marks: Mutex::default(),
         }
+    }
+
+    /// The marks of `name` so far. A plugin without a count gets one, so
+    /// the agent's calls mark it from now on.
+    fn marks_of(&self, name: &str) -> u64 {
+        let _book = lock(&self.book);
+        *lock(&self.marks).entry(name.to_string()).or_default()
     }
 }
 
@@ -791,13 +870,14 @@ const EDITED_LINE: &str =
 
 impl PluginHost {
     /// Asks the person to install the agent's plugin `name` from
-    /// `<home>/plugins/dev/agent/<name>/`, with the dry-run `trace` when
-    /// one ran, and installs it with the switches they turned on. Waits
-    /// for the answer, at most [`ASK_WAIT`].
+    /// `<home>/plugins/dev/agent/<name>/`, with the dry run when one ran,
+    /// and installs it with the switches they turned on. Waits for the
+    /// answer, at most [`ASK_WAIT`]. A dry run of other files than the
+    /// folder holds now asks nothing: [`Answered::Changed`].
     pub async fn request_install(
         &self,
         name: &str,
-        trace: Option<String>,
+        dry: Option<DryRun>,
     ) -> Result<Answered, HostError> {
         let s = &self.0;
         if !manifest::valid_name(name) {
@@ -811,12 +891,19 @@ impl PluginHost {
                 why: "another plugin of this name is loaded: give the agent's plugin another name",
             });
         }
+        // Read before the files: a mark from here on may be of a change
+        // the request does not show.
+        let mark = s.agents.marks_of(name);
         let running = lock(&s.agents.book).plugins.get(name).cloned();
         let kept = running.as_ref().is_some_and(|r| r.kept);
         let (home, n) = (s.home.clone(), name.to_string());
         let seen = tokio::task::spawn_blocking(move || Seen::read(&home, &n, running.as_ref()))
             .await
             .map_err(io::Error::other)??;
+        if dry.as_ref().is_some_and(|d| d.hash != seen.hash) {
+            return Ok(Answered::Changed);
+        }
+        let trace = dry.map(|d| d.trace);
         let question = seen.question(trace.as_deref(), kept);
         let choices = seen.choices(trace.is_none());
         let Some(answer) = self.ask_agent(question, choices).await else {
@@ -827,17 +914,19 @@ impl PluginHost {
             .and_then(|a| serde_json::from_str(a).ok())
             .unwrap_or_default();
         if !ids.iter().any(|id| id == INSTALL) {
-            let dry = trace.is_none() && ids.iter().any(|id| id == DRY_RUN);
-            return Ok(if dry {
-                Answered::DryRun
-            } else {
-                Answered::Refused
-            });
+            if trace.is_none() && ids.iter().any(|id| id == DRY_RUN) {
+                return Ok(Answered::DryRun);
+            }
+            // A no is an answer; nobody answering in time is not.
+            if answer.is_some() {
+                self.agent_refused(name, &seen.hash, mark).await;
+            }
+            return Ok(Answered::Refused);
         }
         let on: BTreeSet<String> = (ids.into_iter())
             .filter(|id| seen.switches.iter().any(|w| w.id == *id))
             .collect();
-        self.install_agent(name, seen, on, kept).await
+        self.install_agent(name, seen, on, mark).await
     }
 
     /// Whether `name` is an agent plugin the person kept.
@@ -856,6 +945,7 @@ impl PluginHost {
     /// Ends the probation of the agent plugin `name` (`/plugin keep`).
     pub async fn keep(&self, name: &str) -> Result<(), HostError> {
         let s = &self.0;
+        let _manage = s.manage.lock().await;
         {
             let mut book = lock(&s.agents.book);
             let r = (book.plugins.get_mut(name))
@@ -875,14 +965,21 @@ impl PluginHost {
         Ok(())
     }
 
-    /// The agent's tool call `tool` with `input` is about to run: each
-    /// agent plugin it may change is marked edited, so a change to its
-    /// folder waits for a new request ([`written`]).
+    /// The agent's tool call `tool` with `input` is about to run, or the
+    /// thread saw it: each agent plugin it may change is marked edited, so
+    /// a change to its folder waits for a new request ([`written`]).
     pub fn agent_wrote(&self, tool: &str, input: &Value) {
         let s = &self.0;
         let marked: Vec<String> = {
             let mut book = lock(&s.agents.book);
-            let names = written(tool, input, |n| book.plugins.contains_key(n));
+            let mut marks = lock(&s.agents.marks);
+            let known: BTreeSet<String> =
+                (book.plugins.keys()).chain(marks.keys()).cloned().collect();
+            let names = written(tool, input, &known);
+            for n in &names {
+                *marks.entry(n.clone()).or_default() += 1;
+            }
+            drop(marks);
             (names.into_iter())
                 .filter(|n| {
                     book.plugins
@@ -924,10 +1021,15 @@ impl PluginHost {
             return;
         }
         let (home, n) = (s.home.clone(), name.to_string());
+        let refused = record.refused.clone();
         let copied = tokio::task::spawn_blocking(move || -> io::Result<Option<String>> {
             let files = read_files(&source_dir(&home, &n))?;
             let hash = hash_of(&files);
             if hash == record.build {
+                return Ok(None);
+            }
+            // The files of a request the person refused never run.
+            if refused.as_deref() == Some(hash.as_str()) {
                 return Ok(None);
             }
             write_build(&home, &n, &hash, &files)?;
@@ -1054,12 +1156,15 @@ impl PluginHost {
 
     /// Writes the copy the person saw, records it with the switches they
     /// turned on, and starts it in place of the running copy.
+    /// `mark` is the plugin's count of marks when the request started.
+    /// The book's record is changed in place: a keep or a mark that came
+    /// while the person read stays.
     async fn install_agent(
         &self,
         name: &str,
         seen: Seen,
         on: BTreeSet<String>,
-        kept: bool,
+        mark: u64,
     ) -> Result<Answered, HostError> {
         let s = &self.0;
         let version = seen.manifest.version.to_string();
@@ -1075,15 +1180,15 @@ impl PluginHost {
         })
         .await
         .map_err(io::Error::other)??;
-        let record = Record {
-            build: hash.clone(),
-            on: on.clone(),
-            kept,
-            edited: now != hash,
-        };
-        lock(&s.agents.book)
-            .plugins
-            .insert(name.to_string(), record);
+        {
+            let mut book = lock(&s.agents.book);
+            let marked = lock(&s.agents.marks).get(name).copied().unwrap_or(0) != mark;
+            let r = book.plugins.entry(name.to_string()).or_default();
+            r.build = hash.clone();
+            r.on = on.clone();
+            r.edited = now != hash || marked;
+            r.refused = None;
+        }
         self.save_agents().await?;
         self.place_agent(name).await?;
         let (home, n, h) = (s.home.clone(), name.to_string(), hash.clone());
@@ -1095,6 +1200,88 @@ impl PluginHost {
         );
         s.shared.books.with(name, |b| b.write(Level::Info, &line));
         Ok(Answered::Installed { version, on })
+    }
+
+    /// The person refused a request for `name` with files of `hash`:
+    /// the mark clears, unless a call marked it while they read, and a
+    /// folder with those files is never reloaded.
+    async fn agent_refused(&self, name: &str, hash: &str, mark: u64) {
+        let s = &self.0;
+        {
+            let mut book = lock(&s.agents.book);
+            let marked = lock(&s.agents.marks).get(name).copied().unwrap_or(0) != mark;
+            let Some(r) = book.plugins.get_mut(name) else {
+                return;
+            };
+            r.edited = marked;
+            r.refused = Some(hash.to_string());
+        }
+        if let Err(e) = self.save_agents().await {
+            tracing::warn!(plugin = name, error = %e, "the agent plugins' book was not saved");
+        }
+        let line = "the person refused the agent's request: the running copy stays";
+        s.shared.books.with(name, |b| b.write(Level::Info, line));
+    }
+
+    /// Removes the agent plugin `name` (`/plugin remove`): out of the
+    /// book, parked, and its running copies deleted. The agent's folder
+    /// stays. False when `name` is no agent plugin. The caller holds the
+    /// host's `manage` lock.
+    pub(crate) async fn forget_agent(&self, name: &str) -> Result<bool, HostError> {
+        let s = &self.0;
+        let Some(record) = lock(&s.agents.book).plugins.remove(name) else {
+            return Ok(false);
+        };
+        if let Err(e) = self.save_agents().await {
+            lock(&s.agents.book)
+                .plugins
+                .insert(name.to_string(), record);
+            return Err(e);
+        }
+        let builds = builds_root(&s.home);
+        let spec = {
+            let mut specs = write(&s.shared.specs);
+            match specs.get(name) {
+                Some(spec) if spec.dir.starts_with(&builds) => specs.remove(name),
+                _ => None,
+            }
+        };
+        let broken = {
+            let mut b = write(&s.broken);
+            match b.get(name) {
+                Some(e) if e.dir.starts_with(&builds) => b.remove(name),
+                _ => None,
+            }
+        };
+        if spec.is_some() || broken.is_some() {
+            if let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(name)) {
+                let parking = s.shared.hooks.parking(name);
+                if let Err(e) = kernel.park(&addr).await {
+                    tracing::warn!(plugin = name, error = %e, "parking a removed agent plugin failed");
+                }
+                drop(parking);
+                kernel.revive(&addr);
+            }
+            crate::codes::clear(name);
+            s.shared.books.revived(name);
+            s.shared.hooks.forget(name);
+            s.shared.tools.forget(name);
+            s.shared.jobs.removed(name);
+        }
+        s.send_listings();
+        s.recompute_eager();
+        crate::service::retrigger(s);
+        let dir = builds.join(name);
+        let removed = tokio::task::spawn_blocking(move || match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        })
+        .await
+        .map_err(io::Error::other)?;
+        if let Err(e) = removed {
+            tracing::warn!(plugin = name, error = %e, "an agent plugin's copies were not removed");
+        }
+        Ok(true)
     }
 
     /// Starts `name` from the copy the book names: a reload when a copy
@@ -1239,7 +1426,8 @@ mod tests {
 
     #[test]
     fn a_tool_call_marks_the_agent_plugins_it_may_change() {
-        let known = |n: &str| n == "notes";
+        let known = BTreeSet::from(["notes".to_string()]);
+        let known = &known;
         let edit = json!({"file_path": "/h/plugins/dev/agent/notes/src/init.luau"});
         assert_eq!(
             written("Edit", &edit, known),
@@ -1258,6 +1446,32 @@ mod tests {
         assert!(written("Edit", &other, known).is_empty());
         let elsewhere = json!({"file_path": "/work/src/notes.rs"});
         assert!(written("Edit", &elsewhere, known).is_empty());
+    }
+
+    #[test]
+    fn a_call_that_cannot_be_judged_marks_every_agent_plugin() {
+        let known = BTreeSet::from(["notes".to_string(), "todo".to_string()]);
+        // The folder is split over the command: it still counts.
+        let shell =
+            json!({"command": "cd ~/.h7/plugins/dev && sed -i s/a/b/ agent/notes/src/init.luau"});
+        assert_eq!(written("Bash", &shell, &known), known);
+        let script = json!({"command": "python fix.py"});
+        assert_eq!(written("shell", &script, &known), known);
+        assert_eq!(written("mcp__other__write", &json!({}), &known), known);
+        // H7's own tools that write no plugin, and tools that change no
+        // file, mark none.
+        for tool in [
+            "mcp__h7__plugin_request_install",
+            "h7.plugin_dry_run",
+            "TodoWrite",
+        ] {
+            assert!(written(tool, &json!({"name": "notes"}), &known).is_empty());
+        }
+        let new = json!({"name": "notes"});
+        assert_eq!(
+            written("mcp__h7__plugin_new", &new, &known),
+            BTreeSet::from(["notes".to_string()])
+        );
     }
 
     #[test]
@@ -1302,6 +1516,7 @@ mod tests {
                 on: BTreeSet::from(["net:request".to_string()]),
                 kept: true,
                 edited: false,
+                refused: Some("def".into()),
             },
         );
         book.save(home.path()).unwrap();

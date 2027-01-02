@@ -24,7 +24,7 @@ use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::{ActorStore, BoxFuture};
 use h7_kernel::{Address, Body, ChainHead, Kernel, Letter};
 use h7_plugins_host::host::{HostError, PluginHost};
-use h7_plugins_host::probation::Answered;
+use h7_plugins_host::probation::{Answered, DryRun};
 use h7_services_api::pb::approvals::Rule;
 use h7_services_api::pb::catalog::FollowRouteRequest;
 use h7_services_api::pb::plugins::RunHookReply;
@@ -918,11 +918,10 @@ impl HookChains for PluginChains {
 }
 
 /// The Warden's check of each agent tool call. Before the backend decides
-/// on a call, the plugin host is told what it may change: an
-/// agent-written plugin it may edit waits for a new install request
-/// (plugin API v3 17.5). The host sees the calls the thread sees: every
-/// call on a backend that asks first (Claude's `PreToolUse`) or asks
-/// about all of them, only the asked ones on an `asked` backend.
+/// on a call, and again when the thread sees the call, the plugin host is
+/// told what it may change: an agent-written plugin it may edit waits for
+/// a new install request (plugin API v3 17.5). A call nobody asks about
+/// is still seen as a tool call, on every backend.
 struct AgentEdits {
     inner: WardenTools,
     chains: Arc<PluginChains>,
@@ -963,11 +962,11 @@ impl Installs for ServerInstalls {
     fn request<'a>(
         &'a self,
         name: &'a str,
-        trace: Option<String>,
+        dry: Option<DryRun>,
     ) -> BoxFuture<'a, Option<Result<Answered, HostError>>> {
         Box::pin(async move {
             let host = self.chains.host()?;
-            Some(host.request_install(name, trace).await)
+            Some(host.request_install(name, dry).await)
         })
     }
 

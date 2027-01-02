@@ -213,11 +213,12 @@ pub trait ToolCheck: Send + Sync + 'static {
         now_ms: u64,
     ) -> Result<(), ToolRefusal>;
 
-    /// The backend is about to decide on `tool` with `input`: it asks
-    /// before every call it may run unasked (Claude's `PreToolUse`), and
-    /// an approval request comes for the rest. The server marks the
-    /// agent-written plugins a call may change here (plugin API v3 17.5).
-    /// Nothing by default.
+    /// The backend is about to decide on `tool` with `input`, or the
+    /// thread saw the call: a precheck (Claude's `PreToolUse`), an
+    /// approval request, or the call itself, so each call comes here at
+    /// least once and maybe more. The server marks the agent-written
+    /// plugins a call may change here (plugin API v3 17.5). Nothing by
+    /// default.
     fn will_run(&self, _thread: &Address, _tool: &str, _input: &Value) {}
 }
 

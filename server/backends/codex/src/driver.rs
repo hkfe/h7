@@ -42,6 +42,12 @@ fn sandbox_holds(expected: &str, actual: &Value) -> bool {
     }
 }
 
+/// How long Codex waits for one of H7's tools, in seconds. Codex's own
+/// default is 60 s, but `h7.plugin_request_install` waits on the person:
+/// up to 10 minutes a request, twice when they ask for the dry run, and
+/// the dry runs (plugin API v3 17.5).
+pub const MCP_TOOL_TIMEOUT_SECS: u64 = 1800;
+
 /// H7's MCP endpoint as config overrides of a thread (plugin API v3
 /// 14.1), given at each start, resume and fork: one streamable HTTP server
 /// named `h7`, so a plugin tool is `mcp__h7__<plugin>_<tool>`. Codex reads
@@ -52,6 +58,7 @@ pub fn mcp_config(start: &SessionStart) -> Option<Value> {
     let mut config = Map::new();
     config.insert(key("url"), json!(mcp.url));
     config.insert(key("bearer_token_env_var"), json!(MCP_TOKEN_ENV));
+    config.insert(key("tool_timeout_sec"), json!(MCP_TOOL_TIMEOUT_SECS));
     Some(Value::Object(config))
 }
 
