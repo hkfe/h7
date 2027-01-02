@@ -23,6 +23,18 @@ pub struct Threads {
     store: Arc<Store>,
     json: Arc<Json>,
     summaries: Option<Arc<dyn Summaries>>,
+    folders: Option<Arc<dyn Folders>>,
+}
+
+/// The node's workspaces, as a thread the person starts names its folder
+/// one: plugins read (and, with consent, write) only in workspaces, and
+/// no client has a workspace view, so the folder a person works in
+/// becomes one when they start a thread there.
+pub trait Folders: Send + Sync + 'static {
+    /// Names `folder` (absolute, an existing directory) a workspace when
+    /// no workspace holds it yet. Best effort: a failure is logged by the
+    /// implementation and never fails the thread. Blocking (file I/O).
+    fn adopt(&self, folder: &std::path::Path);
 }
 
 /// What a thread's node in the state tree says of it, for `threads.list`
@@ -50,7 +62,16 @@ impl Threads {
             store,
             json: Arc::new(Json::services()?),
             summaries: None,
+            folders: None,
         })
+    }
+
+    /// Names the folder of each thread the person starts a workspace
+    /// through `folders` (see [`Folders`]).
+    #[must_use]
+    pub fn with_folders(mut self, folders: Arc<dyn Folders>) -> Threads {
+        self.folders = Some(folders);
+        self
     }
 
     /// Fills each thread's summary fields from `summaries`.
@@ -123,6 +144,16 @@ impl ThreadsService<CallCtx> for Threads {
             let cwd = ctx.resolve_one(&req.cwd, false).map_err(other)?;
             if !cwd.is_dir() {
                 return Err(ThreadsError::ThreadsBadCwd { cwd: req.cwd });
+            }
+            // The person's window (a grant with no workspace) starts it: its
+            // folder becomes a workspace. A plugin's call carries the
+            // workspace its folder is in already.
+            let person = ctx.limits().workspace.is_none();
+            if let Some(folders) = self.folders.clone().filter(|_| person) {
+                let folder = cwd.clone();
+                // A failure is the implementation's to log; a join error
+                // means it panicked, which must not fail the thread either.
+                let _ = tokio::task::spawn_blocking(move || folders.adopt(&folder)).await;
             }
             let thread = ctx
                 .node()
