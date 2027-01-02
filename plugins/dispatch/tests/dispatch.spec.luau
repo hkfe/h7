@@ -108,3 +108,80 @@ describe("dispatch on H7", function()
 		expect(opens[2].View.Mount):toBe("status")
 	end)
 end)
+
+-- A workspace at /work where dispatch may run git and gh: every run it
+-- makes is answered as the clone of hkfe/h7 at /work/h7 would, and kept
+-- with the folder it ran in.
+local function clone_world(): (any, { { program: string, args: { string }, cwd: string? } })
+	local runs = {}
+	local h = H7Test.new()
+	h:Workspace("/work", "write")
+	h:Consent("exec:run", true)
+	h:Consent("git:write", true)
+	h:Consent("files:write", true)
+	h:Stub("Storage", "Keys", {})
+	h:Stub("Threads", "List", {})
+	h:Stub("Threads", "Transcript", created("/work/h7"))
+	h:Stub("Git", "Worktrees", { { Path = "/work/h7", Branch = "staging", Bare = false, Locked = false } })
+	h:Stub("Git", "Status", { Staged = 0, Unstaged = 0, Untracked = 0, Ahead = 0, Behind = 0 })
+	h:Stub("Backends", "Complete", { Text = "TITLE: The TUI froze\nKIND: fix\nSUMMARY: It froze." })
+	h:Stub("Exec", "Run", function(args)
+		local argv = args.Args or {}
+		table.insert(runs, { program = args.Program, args = argv, cwd = args.Cwd })
+		local line = table.concat(argv, " ")
+		local out = ""
+		if args.Program == "git" and line == "remote get-url origin" then
+			out = "https://github.com/hkfe/h7.git\n"
+		elseif args.Program == "git" and string.find(line, "@{upstream}", 1, true) then
+			out = "origin/staging\n"
+		elseif args.Program == "git" and line == "rev-parse HEAD" then
+			out = "0123456789abcdef\n"
+		elseif args.Program == "gh" and string.find(line, "default_branch", 1, true) then
+			out = "staging\n"
+		elseif args.Program == "gh" and string.find(line, "branches/staging", 1, true) then
+			out = "staging\n"
+		end
+		return { Code = 0, Stdout = out, Stderr = "", Truncated = false }
+	end)
+	h:Start()
+	return h, runs
+end
+
+describe("dispatch in a clone", function()
+	it("asks to file the issue, with every run in the clone's folder", function()
+		local h, runs = clone_world()
+		h:Command("dispatch", "the TUI froze", T1)
+		h:Advance(0)
+		local card = h:Mount("confirm-h7---you-laptop-thread-t1")
+		assert(card)
+		expect(card.Slot):toBe("card")
+		expect(#runs > 0):toBe(true)
+		local gh = 0
+		for _, run in runs do
+			expect(run.cwd):toBe("/work/h7")
+			if run.program == "gh" then
+				gh += 1
+			end
+		end
+		expect(gh >= 1):toBe(true)
+		expect(h:LastRefusal()):toBeNil()
+	end)
+
+	it("says H7 would not run git in the thread's folder, not that it is no clone", function()
+		local h = H7Test.new()
+		h:Consent("exec:run", true)
+		h:Stub("Storage", "Keys", {})
+		h:Stub("Threads", "List", {})
+		h:Stub("Threads", "Transcript", created("/elsewhere/h7"))
+		h:Start()
+		h:ExpectRefusal("h7/denied", function()
+			h:Command("dispatch", "the TUI froze", T1)
+			h:Advance(0)
+		end)
+		local notes = sent(h, "notify")
+		local note = notes[#notes]
+		assert(note)
+		expect(note.Note.Text):toContain("H7 could not run git in /elsewhere/h7")
+		expect(note.Note.Text).never:toContain("inside a clone")
+	end)
+end)

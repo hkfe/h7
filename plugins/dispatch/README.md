@@ -21,7 +21,9 @@ something) and has a local agent fix it, with nothing to watch.
    there, one more note gives its link. An agent thread closed without
    one is a failed dispatch.
 
-Run it in a thread inside a clone of the repository (or set `clone`).
+Run it in a thread inside a clone of the repository (or set `clone`). H7
+runs `git` and `gh` only in your workspaces: the folder you start a thread
+in is one (from H7 0.6.2; before, add it to `workspaces.toml` in the H7 home).
 
 - `/dispatch status`: the recent dispatches in a table, after cleaning up
   finished ones.

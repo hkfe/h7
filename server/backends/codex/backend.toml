@@ -74,7 +74,7 @@ program = "codex"
 min_version = "0.178.0"
 checked_version = "0.178.0"
 version_args = ["--version"]
-hint = "Install the Codex CLI: npm install -g @openai/codex"
+hint = "Install the Codex CLI, or update it: npm install -g @openai/codex@latest"
 
 # Added accounts: one login folder each. The main login keeps the server's
 # environment.

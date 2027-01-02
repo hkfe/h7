@@ -20,6 +20,10 @@ A command that fails exits with the status of its code's class: 2 for a request 
 
 H7 runs the `claude` that `program` under `[backends.claude]` in `config.toml` names, else the one the top-level `claude = ...` names, else `claude` from your `PATH`. `[backends.claude]` is read again each time a chat opens; the top-level `claude` only when the server starts. If chats fail to start, run `claude` on its own first and check it is signed in.
 
+- **"claude is not on the PATH this thread runs with".** Install Claude Code (`npm install -g @anthropic-ai/claude-code`) and check that `claude --version` answers in a new terminal. The server keeps the `PATH` of the shell that started it, so if you installed Claude Code after that, run `h7 stop`, then `h7` again from a new terminal.
+- **"claude 2.1.300 is older than 2.1.346, the oldest H7 supports".** Update it with `claude update`, or `npm install -g @anthropic-ai/claude-code@latest`. No restart is needed: the next chat checks again.
+- **"The provider refused the login" (`h7/backend_login_refused`).** Claude Code is not signed in, or its login ended. Run `claude` in a terminal on the computer H7 runs on and sign in, or run `h7 account login claude main`, which opens the same sign-in. Then send the message again.
+
 In a folder you have not trusted, Claude runs with only your user settings and no MCP servers. Trust the folder when H7 asks, and its own settings and `.mcp.json` apply.
 
 With more than one account, see [When something is wrong](accounts.md#when-something-is-wrong).
@@ -29,10 +33,10 @@ With more than one account, see [When something is wrong](accounts.md#when-somet
 Codex is experimental and off until `[backends.codex] enabled = true` is set. New threads use it if `default_backend = "codex"` is set too; `/backend codex` changes the thread you are in to it. Each problem below also leaves a line in `~/.h7/logs/server.log`.
 
 - **New threads open on Claude Code with a warning about `default_backend`.** `default_backend` names a backend H7 cannot use: a typo, a backend that is not enabled, a value that is not a string, or a `[backends.codex]` table with a key it does not take (only `enabled` and `program`). The warning, and `server.log`, say which.
-- **"Could not start Codex (codex)".** H7 did not find the CLI. Run `codex --version` in a new terminal. Leave `program` out to search the `PATH`, or give a full path; a bare `program = "codex"` is run as written, which on Windows misses npm's `codex.cmd`. A server started as a service (systemd, Docker) has its own `PATH`.
-- **"did not answer app-server --help".** That `codex` has no `app-server` command: update it (H7 was tested with 0.178.0).
+- **"codex is not on the PATH this thread runs with".** H7 did not find the CLI. Run `codex --version` in a new terminal. Leave `program` out to search the `PATH`, or give a full path; a bare `program = "codex"` is run as written, which on Windows misses npm's `codex.cmd`. The server keeps the `PATH` of the shell that started it: after a new install, run `h7 stop`, then `h7` from a new terminal. A server started as a service (systemd, Docker) has its own `PATH`.
+- **"codex 0.177.4 is older than 0.178.0, the oldest H7 supports".** H7 needs Codex CLI 0.178.0 or newer. Update it with `npm install -g @openai/codex@latest`; the next chat checks again. Until then `/backend` shows Codex as off, with this reason.
 - **"To start Codex, trust the folder first."** H7 asks whether to trust the folder when you send a message there: choose "Trust this folder", then send the message again. Codex also keeps its own trust list in `~/.codex/config.toml`, and both apply.
-- **Turns fail at once or ask you to sign in.** Run `codex login`, then `codex` on its own in that folder.
+- **Turns fail at once or ask you to sign in** (`h7/backend_login_refused`). Run `codex login` (or `h7 account login codex main`), then `codex` on its own in that folder.
 - **"Always" is not offered for a Codex approval, or offers no "everywhere".** A Codex file change can be remembered only for this thread or its folder, and not at all when it touches `.git`, `.claude` or `.h7`. A permissions escalation is asked each time. A whole-tool rule saved by an earlier build is dropped.
 - **A mode is refused.** Codex has no `auto` mode; use `default`, `acceptEdits`, `plan` or `bypassPermissions`.
 - **"ending session: expected sandbox".** Codex started with a wider sandbox than the thread's mode allows, so H7 ended the thread before sending anything. A policy your organisation sets for Codex can cause this in `default` and `plan`; `acceptEdits` may work.

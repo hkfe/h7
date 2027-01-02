@@ -69,6 +69,10 @@ fn invalid(file: &Path, what: impl std::fmt::Display) -> io::Error {
 /// A stored root: canonical when it is on a local disk and exists, else
 /// as written. A network share is never touched (opening it connects to
 /// that computer with the user's credentials and can hang the server).
+fn canonical_path(path: &Path) -> PathBuf {
+    path.to_str().map_or_else(|| path.to_path_buf(), canonical)
+}
+
 fn canonical(path: &str) -> PathBuf {
     let path = PathBuf::from(path);
     if !folders::local(&path) {
@@ -187,6 +191,48 @@ impl WorkspaceBook {
         roots.insert(name.to_owned(), root);
         self.swap(roots);
         Ok((handle, true))
+    }
+
+    /// Names `folder` a workspace when no workspace holds it yet: what a
+    /// thread the person starts there does (no client has a workspace
+    /// view, and plugins reach only workspaces). Its name is the folder's
+    /// ([`folders::derive_name`]), or that name with `-2` to `-99` when
+    /// another folder has it. `Ok(None)` when a workspace holds it
+    /// already, and for a filesystem root or `home` (the user's home
+    /// folder), which would hand plugins every file. Blocking (file I/O).
+    pub fn adopt(
+        &self,
+        folder: &Path,
+        home: Option<&Path>,
+    ) -> Result<Option<WorkspaceRef>, AddError> {
+        let Some(text) = folder.to_str() else {
+            return Ok(None);
+        };
+        if !folder.is_absolute() || !folders::local(folder) {
+            return Ok(None);
+        }
+        let root = canonical(text);
+        if root.parent().is_none() || home.is_some_and(|h| folders::same(&canonical_path(h), &root))
+        {
+            return Ok(None);
+        }
+        if self.handle_for(&root).is_some() {
+            return Ok(None);
+        }
+        let base = folders::derive_name(&root);
+        for n in 1..100 {
+            let name = if n == 1 {
+                base.clone()
+            } else {
+                format!("{base}-{n}")
+            };
+            match self.add(&name, root.clone()) {
+                Ok((handle, _)) => return Ok(Some(handle)),
+                Err(AddError::NameTaken(_)) => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(AddError::NameTaken(base))
     }
 
     fn swap(&self, roots: BTreeMap<String, PathBuf>) {

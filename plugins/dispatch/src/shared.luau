@@ -103,8 +103,18 @@ function M.run(program: string, args: { string }, opts: RunOpts?): Ran
 	}
 end
 
+-- The clone folder gh runs in when a caller names none: H7 runs a
+-- program only in a folder of a workspace (with no folder it refuses),
+-- and gh needs none of its own. Set when dispatch finds the clone.
+M.folder = nil :: string?
+
 function M.gh(args: { string }, opts: RunOpts?): Ran
-	return M.run("gh", args, opts)
+	local o: RunOpts = table.clone(opts or {})
+	o.cwd = o.cwd or M.folder
+	if not o.cwd then
+		return { result = nil, err = { message = "no clone to run gh in: run /dispatch in a thread inside the clone, or set dispatch's clone setting" } }
+	end
+	return M.run("gh", args, o)
 end
 
 function M.git(folder: string, args: { string }): Ran
@@ -147,9 +157,10 @@ local me: string? = nil
 --- that are this dispatch's: from the repo's own branch, which the H7
 --- Dispatch App opens, or opened by you. `fields` are the --json fields;
 --- `jq` applies to the list.
-function M.dispatch_prs(repo: string, branch: string, fields: string, jq: string): Ran
+function M.dispatch_prs(repo: string, branch: string, fields: string, jq: string, folder: string?): Ran
+	local at: RunOpts = { cwd = folder }
 	if not me then
-		local login = string.match(M.out(M.gh({ "api", "user", "--jq", ".login" })) or "", "^([%w%-]+)$")
+		local login = string.match(M.out(M.gh({ "api", "user", "--jq", ".login" }, at)) or "", "^([%w%-]+)$")
 		me = login
 	end
 	local yours = if me then " or .author.login == \"" .. me .. "\"" else ""
@@ -167,7 +178,7 @@ function M.dispatch_prs(repo: string, branch: string, fields: string, jq: string
 		fields .. ",isCrossRepository,author",
 		"--jq",
 		mine .. jq,
-	})
+	}, at)
 end
 
 -- ---------------------------------------------------------------- records

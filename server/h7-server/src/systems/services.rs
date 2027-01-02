@@ -158,6 +158,24 @@ fn tells(replicator: Arc<OnceLock<Replicator>>) -> AppendHook {
     })
 }
 
+/// The workspace book as the threads service names a thread's folder a
+/// workspace: the folder the person starts a thread in becomes one, so
+/// plugins (git status, /dispatch, /wt) can reach it.
+struct BookFolders(Arc<WorkspaceBook>);
+
+impl h7_svc_threads::Folders for BookFolders {
+    fn adopt(&self, folder: &std::path::Path) {
+        let home = std::env::home_dir();
+        match self.0.adopt(folder, home.as_deref()) {
+            Ok(Some(handle)) => {
+                tracing::info!("{} is now the workspace {handle}", folder.display())
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("{} did not become a workspace: {e}", folder.display()),
+        }
+    }
+}
+
 /// The threads service's summary fields, from each Thread node of the
 /// state tree (contract spec 8.3). Before the spine made the replicator,
 /// there are none.
@@ -526,7 +544,8 @@ impl ServicesSystem {
         let limits_feed = Follower::new(at.node.clone(), store.clone(), plan_limits.clone());
         let threads = h7_svc_threads::Threads::new(store.clone())
             .map_err(|e| ServerError::start("the threads service", e))?
-            .with_summaries(Arc::new(TreeSummaries(replicator.clone())));
+            .with_summaries(Arc::new(TreeSummaries(replicator.clone())))
+            .with_folders(Arc::new(BookFolders(book.clone())));
         let mut backends = backend_catalog(at.home)?;
         // Each entry says whether config.toml turns it on (as in 0.5).
         let switches = crate::backend_switch::Switches::read(at.home);
