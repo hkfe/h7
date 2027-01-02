@@ -383,7 +383,7 @@ fn client_commands_reach_the_rust_and_ts_registries_and_the_docs_by_name() {
 }
 
 #[test]
-fn the_real_schema_has_the_three_client_commands() {
+fn the_real_schema_has_the_four_client_commands() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
     let ir = ir::lower(&load::load_dir(&dir).unwrap()).unwrap();
     let commands: Vec<(&str, &str)> = ir
@@ -397,6 +397,7 @@ fn the_real_schema_has_the_three_client_commands() {
             ("clear", "actions.new_chat"),
             ("quit", "actions.quit"),
             ("resume", "actions.recent_chats"),
+            ("settings", "actions.open_settings"),
         ]
     );
 }
