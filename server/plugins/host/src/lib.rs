@@ -25,6 +25,7 @@ pub mod language;
 pub mod listing;
 pub mod manifest;
 pub mod packages;
+pub mod packs;
 pub mod pump;
 pub mod redact;
 pub mod schedule;

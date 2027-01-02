@@ -55,7 +55,7 @@ use crate::backends::Shipped;
 use crate::books::{Books, PluginNotices};
 use crate::catalog;
 use crate::consent::Scope;
-use crate::folders::{self, PACK_WAIT};
+use crate::folders::{self, ItemKind, PACK_WAIT};
 use crate::grant_diff::Held;
 use crate::health::Failures;
 use crate::listing::{Listing, listing};
@@ -1271,7 +1271,8 @@ impl PluginHost {
     /// Shows the refused values among `items`, never the value itself. A
     /// value for a plugin that is not installed is not a problem: it waits.
     fn note_refused(&self, root: &Path, items: &[folders::Item]) {
-        for it in items.iter().filter(|it| it.refused.is_some()) {
+        let settings = items.iter().filter(|it| it.kind == ItemKind::Setting);
+        for it in settings.filter(|it| it.refused.is_some()) {
             let installed = read(&self.0.shared.specs).contains_key(&it.plugin);
             let setting = self.setting_of(&it.plugin, &it.key);
             let Some(why) = folders::quiet_refusal(&it.id, &it.value, setting.as_ref()) else {
@@ -1297,9 +1298,27 @@ impl PluginHost {
             .cloned()
     }
 
+    /// What is installed of a team pack's plugin `name` (spec 17.7), given
+    /// the lock `installed`.
+    fn have(&self, name: &str, installed: Option<&lockfile::Lock>) -> crate::packs::Have {
+        use crate::packs::Have;
+        if self
+            .spec(name)
+            .is_some_and(|spec| spec.origin == Origin::Dev)
+        {
+            return Have::Own;
+        }
+        match installed.and_then(|l| l.plugins.get(name)) {
+            Some(e) => Have::Registry(e.version.clone()),
+            None if lockfile::plugins_dir(&self.0.home).join(name).exists() => Have::Own,
+            None => Have::None,
+        }
+    }
+
     /// Opens the pack view for `folder` at `root` when its file proposes
-    /// values the person has not answered and one of them could apply.
-    /// Only the values that changed since the last answer are listed.
+    /// values the person has not answered and one of them could apply:
+    /// settings, and a team pack's plugins and rules (spec 17.7). Only the
+    /// values that changed since the last answer are listed.
     async fn ask_pack(&self, root: &Path, folder: &Folder, caller: Option<String>) {
         let s = &self.0;
         let p = &folder.proposal;
@@ -1310,7 +1329,16 @@ impl PluginHost {
             return;
         }
         let setting = |plugin: &str, key: &str| self.setting_of(plugin, key);
-        let items = folders::review(p, folder.answered.as_ref(), &setting);
+        let mut items = folders::review(p, folder.answered.as_ref(), &setting);
+        if !p.pack.is_empty() {
+            let home = s.home.clone();
+            let installed = tokio::task::spawn_blocking(move || lockfile::read(&home).ok())
+                .await
+                .ok()
+                .flatten();
+            let have = |name: &str| self.have(name, installed.as_ref());
+            items.extend(crate::packs::review(p, folder.answered.as_ref(), &have));
+        }
         if !folders::worth_asking(&items) {
             // Nothing the person could accept (a value went, or only
             // refused ones changed): show why, and note the new file. A
@@ -1341,13 +1369,22 @@ impl PluginHost {
         let Ok(addr) = s.svc.child("prompt", &id) else {
             return;
         };
+        let team = items.iter().any(|it| it.kind != ItemKind::Setting);
+        let question = if team {
+            format!(
+                "{} proposes a team pack. Accept the parts H7 should use; nothing installs or applies until you do.",
+                root.display()
+            )
+        } else {
+            format!(
+                "{} sets these for its folder. Accept the ones H7 should use.",
+                root.display()
+            )
+        };
         let ask = i::Ask {
             prompt: addr.to_string(),
             form: i::AskForm::Multi as i32,
-            question: format!(
-                "{} sets these for its folder. Accept the ones H7 should use.",
-                root.display()
-            ),
+            question,
             choices: items
                 .iter()
                 .map(|it| i::AskChoice {
@@ -1438,6 +1475,13 @@ impl PluginHost {
             .unwrap_or_default()
             .into_iter()
             .collect();
+        // The pack plugins accepted now (spec 17.7): each installs through
+        // the normal path, with its own consent.
+        let install: Vec<crate::packs::PackPlugin> = (ask.items.iter())
+            .filter(|it| it.kind == ItemKind::Plugin && it.refused.is_none())
+            .filter(|it| accepted.contains(&it.id))
+            .filter_map(|it| crate::packs::plugin_of(&it.key, &it.value).ok())
+            .collect();
         let (home, root) = (s.home.clone(), ask.root.clone());
         let saved = tokio::task::spawn_blocking(move || {
             let mut trust = folders::Trust::load(&home);
@@ -1449,7 +1493,65 @@ impl PluginHost {
             tracing::warn!(folder = %root.display(), "{} was not saved", folders::TRUST_FILE);
         }
         self.folder_changed(&root).await;
+        if !install.is_empty() {
+            // Off the reply: each install asks through a prompt this
+            // service answers.
+            let host = self.clone();
+            tokio::spawn(async move { host.install_pack(&root, install).await });
+        }
         true
+    }
+
+    /// Installs the team pack plugins the person accepted for the folder at
+    /// `root` (spec 17.7), one by one, through the normal install path with
+    /// its consent and trust card. A plugin that does not install is shown
+    /// once, with why.
+    async fn install_pack(&self, root: &Path, plugins: Vec<crate::packs::PackPlugin>) {
+        let s = &self.0;
+        let Some(consent) = crate::service::prompt_consent(s) else {
+            tracing::info!(folder = %root.display(), "the pack's plugins wait: the plugins service has not started");
+            return;
+        };
+        for pp in plugins {
+            let done = s
+                .installer
+                .install_build(&pp.name, &pp.version, &pp.sha256, &consent)
+                .await;
+            match done {
+                Ok(done) => {
+                    let names: Vec<String> = done.into_iter().map(|(n, _)| n).collect();
+                    self.adopt(&names).await;
+                }
+                // The person said no at the install's own consent.
+                Err(InstallError::Declined { .. }) => {}
+                Err(e) => {
+                    if let InstallError::Partial { installed, .. } = &e {
+                        self.adopt(installed).await;
+                    }
+                    let line = format!(
+                        "{}: the team pack's {} was not installed: {e}",
+                        root.display(),
+                        pp.name
+                    );
+                    self.note_pack(&line, e.code());
+                }
+            }
+        }
+    }
+
+    /// Shows a team pack plugin that did not install once, under the
+    /// install's code.
+    fn note_pack(&self, line: &str, code: Code) {
+        let s = &self.0;
+        if !lock(&s.folder_notes).insert(line.to_string()) {
+            return;
+        }
+        s.shared.notices.notice(Notice::new(
+            code.as_str(),
+            s.svc.clone(),
+            line.to_string(),
+            "install it by hand with h7 plugin install, or ask the repo to fix .h7/plugins.lock",
+        ));
     }
 
     /// `name`'s last log lines. A stopped plugin is revived (spec 7.4): a
