@@ -1,25 +1,25 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 # Made by .github/scripts/packages.py for each release: do not edit by hand.
 PackageIdentifier: hkfe.H7
-PackageVersion: 0.6.0
+PackageVersion: 0.6.1
 InstallerType: zip
 NestedInstallerType: portable
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/hkfe/h7/releases/download/v0.6.0/h7-0.6.0-x86_64-pc-windows-msvc.zip
-  InstallerSha256: DF5217337F747BE9C81EE2ABAAD71D873483120EFB33B3D6A12655D11CBA8F68
+  InstallerUrl: https://github.com/hkfe/h7/releases/download/v0.6.1/h7-0.6.1-x86_64-pc-windows-msvc.zip
+  InstallerSha256: 0AC6C3055E342198C8D8FA15DA85D26966DB614D0AD147D08FFFB01BB8DA1A08
   NestedInstallerFiles:
-  - RelativeFilePath: h7-0.6.0-x86_64-pc-windows-msvc\h7.exe
+  - RelativeFilePath: h7-0.6.1-x86_64-pc-windows-msvc\h7.exe
     PortableCommandAlias: h7
-  - RelativeFilePath: h7-0.6.0-x86_64-pc-windows-msvc\h7-server.exe
+  - RelativeFilePath: h7-0.6.1-x86_64-pc-windows-msvc\h7-server.exe
     PortableCommandAlias: h7-server
 - Architecture: arm64
-  InstallerUrl: https://github.com/hkfe/h7/releases/download/v0.6.0/h7-0.6.0-aarch64-pc-windows-msvc.zip
-  InstallerSha256: 0636BFADE663B092E54E00A6EED32537B531AA58D48F83ADE4A8BDAAB912C870
+  InstallerUrl: https://github.com/hkfe/h7/releases/download/v0.6.1/h7-0.6.1-aarch64-pc-windows-msvc.zip
+  InstallerSha256: 9306941B677AD298F4369F1CCF294374092B99AA0C47DBFB529C2AE9C8358A0E
   NestedInstallerFiles:
-  - RelativeFilePath: h7-0.6.0-aarch64-pc-windows-msvc\h7.exe
+  - RelativeFilePath: h7-0.6.1-aarch64-pc-windows-msvc\h7.exe
     PortableCommandAlias: h7
-  - RelativeFilePath: h7-0.6.0-aarch64-pc-windows-msvc\h7-server.exe
+  - RelativeFilePath: h7-0.6.1-aarch64-pc-windows-msvc\h7-server.exe
     PortableCommandAlias: h7-server
 ManifestType: installer
 ManifestVersion: 1.28.0
