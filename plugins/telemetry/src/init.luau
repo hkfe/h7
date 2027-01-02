@@ -22,6 +22,27 @@
 -- What one send holds (Count.body): schema, install_id, tokens, version.
 -- A failed send waits 5 minutes, then twice as long each time, up to a
 -- day; the tokens wait with it (at most Count.MAX_TOKENS per send).
+--
+-- Plugin reports (plugin API v3 17.6) are separate, for plugin authors:
+--
+--   plugin_reports off (the default)  nothing is counted or sent.
+--   plugin_reports on                 H7 counts what registry plugins do
+--                                     wrong. A day later, then once a day,
+--                                     this plugin reads the batch
+--                                     (Plugins:Reports; H7 asks the person
+--                                     the first time) and sends it to
+--                                     /api/plugin-reports with its own
+--                                     random id, never the token id. The
+--                                     due time and an unsent batch are kept
+--                                     in Storage, so a restart does not
+--                                     put a report off.
+--   plugin_reports off again          the id, the due time and anything
+--                                     unsent are forgotten, and H7 drops
+--                                     its counts.
+--
+-- What one batch holds (Reports.body): counts, error codes, plugin file
+-- lines, function names, tools and hook points. No text, paths, settings
+-- or threads.
 
 local Input = h7:GetService("Input")
 local UI = h7:GetService("UI")
@@ -30,10 +51,14 @@ local Settings = h7:GetService("Settings")
 local Storage = h7:GetService("Storage")
 local Usage = h7:GetService("Usage")
 local Net = h7:GetService("Net")
+local Plugins = h7:GetService("Plugins")
 local Count = require("./count")
+local Sender = require("./sender")
 
 local share = Settings:Bool("share_tokens")
 local endpoint = Settings:String("endpoint")
+local shareReports = Settings:Bool("plugin_reports")
+local reportsEndpoint = Settings:String("reports_endpoint")
 
 local QUESTION = "Share an anonymous count of tokens H7 processes? Only a random install id, "
 	.. "the token count and the H7 version are sent. Nothing about your work."
@@ -139,6 +164,10 @@ local function showQuestion()
 					UI.Text({ Text = QUESTION }),
 					UI.Text({
 						Text = "Turn it off at any time: /plugin settings telemetry, Share an anonymous token count.",
+						Tone = "dim",
+					}),
+					UI.Text({
+						Text = "Error reports for plugin authors are a separate setting, off until you turn it on there.",
 						Tone = "dim",
 					}),
 					UI.Row({
@@ -311,7 +340,63 @@ local function tick()
 	end
 end
 
+-- Plugin reports: when they are read and sent is in ./sender.
+local reports = Sender.new({
+	now = function(): number
+		return Tasks:Now()
+	end,
+	read = read,
+	write = write,
+	forget = forget,
+	newId = newId,
+	fetch = function(): (any, string?)
+		local batch, err = Plugins:Reports():Await()
+		if err or batch == nil then
+			return nil, if type(err) == "table" then err.code else nil
+		end
+		return batch, nil
+	end,
+	post = function(body: string): number?
+		local res, err = Net:Request({
+			Url = reportsEndpoint:Get(),
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json" },
+			Body = body,
+			TimeoutMs = 15000,
+			MaxBytes = 4096,
+		}):Await()
+		if err or res == nil then
+			return nil
+		end
+		return res.Status
+	end,
+})
+local reportsBusy = false
+
+local function reportsTick()
+	if reportsBusy then
+		return
+	end
+	reportsBusy = true
+	local ok = pcall(function()
+		if shareReports:Get() then
+			Sender.tick(reports)
+		end
+	end)
+	reportsBusy = false
+	if not ok then
+		Sender.failed(reports)
+	end
+end
+
 Settings.Changed:Connect(function(key: string)
+	if key == "plugin_reports" then
+		-- Off forgets the id and anything unsent; on again starts anew.
+		Tasks:Spawn(function()
+			Sender.reset(reports)
+		end)
+		return
+	end
 	if key ~= "share_tokens" then
 		return
 	end
@@ -348,4 +433,5 @@ end)
 
 Tasks:Every(TICK_MS, function()
 	Tasks:Spawn(tick)
+	Tasks:Spawn(reportsTick)
 end)

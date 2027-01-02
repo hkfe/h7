@@ -48,6 +48,8 @@ impl AuditSink for PluginAudit {
         let tool = e.action.strip_prefix("tool:").unwrap_or(&e.action);
         let fix = refusal_fix(tool, code);
         let now = e.time_ms;
+        // Counted by tool for the daily plugin report (plugin API v3 17.6).
+        self.books.reports().refused(&plugin, tool);
         match self
             .books
             .with(&plugin, |b| b.refused(tool, code, &fix, now))

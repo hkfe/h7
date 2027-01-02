@@ -134,3 +134,20 @@ fn a_call_newer_than_the_api_of_h7_min_is_refused() {
         )
     );
 }
+
+#[test]
+fn only_telemetry_may_read_the_plugin_reports() {
+    // plugin API v3 17.6: the daily report is internal to telemetry.
+    let info = METHODS
+        .iter()
+        .find(|m| m.service == "plugins" && m.method == "reports")
+        .unwrap();
+    assert_eq!(info.level, Level::Internal);
+    for dev in [true, false] {
+        assert_eq!(level_refusal(info, "telemetry", dev), None);
+        assert_eq!(
+            level_refusal(info, "git", dev),
+            Some("plugins.reports is internal: only telemetry may call it".to_string())
+        );
+    }
+}
