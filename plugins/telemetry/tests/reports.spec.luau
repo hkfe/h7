@@ -94,7 +94,11 @@ describe("Reports", function()
 		end
 		local body = Reports.body(ID, batch(many)) :: string
 		expect(#body <= Reports.MAX_BYTES):toBe(true)
-		expect(bod-- A fake H7 for the sender: its store, the batch it gives, how the
+		expect(body):toContain('"name":"p1"')
+	end)
+end)
+
+-- A fake H7 for the sender: its store, the batch it gives, how the
 -- collector answers, and a clock that ticks once a minute as the
 -- plugin's timer does.
 type Fake = {

@@ -1000,7 +1000,7 @@ mod tests {
                 text.push_str("\nstack traceback:\nsrc/init.luau:5 function run\n\tsrc/a.luau:7: in local 'go'");
                 r.error("git", &text);
                 r.refused("git", rng.pick(&tools));
-                r.hook("git", rng.pick(&points), rng.next() % 2 == 0);
+                r.hook("git", rng.pick(&points), rng.next().is_multiple_of(2));
             }
             let batch = r.take("0.6.0", "linux", &names(&["git"]));
             assert!(!batch.plugins.is_empty());
