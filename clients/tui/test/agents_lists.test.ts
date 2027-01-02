@@ -96,12 +96,15 @@ test("ctrl+b lists every thread under its folder, live subagents under their thr
   const w = await setup()
   await w.key("ctrl+b")
   const list = w.last(THREADS_VIEW)!
-  expect(w.names(list.rows)).toEqual(["# /w", "parser", "  audit", "  1 done", "docs", "# /v", "api"])
+  expect(w.names(list.rows)).toEqual(["# /w", "parser", "  audit", "  1 subagent finished", "docs", "# ", "# /v", "api"])
+  // No glyphs: each row says its state in words.
+  expect(list.rows.some((r) => r.glyph !== undefined || r.mark !== undefined)).toBe(false)
+  expect(list.placement).toBeUndefined()
   // It opens on the thread that needs you.
   const first = w.ui.find((m) => m.piece.kind === "list")!.piece
   expect(first.kind === "list" && first.selected).toBe(`t|${T2}`)
   // Another agent than Claude Code says which, once the names are read.
-  await waitFor(() => JSON.stringify(w.last(THREADS_VIEW)!.rows.find((r) => r.id === `t|${T3}`)!.cells.now).includes("Codex · "), "the agent's name")
+  await waitFor(() => JSON.stringify(w.last(THREADS_VIEW)!.rows.find((r) => r.id === `t|${T3}`)!.cells.agent).includes("Codex"), "the agent's name")
 })
 
 test("enter on the folded row unfolds the finished subagents", async () => {
@@ -153,12 +156,12 @@ test("opening a subagent reads its own log", async () => {
   expect(r.events).toEqual([{ kind: "text", text: "found it" }])
 })
 
-test("in the app, ctrl+b opens the threads list as a popup", async () => {
+test("in the app, ctrl+b opens the threads list as a full-window list", async () => {
   const w = await sdkWorld()
   closers.push(() => w.close())
   await waitFor(() => w.app.bindings.some((b) => b.key === "ctrl+b"), "the bindings")
   w.app.key(ctrl("b"))
-  await waitFor(() => w.app.popups.has(THREADS_VIEW), "the list")
+  await waitFor(() => w.app.screens.has(THREADS_VIEW), "the list")
 })
 
 test("an agent's action, tool count and start time come from its node", async () => {

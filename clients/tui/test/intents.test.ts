@@ -408,7 +408,7 @@ test("ctrl+b still opens the threads list, as the TUI's own action; ctrl+t is no
   await waitFor(() => w!.app.bindings.some((b) => b.key === "ctrl+b" && b.action === "actions.threads"), "the bindings")
   expect(w.app.bindings.find((b) => b.key === "ctrl+t")).toBeUndefined()
   w.app.key(ctrl("b"))
-  await waitFor(() => w!.app.popups.has(THREADS_VIEW), "the threads list")
+  await waitFor(() => w!.app.screens.has(THREADS_VIEW), "the threads list")
 })
 
 test("a person's [keys] binding on one of the TUI's own keys loses it, with a notice", async () => {

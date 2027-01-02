@@ -102,6 +102,7 @@ function markRows(app: App, now: number): Line[] {
 const KEYS: [string, string][] = [
   ["enter", "type a message"],
   ["ctrl+r", "recent chats"],
+  ["ctrl+b", "threads"],
   ["/", "commands"],
   ["?", "shortcuts"],
 ]
