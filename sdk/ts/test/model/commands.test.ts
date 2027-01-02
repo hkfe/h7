@@ -254,7 +254,7 @@ test("an older catalog without client commands still completes them", () => {
   const r = newReplica()
   apply(r, [set(CATALOG, "Catalog", "commands", [commandBytes({ name: "help", source: "builtin" })])])
   const router = new CommandRouter({ run: async () => create(RunReplySchema) }, { send: async () => undefined, intents: { handle: () => create(CommandReplySchema) }, catalog: new Catalog(r) })
-  expect(lineOf(router.completions("/"))).toEqual(["/clear", "/quit", "/resume", "/help"])
+  expect(lineOf(router.completions("/"))).toEqual(["/clear", "/quit", "/resume", "/settings", "/help"])
 })
 
 test("a command written as a dict reads its usage, arg_option and flags", () => {
@@ -315,7 +315,7 @@ function argsRouter(complete?: Parameters<typeof pluginCompleter>[0]) {
 test("a hidden command is left out of completion; an alias completes as its command", () => {
   const { router } = argsRouter()
   expect(lineOf(router.completions("/"))).not.toContain("/secret")
-  expect(lineOf(router.completions("/se"))).toEqual([])
+  expect(lineOf(router.completions("/sec"))).toEqual([])
   expect(lineOf(router.completions("/r"))).toContain("/review ")
   expect(lineOf(router.completions("/rv"))).toEqual(["/rv "])
   expect(lineOf(router.completions("/rv x h7://you/laptop/thread/t"))).toEqual(["/rv x h7://you/laptop/thread/t1", "/rv x h7://you/laptop/thread/t2"])
