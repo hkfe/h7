@@ -36,7 +36,7 @@ import { type Queue, approvalBox, questionBox } from "./cards"
 import { statusLine, topLine, winbarLine, workingLine } from "./chrome"
 import { inputBox, MAX_INPUT_ROWS, queueBox } from "./composer"
 import { homeScreen } from "./home"
-import { MENU_ROWS, mentionRows, menuRows } from "./menu"
+import { atSearchRows, MENU_ROWS, mentionRows, menuRows } from "./menu"
 import { optionScreen } from "./options"
 import { accountAskBox, accountBox } from "./accounts"
 import { browserScreen } from "./browser"
@@ -144,7 +144,9 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   const winbar = rows >= 10 ? winbarLine(app, columns) : undefined
   const top = rows >= 8 ? [topLine(app, columns, now), ...(winbar ? [winbar] : [])] : []
   const entries = app.menu()
-  const files = entries ? undefined : app.mentions()
+  const found = entries ? undefined : app.atSearch()
+  const files = entries || found ? undefined : app.mentions()
+  const names = entries || found ? [] : app.atNames()
 
   const status = statusLine(app, columns)
 
@@ -190,7 +192,8 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
     overlay = indent(accountAskBox(app, app.picker.ask, bw, room - 2, guard > 0))
   } else if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2, app.home))
   else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
-  else if (files) overlay = mentionRows(app, files, columns, Math.min(MENU_ROWS, room - 2))
+  else if (found) overlay = atSearchRows(app, found, columns, Math.min(MENU_ROWS, room - 2))
+  else if (files || names.length > 0) overlay = mentionRows(app, files ?? [], columns, Math.min(MENU_ROWS, room - 2), names)
   else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw, app.bindings, app.actionCaps()))
   else if (!waiting) {
     // Passive: it takes no keys, and never covers a card.

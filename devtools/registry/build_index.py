@@ -121,6 +121,8 @@ REGISTRY = f"{PLUGINS}/registry.toml"
 SCHEMA = "server/services/schema"
 #: The scope a ``[schedule.<name>]`` table grants (plugin API v3 23.5).
 JOBS_SCOPE = "schedule:jobs"
+#: The scope a ``[context.<source>]`` table grants (plugin API v3 23.3).
+CONTEXT_SCOPE = "context:provide"
 #: The folder of a plugin's ACP presets, which run outside the sandbox.
 PRESETS = "backends"
 #: The index's format: 1 and 2 were 0.4's v1 indexes.
@@ -651,6 +653,8 @@ def trust_card(root: Path, folder: Path, manifest: dict, tier: str) -> dict:
     tools.update(points[p] for p in hooks if p in points)
     if isinstance(manifest.get("schedule"), dict) and manifest["schedule"]:
         tools.add(JOBS_SCOPE)
+    if isinstance(manifest.get("context"), dict) and manifest["context"]:
+        tools.add(CONTEXT_SCOPE)
     can_do = []
     for tool in sorted(tools):
         key, scope = tool.split(":", 1)

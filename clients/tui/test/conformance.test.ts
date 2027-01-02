@@ -14,6 +14,7 @@ import type { UiMessage } from "../src/connection/port"
 import { logDecoders } from "../src/connection/sdk/decode"
 import { servicePorts } from "../src/connection/sdk/ports"
 import { SdkServer } from "../src/connection/sdk/server"
+import { key } from "../src/input/key"
 import { App } from "../src/state/app"
 import { fakeClient, fakePorts } from "./sdk_fakes"
 
@@ -52,6 +53,29 @@ const tui: ConformanceAdapter = {
       // What the App draws: its transcript (with the route rows and origins) and every UI piece it was sent.
       shows: () => JSON.stringify([app.transcript.items, pieces]),
       views: () => [...views],
+      // Typed into the composer: the `@` list once the sources and the search have come, then Tab on the pick.
+      async mention(text, pick) {
+        app.composer.set(text)
+        app.changed()
+        const shown = (): readonly string[] | undefined => {
+          const found = app.atSearch()
+          if (found) return found.state.kind === "found" ? found.state.choices.map((c) => c.label) : found.state.kind === "failed" ? [] : undefined
+          const names = app.atNames()
+          return names.length > 0 ? names.map((r) => r.put) : undefined
+        }
+        let rows = shown()
+        for (let i = 0; i < 50 && rows === undefined; i++) {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+          rows = shown()
+        }
+        const choices = app.atSearch()?.state
+        const at = pick === undefined || choices?.kind !== "found" ? -1 : choices.choices.findIndex((c) => c.id === pick)
+        if (at >= 0) {
+          app.menuSelected = at
+          app.key(key("tab"))
+        }
+        return rows ?? []
+      },
       thread: (address) => server.threadRow(address),
       close: () => server.close(),
     }

@@ -47,6 +47,7 @@ h7-svc-approvals = { path = "../services/impl/approvals" }
 h7-svc-backends = { path = "../services/impl/backends" }
 h7-svc-catalog = { path = "../services/impl/catalog" }
 h7-svc-config = { path = "../services/impl/config" }
+h7-svc-context = { path = "../services/impl/context" }
 h7-svc-exec = { path = "../services/impl/exec" }
 h7-svc-files = { path = "../services/impl/files" }
 h7-svc-git = { path = "../services/impl/git" }

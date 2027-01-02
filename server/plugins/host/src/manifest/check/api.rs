@@ -31,6 +31,7 @@ pub(crate) const OBJECT_METHODS: &[(&str, &str, &str)] = &[
 /// `Plugins:Interface` and `Plugins:Stale` (`h7_plugins_runtime::exports`), `Secrets:Get`, and 0.5's `Net:Get` and
 /// `Net:Post` (`h7_plugins_runtime::secrets`). Keep it in step with them.
 pub(crate) const RUNTIME_MEMBERS: &[(&str, &[&str])] = &[
+    ("context", &["Provide"]),
     ("net", &["Get", "Post"]),
     ("plugins", &["Export", "Get", "Interface", "Stale"]),
     ("schedule", &["On"]),

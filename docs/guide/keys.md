@@ -17,7 +17,7 @@ description: The keys of the input, the chat, approvals and the command menu.
 | Esc | stop the turn |
 | Ctrl+C | copy the selection, stop the turn, clear the input, or quit (press it twice) |
 | Ctrl+V (Alt+V on Windows) | paste the clipboard's image as an `[Image #1]` chip |
-| `@` | complete paths in the folder |
+| `@` | complete paths in the folder, and the context sources plugins provide: `@tickets:` searches one, and Tab attaches the result as a chip |
 | `/` | the command menu |
 
 Pasting or dropping an image file adds it as a chip; any other file goes in as `@path`. Backspace removes a chip whole, and a message recalled with Up keeps its images.

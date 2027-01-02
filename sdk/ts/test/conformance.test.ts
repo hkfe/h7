@@ -12,6 +12,8 @@ import {
   type AskResult,
   Catalog,
   CommandRouter,
+  contextCalls,
+  ContextComposer,
   DeclineReason,
   type Declined,
   DONE,
@@ -34,7 +36,7 @@ import { IntentSchema, IntentKind, ViewKind } from "@h7/client/pb/h7/svc/intents
 import type { FakeGateway } from "@h7/client/testing"
 
 import { CommandsClient } from "../src/gen/commands.js"
-import { type ClientUnderTest, type ConformanceAdapter, loadScenarios, NODE, parseScenario, runScenario, type Scenario, T1, viewKey } from "../conformance/runner"
+import { type ClientUnderTest, composerMention, type ConformanceAdapter, loadScenarios, NODE, parseScenario, runScenario, type Scenario, T1, viewKey } from "../conformance/runner"
 
 const scenarios = loadScenarios()
 const byId = (id: string): Scenario => scenarios.find((s) => s.id === id)!
@@ -83,10 +85,12 @@ interface Options {
   /** Runs every line as text for the thread, as a client with no router would. */
   noRouter?: boolean
   declines?: ConformanceAdapter["declines"]
+  /** What the window's `@` list does instead of the SDK's; unset for none at all. */
+  mention?: ClientUnderTest["mention"] | "sdk"
 }
 
 /** A window built from the SDK alone: its models, its router and a recording surface. */
-function sdkWindow(opts: Options = {}): ConformanceAdapter {
+function sdkWindow(opts: Options = { mention: "sdk" }): ConformanceAdapter {
   return {
     name: "sdk",
     ...(opts.declines ? { declines: opts.declines } : {}),
@@ -103,8 +107,11 @@ function sdkWindow(opts: Options = {}): ConformanceAdapter {
       const transcript = new TranscriptReducer(T1)
       const stop = transcript.follow(client.log(T1))
       const router = new CommandRouter(new CommandsClient(client.transport), { send: async (_t, text) => text, intents, catalog })
+      const compose = new ContextComposer(contextCalls(client.transport), T1)
+      const mention: ClientUnderTest["mention"] = opts.mention === "sdk" ? (text, pick) => composerMention(compose, text, pick) : opts.mention
       return {
         address: address.toString(),
+        ...(mention ? { mention } : {}),
         async command(line) {
           if (opts.noRouter) return { send: line }
           const r = await router.runCommand(line, T1)
@@ -168,6 +175,15 @@ test("a command that settles the wrong way fails", async () => {
   expect(failures).toContain('command.local step 1 (sdk): /quit: settled {"send":"/quit"}, want {"local":"quit"}')
   const handled = await runScenario(byId("command.handled"), sdkWindow({ noRouter: true }))
   expect(handled.some((f) => f.includes("never reached commands.run"))).toBe(true)
+})
+
+test("a window whose @ list drifts fails, and one with none is checked on the SDK alone", async () => {
+  const scenario = byId("compose.at_source")
+  const wrong = await runScenario(scenario, sdkWindow({ mention: async () => ["Login fails"] }))
+  expect(wrong).toContain('compose.at_source step 2 (sdk): @tic: the window lists ["Login fails"], want ["@tickets:"]')
+  // It listed the right results but picked nothing.
+  expect(wrong).toContain('compose.at_source step 3 (sdk): fix @tickets:log: attached [], want ["T-12 Login fails"]')
+  expect(await runScenario(scenario, sdkWindow({}))).toEqual([])
 })
 
 test("the unknown intent kind is declined too_old by the SDK whatever the surface does", async () => {

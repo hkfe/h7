@@ -113,6 +113,9 @@ pub struct Manifest {
     /// Plugin API 3: `[schedule.<name>]`, the jobs it may set, by name
     /// (plugin API v3 23.5). Declaring one grants `schedule:jobs`.
     pub schedule: BTreeMap<String, ScheduleDecl>,
+    /// Plugin API 3: `[context.<source>]`, the context sources it provides,
+    /// by name (plugin API v3 23.3). Declaring one grants `context:provide`.
+    pub context: BTreeMap<String, ContextDecl>,
     /// Plugin API 3: `[provides]`, the named interfaces it provides, by
     /// name, with the version it gives (plugin API v3 13.2).
     pub provides: BTreeMap<String, semver::Version>,
@@ -261,6 +264,18 @@ pub struct HookDecl {
 pub struct ScheduleDecl {
     /// The reason shown at install, on the trust card's Jobs line.
     pub why: String,
+}
+
+/// A context source the plugin provides (`[context.<source>]`, plugin API
+/// v3 23.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextDecl {
+    /// What the person reads.
+    pub doc: String,
+    /// What the agent reads: when to search it and what a fetch gives.
+    pub model_doc: String,
+    /// The kinds of item it gives, in file order: `text`, `diff` or `log`.
+    pub kinds: Vec<String>,
 }
 
 /// What a plugin may ask for, each with the reason shown when it asks.

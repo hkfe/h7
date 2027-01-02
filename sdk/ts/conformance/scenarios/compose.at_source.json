@@ -1,0 +1,14 @@
+{
+  "id": "compose.at_source",
+  "doc": "@ sources in the composer (plugin API v3 23.3): @ completes a plugin's source, @tickets: searches it, and a pick fetches the item and attaches it as a chip.",
+  "covers": ["call:context.sources", "call:context.search", "call:context.fetch", "call:thread.attach_context"],
+  "steps": [
+    {"context": {
+      "sources": [{"id": "conformance.tickets", "plugin": "conformance", "name": "tickets", "doc": "Open tickets for this repo", "modelDoc": "Search open tickets by title.", "kinds": ["text"]}],
+      "choices": {"conformance.tickets": [{"id": "T-12", "label": "Login fails", "detail": "open"}, {"id": "T-40", "label": "Logout is slow"}, {"id": "T-7", "label": "Dark mode"}]},
+      "items": {"conformance.tickets T-12": {"source": "conformance.tickets", "id": "T-12", "kind": "text", "title": "T-12 Login fails", "text": "Steps: sign in with a new account.", "truncated": false}}
+    }},
+    {"mention": "@tic", "expect": {"choices": ["@tickets:"], "attached": []}},
+    {"mention": "fix @tickets:log", "pick": "T-12", "expect": {"choices": ["Login fails", "Logout is slow"], "attached": ["T-12 Login fails"]}}
+  ]
+}

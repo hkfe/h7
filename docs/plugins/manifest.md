@@ -111,6 +111,32 @@ and may not ask, send or start a turn. The check refuses a `Schedule:On`
 or `Schedule:Set` for a name with no declaration, and warns of a
 declaration with no `Schedule:On`. See [`api/schedule.md`](api/schedule.md).
 
+In schema 4 a `[context.<source>]` table declares a context source the
+plugin provides: things a person or the agent can search and pull into
+a thread, such as tickets or docs. Each needs `doc` (what it holds, at
+most 200 characters, shown at install and in pickers), `model_doc`
+(when the agent should search it) and `kinds`, one or more of `text`,
+`diff` and `log`. Kind `skill` is kept for a later H7 and refused. A
+declaration grants `context:provide` and the Context service, so
+`provide` is never listed under `[services]`; a plugin that only reads
+other sources lists `context` there with scope `read`. Each source is
+also a trigger, `context:<source>`: the first search loads a lazy
+plugin. A plugin declares at most 16 sources.
+
+```toml
+[context.tickets]
+doc = "Open tickets"
+model_doc = "Search open tickets by title or id."
+kinds = ["text"]
+```
+
+The code serves it with `Context:Provide("tickets", { Search = fn,
+Fetch = fn })`. A search has 1 s and gives at most 50 choices; a fetch
+has 5 s and its text is cut at 64 KB. A handler that fails gives no
+results, and the plugin's log says why. The check refuses a
+`Context:Provide` for a source with no declaration, and a declaration
+with no `Context:Provide`.
+
 In schema 4 `[provides]` and `[uses]` name the interfaces H7 defines
 that the plugin provides, at a version, or uses, in a range. The check
 asks a provider for what the interface needs, such as the `picker`
