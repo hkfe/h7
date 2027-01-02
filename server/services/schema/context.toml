@@ -67,7 +67,7 @@ title = "A context source failed"
 doc = "The provider raised an error, returned what is not an item, or is not running."
 message = "{name} failed: {why}"
 next = "update the plugin that provides it, or tell its author: /plugin log shows what it did"
-fix = "make the source's Fetch return { Title, Text, Kind? }, or raise a coded error"
+fix = "make the source's Fetch return a table with Title, Text and an optional Kind, or raise a coded error"
 fields = { name = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
 class = "plugin"
 severity = "error"
