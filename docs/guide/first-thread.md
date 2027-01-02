@@ -16,6 +16,8 @@ h7 stop            stop the server
 
 ![The H7 window after one turn. The top bar shows the chat's title, Refuse tokens at exp, and the git branch fix/token-expiry. Claude searches for payload.exp, reads src/auth/token.ts, changes the check from greater-than to greater-or-equal, adds a test, and runs bun test test/auth: 14 tests pass. At the bottom, the input box and the status line: accept edits, opus 5.5, 25% context, $0.38](../images/guide/chat.png "A chat after one turn: each tool call is one line with its result on the right, and every edit shows its diff.")
 
+If the agent cannot start (its CLI is not installed, is too old, or is turned off), the start screen says so, with the server's reason and what to do, before you type; `/model` says the same when there are no models to choose. [Troubleshooting](troubleshooting.md) has each message.
+
 ## One server, many windows
 
 The first `h7` starts `h7-server`. It owns every chat and keeps running after windows close, until `h7 stop`. Close the terminal and the turn keeps going; open the chat again, from any number of windows at once, and you see it live.
