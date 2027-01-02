@@ -65,6 +65,9 @@ const TYPING_MS = 2_000
  * or crashed) is never answered, so it fails here instead of hanging.
  */
 export const ANSWER_AFTER_BACK_MS = 15_000
+/** How often, and first how long after, a failed read of the accounts is tried again; each wait is twice the one before. */
+const ACCOUNTS_TRIES = 5
+const ACCOUNTS_AGAIN_MS = 1_000
 
 /** A thread's log this window follows. */
 interface Open {
@@ -135,6 +138,8 @@ export class SdkServer implements ServerLink {
   /** Counts the reads of the accounts: an answer that comes after a later one's is older. */
   private accountsAsked = 0
   private accountsRead = 0
+  /** The next read of accounts never read yet, after a failed one. */
+  private accountsAgain: ReturnType<typeof setTimeout> | undefined
   /** The terminal's focus as last reported; a report with only `idle_ms` keeps it. */
   private focused = true
   /** Each thread's folder, which its Thread node does not carry: from threads this window made, else read once from the thread's first entry. */
@@ -264,9 +269,19 @@ export class SdkServer implements ServerLink {
     )
   }
 
-  /** Reads the accounts in the background. A server without them, or a list it cannot read, leaves what was known. */
-  private learnAccounts(): void {
-    this.readAccounts().catch(() => {})
+  /**
+   * Reads the accounts in the background. A server without them, or a list
+   * it cannot read, leaves what was known; a list never read yet is asked
+   * for again a few times, as the rows name their accounts from it.
+   */
+  private learnAccounts(tries = 0): void {
+    this.readAccounts().catch(() => {
+      if (this.closed || this.accountsKnown !== undefined || this.accountsAgain !== undefined || tries >= ACCOUNTS_TRIES) return
+      this.accountsAgain = setTimeout(() => {
+        this.accountsAgain = undefined
+        if (!this.closed) this.learnAccounts(tries + 1)
+      }, ACCOUNTS_AGAIN_MS * 2 ** tries)
+    })
   }
 
   loginOf(thread: string): string | undefined {
@@ -377,6 +392,7 @@ export class SdkServer implements ServerLink {
 
   close(): void {
     this.closed = true
+    clearTimeout(this.accountsAgain)
     for (const s of this.stops.splice(0)) s()
     for (const o of this.open.values()) o.stop("the window closed")
     this.open.clear()
@@ -501,12 +517,18 @@ export class SdkServer implements ServerLink {
     return account === undefined ? label : `${label} (${account})`
   }
 
-  /** The name of the added account the thread is on; none on a main login. */
+  /**
+   * The name of the added account the thread is on; none on a main login.
+   * The server's list of accounts names it, else the catalog, which comes
+   * with the first trees. Before the list was read, one neither names is
+   * not called unknown: it may be listed in a moment.
+   */
   private accountOf(thread: string): string | undefined {
     const id = this.loginOf(thread)
     if (id === undefined || isMain(id)) return undefined
     const account = this.accountsKnown?.find((a) => a.id === id)
-    return account ? `${account.name}${account.removed ? ", removed" : ""}` : UNKNOWN_ACCOUNT
+    if (account) return `${account.name}${account.removed ? ", removed" : ""}`
+    return this.catalog.accountLabel(id) ?? (this.accountsKnown === undefined ? undefined : UNKNOWN_ACCOUNT)
   }
 
   /** The thread's mode or effort, as its catalog selection has it (else the Option's default). */
@@ -550,7 +572,7 @@ export class SdkServer implements ServerLink {
       const thread = threadOf(address)
       if (thread && address !== thread) threads.add(thread)
     }
-    if ([...c.changed].some((address) => /\/provider\/[^/]+$/.test(address))) for (const { session_id, backend } of this.sessions()) if (backend) threads.add(session_id)
+    if (c.full || [...c.changed].some((address) => /\/provider\/[^/]+$/.test(address))) for (const { session_id, backend } of this.sessions()) if (backend) threads.add(session_id)
     for (const thread of threads) this.threadChanged(thread)
   }
 

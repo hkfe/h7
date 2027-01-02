@@ -5,6 +5,7 @@
 
 import { afterEach, expect, test } from "bun:test"
 import { create, toBinary } from "@bufbuild/protobuf"
+import { AccountSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 import { RouteSchema } from "@h7/client/pb/h7/svc/thread_pb"
 import { FakeGateway } from "@h7/client/testing"
 
@@ -28,14 +29,14 @@ afterEach(async () => {
 })
 
 /** A chat on `login`, and the accounts the server lists. */
-async function world(login = "claude", accounts: Account[] = THREE, native: Native = noNative) {
+async function world(login = "claude", accounts: Account[] = THREE, native: Native = noNative, fails?: Error) {
   const gw = await FakeGateway.create(NODE)
   gw.set(T1, "Thread", "title", "one", T1)
   gw.set(T1, "Thread", "backend", login, T1)
   gw.set(`${NODE}/catalog/main/provider/claude`, "Provider", "label", "Claude Code")
   gw.set(`${NODE}/catalog/main/provider/claude`, "Provider", "enabled", true)
   const calls: string[] = []
-  const server = { accounts, changed: () => {}, needs: [] as string[][], busy: false, fails: undefined as Error | undefined }
+  const server = { accounts, changed: () => {}, needs: [] as string[][], busy: false, fails: fails as Error | undefined }
   const ports = fakePorts(calls)
   ports.accounts = async () => {
     if (server.fails) throw server.fails
@@ -217,6 +218,22 @@ test("a chat says which account it is on, and follows a new name; an id is never
   server.accounts = [account("claude", "Main")]
   server.changed()
   await waitFor(() => name() === "Claude Code (unknown account)", "no id")
+})
+
+test("the catalog names an account the server's list does not have", async () => {
+  const { gw, app } = await world(WORK, [account("claude", "Main")])
+  const name = () => app.threads.get(T1)?.backend?.name
+  await waitFor(() => name() === "Claude Code (unknown account)", "not listed")
+  gw.set(`${NODE}/catalog/main/provider/claude`, "Provider", "accounts", [toBinary(AccountSchema, create(AccountSchema, { id: "k7fm2q9x", label: "Work" }))])
+  await waitFor(() => name() === "Claude Code (Work)", "the catalog's name")
+})
+
+test("before the list is read no account is called unknown, and a failed read is tried again", async () => {
+  const { app, server } = await world(WORK, THREE, noNative, new Error("not yet"))
+  const name = () => app.threads.get(T1)?.backend?.name
+  await waitFor(() => name() === "Claude Code", "the agent alone")
+  server.fails = undefined
+  await waitFor(() => name() === "Claude Code (Work)", "the account's name, read again")
 })
 
 test("the open list follows the server's, and a row that went away leaves none selected", async () => {
