@@ -4,6 +4,8 @@ order: 2
 description: Start H7, talk to your agent, answer approvals, and come back to a chat later.
 ---
 
+First sign in to your agent CLI once, in its own terminal: for Claude Code, run `claude` and follow its sign-in. H7 uses that login; there are no H7 accounts to make first ([Several accounts](accounts.md) is only for a second login).
+
 In the folder you want to work in:
 
 ```commands
