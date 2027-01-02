@@ -666,7 +666,7 @@ impl System for ThreadsSystem {
             let logins = Logins::open(&core.home, std::env::vars_os());
             logins.watch();
             host = host.with_logins(logins);
-            // Only the backends `config.toml` turns on (Claude Code always).
+            // Every backend but those `config.toml` turns off (Claude Code always on).
             let switches = Switches::read(&core.home);
             // A summary the outgoing session cannot write comes from its
             // helper CLI (routes spec 8.3). Fake engines run no real CLI.
@@ -680,12 +680,10 @@ impl System for ThreadsSystem {
             };
             for engine in built {
                 let id = engine.manifest().backend.id.clone();
-                if switches.enabled(&id) {
-                    host = host.with_backend(engine);
-                } else {
-                    // A start on it says how to turn it on (as in 0.5).
-                    let why = Switches::off_reason(&id);
-                    host = host.with_off_backend(id, why);
+                match switches.why_off(&id) {
+                    None => host = host.with_backend(engine),
+                    // A start on it says why it is off.
+                    Some(why) => host = host.with_off_backend(id, why),
                 }
             }
             // After every backend: the pool's starter holds those added so far.

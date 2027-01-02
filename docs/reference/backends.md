@@ -1,14 +1,14 @@
 # Backends
 
-A backend is the agent CLI a thread runs on. Claude Code is the default and always on: with no settings, every thread runs on Claude. You can opt in to an experimental backend for new interactive threads with [`default_backend`](#default_backend), or change the backend of a thread with [`/backend`](#switch-backends); everything else (plugin sessions, background agents, forks, stored Claude chats) stays on Claude.
+A backend is the agent CLI a thread runs on. Claude Code is the default and always on: with no settings, new threads run on Claude. Every other CLI H7 knows is offered as soon as it is installed: no setting needed. The `/model` picker lists a CLI that is missing or too old as disabled, with what to install. You can start new interactive threads on an experimental backend for new interactive threads with [`default_backend`](#default_backend), or change the backend of a thread with [`/backend`](#switch-backends); everything else (plugin sessions, background agents, forks, stored Claude chats) stays on Claude.
 
 | id | CLI | How H7 talks to it | Status |
 |---|---|---|---|
 | `claude` | Claude Code | `claude --print` stream JSON | The default; always on |
-| `codex` | Codex CLI | `codex app-server` (JSON-RPC) | Experimental, off |
-| `gemini` | Gemini CLI | Agent Client Protocol (`--experimental-acp` or `--acp`) | Experimental, off |
-| `opencode` | OpenCode | Agent Client Protocol (`opencode acp`) | Experimental, off |
-| any name | Any ACP agent | Agent Client Protocol | Experimental, off |
+| `codex` | Codex CLI | `codex app-server` (JSON-RPC) | Experimental, on when installed |
+| `gemini` | Gemini CLI | Agent Client Protocol (`--experimental-acp` or `--acp`) | Experimental, on when installed |
+| `opencode` | OpenCode | Agent Client Protocol (`opencode acp`) | Experimental, on when installed |
+| `acp`, any name | Any ACP agent | Agent Client Protocol | Experimental, on once you name its program |
 
 The experimental drivers are tested only against fixtures written from each CLI's documentation or schema, never against the real CLI. Treat them as unproven until a release says otherwise. `default_backend` accepts any enabled backend; Codex has the most work behind it, and its [limitations](#codex-limitations) are listed below.
 
@@ -18,13 +18,10 @@ The top-level `default_backend` key in `~/.h7/config.toml` picks the backend for
 
 ```toml
 default_backend = "codex"
-
-[backends.codex]
-enabled = true
 ```
 
 - Unset, or `default_backend = "claude"`, means Claude Code. Claude is the default and stays the default.
-- Another backend is used only if its table says `enabled = true` as well.
+- Another backend is used only if it is installed and not turned off.
 - A value H7 cannot use (a typo, an unknown id, a disabled or misconfigured backend, or a value that is not a string) leaves new threads on Claude Code. Each new thread shows a warning that names the setting to fix, and `server.log` says the same once.
 - It applies to new threads only. An existing thread keeps its backend, including across restarts, until you change it with `/backend`. Remove the key, or set it to `"claude"`, to go back.
 - Plugin sessions, background agents (`agents.start`), forks of Claude threads and reopened Claude chats always run on Claude, whatever this says.
@@ -34,9 +31,9 @@ enabled = true
 In `~/.h7/config.toml`:
 
 ```toml
-# A built-in backend takes only these two keys.
+# A built-in backend takes only these two keys. Both are optional.
 [backends.codex]
-enabled = true
+enabled = false                    # hide it, even when installed
 # program = 'C:\tools\codex.cmd'   # optional: a full path; leave it out to search PATH
 
 # Any other ACP agent.
@@ -49,6 +46,7 @@ enabled = true
 ```
 
 - Leave `program` out to find the CLI on your `PATH` (on Windows that finds npm's `codex.cmd`). Give it only as a full path: a bare name such as `"codex"` is used as it is and is not looked up as `codex.cmd`.
+- A built-in backend is on without a table; `enabled = false` turns it off (it is not probed or started). The generic `acp` backend is on once `[backends.acp]` names a `program`.
 - `claude` cannot be turned off; `program` under `[backends.claude]` points H7 at another `claude`. H7 uses that `program`, else the top-level `claude = ...`, else `claude` on the `PATH`, and every Claude session (new, reopened, restored, forked, a plugin's) runs it. Both are read again at each session open, so a change needs no restart. Codex and ACP take a `program` under their own table the same way.
 - A table H7 cannot use is left out whole, and the reason goes to `server.log`: an unknown key, `kind` or `command` on a built-in backend, an empty program, or an id that is not letters, digits, `-` and `_`.
 - The file is read each time a window asks, so a change needs no restart.
