@@ -8,6 +8,8 @@
 // last 10 minutes of debug records, redacted as `h7 debug --redact` does.
 // No is the default, and without a terminal it never asks. With --issue
 // the report is filed in public, so it never asks: no records go in.
+// With --public (bug_public.ts) h7 writes the report as usual, then files
+// its short sections as a new issue, after showing them and a yes.
 
 import { spawnSync } from "node:child_process"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -17,6 +19,7 @@ import { createInterface } from "node:readline"
 
 import { Codes } from "@h7/client"
 
+import { filePublic, type PublicDeps, publicArgs } from "./bug_public"
 import { h7Home } from "./connection/address"
 import { serverPath } from "./connection/start"
 import type { DebugLink, DebugRecord, RingHeld, ServerState } from "./debug"
@@ -49,6 +52,10 @@ export interface BugDeps {
   note?: (text: string) => void
   /** Whether the report is filed as a public issue: then no records are offered. */
   issue?: boolean
+  /** What --public files the issue with. */
+  public?: PublicDeps
+  /** The time the default report file is named by. */
+  now?: () => Date
 }
 
 /** The flags `h7-server bug` takes, each with whether a value follows. */
@@ -75,6 +82,12 @@ export function argvOk(argv: string[]): boolean {
 export async function runBug(argv: string[], deps: BugDeps = {}): Promise<number> {
   const env = deps.env ?? process.env
   const run = deps.run ?? ((a: string[], e: NodeJS.ProcessEnv) => runServer("bug", a, e))
+  const pub = publicArgs(argv)
+  if (pub.public) {
+    if (pub.problem) return fail(Codes.BUG_REPORT, `h7 bug: ${pub.problem}; nothing was written or sent`)
+    if (!argvOk(pub.rest)) return run(pub.rest, env)
+    return runPublic(pub, env, run, deps)
+  }
   // --help and what h7-server would refuse go straight to it, as does
   // --list, which only lists crashes. --live is h7's own to pass.
   if (!argvOk(argv) || argv.includes("--list")) return run(argv, env)
@@ -90,6 +103,27 @@ export async function runBug(argv: string[], deps: BugDeps = {}): Promise<number
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+/** `h7 bug --public`: the report written where h7 can read it, then filed. */
+async function runPublic(pub: ReturnType<typeof publicArgs>, env: NodeJS.ProcessEnv, run: NonNullable<BugDeps["run"]>, deps: BugDeps): Promise<number> {
+  const note = deps.note ?? ((text: string) => void process.stderr.write(`${text}\n`))
+  let argv = pub.rest
+  const at = argv.indexOf("--home")
+  const home = at >= 0 && argv[at + 1] !== undefined ? argv[at + 1]! : h7Home(env)
+  const outAt = argv.indexOf("--out")
+  let file = outAt >= 0 ? argv[outAt + 1]! : undefined
+  if (file === undefined) {
+    // h7-server's own default name, chosen here so h7 can read the file back.
+    const stamp = (deps.now ?? (() => new Date()))().toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "")
+    file = join(home, "bug-reports", `bug-${stamp}-${process.pid}.md`)
+    argv = [...argv, "--out", file]
+  }
+  note("h7 bug: --public sends the short sections only; debug records and the server log stay in the local file")
+  const code = await runBug(argv, { ...deps, note })
+  if (code !== 0) return code
+  const terminal = deps.terminal ?? (process.stdin.isTTY === true && process.stdout.isTTY === true)
+  return filePublic(file, pub, deps.public ?? {}, deps.ask ?? askLine, terminal)
 }
 
 /** What the running server says for the report; undefined when none answers. */
