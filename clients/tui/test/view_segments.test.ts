@@ -82,8 +82,8 @@ test("a narrow bar drops the highest order first, and cuts the last one left", a
     expect(plain(barSegments(w.app, "status", 2, gap))).toBe("a…")
     expect(barSegments(w.app, "status", 0, gap)).toEqual([])
     // In the status line, the views go before the mode's room runs out.
-    expect(plain(statusLine(w.app, 30))).toContain("aaaa")
-    expect(plain(statusLine(w.app, 30))).not.toContain("cccc")
+    expect(plain(statusLine(w.app, 50))).toContain("aaaa")
+    expect(plain(statusLine(w.app, 50))).not.toContain("cccc")
   } finally {
     await w.close()
   }

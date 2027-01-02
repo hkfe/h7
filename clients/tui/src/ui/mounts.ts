@@ -177,6 +177,9 @@ export function sidebarRows(app: App, w: number, rows: number): Line[] {
   return out.slice(0, rows)
 }
 
+/** The widest a status mount's segment is: the status plugin's context, cost and two limits fit. */
+const STATUS_COLUMNS = 64
+
 /**
  * The status mounts as status line segments, each its tree's first row. A
  * mount with a Target shows only while that thread is on screen.
@@ -186,7 +189,7 @@ export function statusSegments(app: App): Line[] {
   return app
     .uiMounts("status")
     .filter((m) => !m.target || m.target === thread)
-    .map((m) => oneLine(m.root, 48, lookOf(app, m)))
+    .map((m) => oneLine(m.root, STATUS_COLUMNS, lookOf(app, m)))
     .filter((l) => l.length > 0)
 }
 
