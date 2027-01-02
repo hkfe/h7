@@ -394,11 +394,13 @@ fn key_in(key: &Value, known: &[&str]) -> bool {
 
 /// What a `Search` returned, as at most `limit` choices; nil for none.
 /// Err: why it is not a list of choices.
+// h7-lint: allow(plain-error) the reason is h7/context_failed's why
 fn choices(v: &Value, limit: u32) -> Result<Vec<i::AskChoice>, String> {
     let listed = match v {
         Value::Nil => return Ok(Vec::new()),
         Value::Table(t) => t,
         other => {
+            // h7-lint: allow(plain-error) the same reason
             return Err(format!(
                 "Search returned a {}, not a list of choices",
                 other.type_name()
@@ -410,6 +412,7 @@ fn choices(v: &Value, limit: u32) -> Result<Vec<i::AskChoice>, String> {
         if out.len() >= limit as usize {
             break;
         }
+        // h7-lint: allow(plain-error) the same reason
         let item = item.map_err(|_| {
             "Search returned items that are not { Id, Label, Detail?, Group?, Keywords? } tables"
                 .to_string()
@@ -423,11 +426,14 @@ fn choices(v: &Value, limit: u32) -> Result<Vec<i::AskChoice>, String> {
 
 /// What a `Fetch` of `id` returned, as an item of one of `kinds`. Err:
 /// why it is not an item.
+// h7-lint: allow(plain-error) the reason is h7/context_failed's why
 fn item(v: &Value, id: &str, kinds: &[String]) -> Result<Item, String> {
     const SHAPE: &str = "return { Title?, Text, Kind? }";
     let Value::Table(t) = v else {
+        // h7-lint: allow(plain-error) the same reason
         return Err(format!("Fetch returned a {}: {SHAPE}", v.type_name()));
     };
+    // h7-lint: allow(plain-error) the same reason
     let text = |key: &str| -> Result<Option<String>, String> {
         match t
             .raw_get::<Value>(key)
@@ -435,6 +441,7 @@ fn item(v: &Value, id: &str, kinds: &[String]) -> Result<Item, String> {
         {
             Value::Nil => Ok(None),
             Value::String(s) => Ok(Some(s.to_string_lossy())),
+            // h7-lint: allow(plain-error) the same reason
             other => Err(format!(
                 "Fetch returned {key} = a {}, where a string goes",
                 other.type_name()
@@ -444,15 +451,18 @@ fn item(v: &Value, id: &str, kinds: &[String]) -> Result<Item, String> {
     for pair in t.pairs::<Value, Value>() {
         let (key, _) = pair.map_err(|e| cause_of(&e.to_string()))?;
         if !key_in(&key, &["Title", "Text", "Kind"]) {
+            // h7-lint: allow(plain-error) the same reason
             return Err(format!("Fetch returned a table with other keys: {SHAPE}"));
         }
     }
     let Some(body) = text("Text")? else {
+        // h7-lint: allow(plain-error) the same reason
         return Err(format!("Fetch returned no Text: {SHAPE}"));
     };
     let kind = match text("Kind")? {
         Some(kind) if kinds.contains(&kind) => kind,
         Some(kind) => {
+            // h7-lint: allow(plain-error) the same reason
             return Err(format!(
                 "Fetch returned Kind {kind:?}, which the source does not declare: its kinds are {}",
                 kinds.join(", ")
