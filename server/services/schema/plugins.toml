@@ -176,17 +176,17 @@ doc = "What one registry plugin version did wrong since the last batch (plugin A
 [types.PluginReport.fields]
 name = { n = 1, type = "string" }
 version = { n = 2, type = "string" }
-author = { n = 3, type = "list<ReportCount>", doc = "The errors it raised whose code is of class plugin: the author's to fix." }
-h7 = { n = 4, type = "list<ReportCount>", doc = "The errors it raised whose code is of class h7: H7's to fix." }
-frames = { n = 5, type = "list<ReportFrame>", doc = "Where those errors were raised, the most frequent first." }
-refusals = { n = 6, type = "list<ReportCount>", doc = "The calls the Warden refused it, by tool." }
+author = { n = 3, type = "list<ReportCount>", doc = "The errors and faults it raised whose code is of class plugin: the author's to fix. An overrun is h7/plugin_overrun, running out of memory h7/plugin_error." }
+h7 = { n = 4, type = "list<ReportCount>", doc = "The errors it raised whose code is of class h7: H7's to fix. H7 failing inside the plugin is h7/internal." }
+frames = { n = 5, type = "list<ReportFrame>", doc = "Where the errors in author and h7 were raised, in the plugin's own files, the most frequent first." }
+refusals = { n = 6, type = "list<ReportCount>", doc = "The calls the Warden refused it, by tool. A host or a program counts as its service's param (net:hosts, exec:programs), never by name." }
 health_runs = { n = 7, type = "u64", doc = "How often its health() ran." }
 health_errors = { n = 8, type = "u64", doc = "How many of those runs gave an error item or timed out." }
 hooks = { n = 9, type = "list<ReportHook>", doc = "Its hook faults and timeouts, by point." }
 
 [types.ReportBatch]
 doc = "The daily plugin report (plugin API v3 17.6): one entry per registry plugin version that had something to report. Dev, fork and agent-written plugins, and plugins installed from a path, are never in it. Every field is a count, a code, a name or a plugin file line: no message, path, setting value or thread id."
-fields = { h7 = { n = 1, type = "string", doc = "The H7 version." }, os = { n = 2, type = "string", doc = "linux, macos or windows." }, plugins = { n = 3, type = "list<PluginReport>", doc = "Empty when the setting telemetry/plugin_reports is off, when the batch is not due yet, or when nothing went wrong." }, next_ms = { n = 4, type = "time?", doc = "When the next batch is due. Unset while the setting is off." } }
+fields = { h7 = { n = 1, type = "string", doc = "The H7 version." }, os = { n = 2, type = "string", doc = "linux, macos or windows." }, plugins = { n = 3, type = "list<PluginReport>", doc = "Empty when the setting telemetry/plugin_reports is off, or when nothing went wrong since the last call." } }
 
 [types.LogLine]
 doc = "One line of a plugin's log."
@@ -287,7 +287,7 @@ requires = { tool = "plugins:read" }
 errors = ["h7/plugin_unknown"]
 
 [calls.reports]
-doc = "The daily plugin report (plugin API v3 17.6), for the telemetry plugin to send to /api/plugin-reports. While telemetry/plugin_reports is on, the host counts what registry plugins do wrong; once a day this call hands over the counts and starts again. Before the day is up it answers an empty batch with next_ms."
+doc = "The daily plugin report (plugin API v3 17.6), for the telemetry plugin to send to /api/plugin-reports. While telemetry/plugin_reports is on, the host counts what registry plugins do wrong; this call hands over the counts since the last call and starts again. The telemetry plugin calls it once a day."
 args = {}
 returns = { batch = { n = 1, type = "ReportBatch" } }
 requires = { tool = "plugins:reports" }

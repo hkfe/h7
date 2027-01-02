@@ -960,29 +960,19 @@ impl PluginHost {
         out.into_values().collect()
     }
 
-    /// The daily plugin report (plugin API v3 17.6): once a day the counts
-    /// of the registry plugins with a tier from the signed index, then a
-    /// new day. Empty while telemetry/plugin_reports is off or before the
-    /// day is up.
+    /// The daily plugin report (plugin API v3 17.6): the counts of the
+    /// registry plugins with a tier from the signed index since the last
+    /// call, then a new count. The `telemetry` plugin calls it once a day.
+    /// Empty while telemetry/plugin_reports is off.
     pub fn reports(&self) -> h7_services_api::pb::plugins::ReportBatch {
         let s = &self.0;
-        let listed: BTreeMap<String, crate::reports::Listed> = read(&s.shared.specs)
+        let reportable: BTreeSet<String> = read(&s.shared.specs)
             .values()
             .filter(|spec| crate::reports::reportable(spec.origin, spec.tier))
-            .map(|spec| {
-                let classes = (spec.manifest.errors.iter())
-                    .map(|(name, e)| (name.clone(), e.class))
-                    .collect();
-                let listed = crate::reports::Listed {
-                    version: spec.manifest.version.to_string(),
-                    classes,
-                };
-                (spec.name.clone(), listed)
-            })
+            .map(|spec| spec.name.clone())
             .collect();
         let about = &s.shared.about;
-        let now = crate::reports::now_ms();
-        (s.shared.books.reports()).take(now, &about.version, &about.os, &listed)
+        (s.shared.books.reports()).take(&about.version, &about.os, &reportable)
     }
 
     /// Runs health() now on `name`, or on every running plugin when it is
@@ -1182,10 +1172,7 @@ impl PluginHost {
         // or not telemetry runs (plugin API v3 17.6).
         if name == crate::reports::TELEMETRY {
             let on = crate::reports::on_in(&loaded.values);
-            s.shared
-                .books
-                .reports()
-                .set_on(on, crate::reports::now_ms());
+            s.shared.books.reports().set_on(on);
         }
         let Some(changed) = book.differ(name, &loaded.values) else {
             return;

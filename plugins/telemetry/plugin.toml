@@ -13,7 +13,7 @@ min = "0.6.0"
 
 [services]
 usage = { version = "^1", why = "reads how many tokens H7's threads used, as one total (no text, no models sent)" }
-storage = { version = "^1", scopes = ["write"], why = "keeps your answer, the random install id and the count already sent" }
+storage = { version = "^1", scopes = ["write"], why = "keeps your answer, the random install id and the count already sent, and for plugin error reports their own id, when the next is due and one not sent yet" }
 net = { version = "^1", scopes = ["request"], hosts = ["h7.adam.lol"], why = "sends the anonymous token count, only after you say yes, and plugin error reports, only while you turn them on" }
 plugins = { version = "^1.15", scopes = ["reports"], why = "reads the daily report of what registry plugins did wrong (codes, plugin file lines, counts), only while Share plugin error reports is on" }
 
@@ -43,7 +43,7 @@ advanced = true
 type = "bool"
 default = false
 title = "Share plugin error reports"
-help = "Off until you turn it on. Then, once a day: for each plugin installed from the registry, counts of its errors by code, the plugin file lines and function names they came from, refusals by tool, health() and hook faults, the plugin and H7 versions and your OS, with a random id of its own. Never messages, paths, settings or threads, and never plugins from a folder, a fork or the agent. Details: h7.adam.lol/docs/guide/privacy"
+help = "Off until you turn it on. Then, once a day: for each plugin installed from the registry, counts of its errors by code, the plugin file lines and function names they came from, refusals by scope, health() and hook faults, the plugin and H7 versions and your OS, with a random id of its own. Never messages, paths, settings or threads, and never plugins from a folder, a fork or the agent. Details: h7.adam.lol/docs/guide/privacy"
 group = "Privacy"
 
 [settings.reports_endpoint]

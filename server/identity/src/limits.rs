@@ -29,7 +29,9 @@ pub const ALL_TOOLS: &str = "*";
 /// chains with any input (`plugins.run_hook`): only the thread actor calls
 /// it. `plugins:dev` loads a plugin from any folder (`plugins.dev_add`,
 /// `h7 plugin dev`): only the command line of the owner's own computer is
-/// paired with it.
+/// paired with it. `plugins:reports` takes the daily plugin report
+/// (`plugins.reports`): only the `telemetry` plugin names it, so no
+/// device can empty the day's report.
 pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "logs:read",
     "server:stop",
@@ -38,6 +40,7 @@ pub const NAMED_ONLY_TOOLS: &[&str] = &[
     "catalog:follow",
     "plugins:hooks",
     "plugins:dev",
+    "plugins:reports",
     CONSENT_EXEC,
     CONSENT_GIT,
     ACCOUNTS_USE,

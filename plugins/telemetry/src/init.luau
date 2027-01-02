@@ -27,13 +27,18 @@
 --
 --   plugin_reports off (the default)  nothing is counted or sent.
 --   plugin_reports on                 H7 counts what registry plugins do
---                                     wrong. Once a day this plugin reads
---                                     the batch (Plugins:Reports; H7 asks
---                                     the person the first time) and sends
---                                     it to /api/plugin-reports with its
---                                     own random id, never the token id.
---   plugin_reports off again          the id and anything unsent are
---                                     forgotten, and H7 drops its counts.
+--                                     wrong. A day later, then once a day,
+--                                     this plugin reads the batch
+--                                     (Plugins:Reports; H7 asks the person
+--                                     the first time) and sends it to
+--                                     /api/plugin-reports with its own
+--                                     random id, never the token id. The
+--                                     due time and an unsent batch are kept
+--                                     in Storage, so a restart does not
+--                                     put a report off.
+--   plugin_reports off again          the id, the due time and anything
+--                                     unsent are forgotten, and H7 drops
+--                                     its counts.
 --
 -- What one batch holds (Reports.body): counts, error codes, plugin file
 -- lines, function names, tools and hook points. No text, paths, settings
@@ -66,6 +71,8 @@ local K_ID = "install_id"
 local K_SENT = "sent" -- the total at the last send (or at the yes)
 local K_ASKED = "asked_ms" -- when the question last went up
 local K_REPORTS_ID = "reports_id" -- the plugin reports' own id
+local K_REPORTS_DUE = "reports_due_ms" -- when the next plugin report is due
+local K_REPORTS_BODY = "reports_body" -- a plugin report read and not sent yet
 
 type State = {
 	loaded: boolean,
@@ -89,9 +96,13 @@ local state: State = {
 	epoch = 0,
 }
 
--- Plugin reports, in memory apart from the id.
+-- Plugin reports. The id, the due time and the unsent batch are also
+-- kept in Storage; the rest is in memory only.
 type ReportsState = {
+	loaded: boolean,
 	id: string?,
+	-- When the next batch is read.
+	due: number?,
 	-- A batch read and not sent yet: it is sent again after a failure.
 	body: string?,
 	failures: number,
@@ -105,6 +116,7 @@ type ReportsState = {
 }
 
 local reports: ReportsState = {
+	loaded = false,
 	failures = 0,
 	nextAt = 0,
 	refused = false,
@@ -359,15 +371,37 @@ local function tick()
 	end
 end
 
---- Forgets the plugin reports' id and anything unsent.
+--- Forgets the plugin reports' id, due time and anything unsent.
 local function resetReports()
 	reports.epoch += 1
+	reports.loaded = true
 	reports.id = nil
+	reports.due = nil
 	reports.body = nil
 	reports.failures = 0
 	reports.nextAt = 0
 	reports.refused = false
 	forget(K_REPORTS_ID)
+	forget(K_REPORTS_DUE)
+	forget(K_REPORTS_BODY)
+end
+
+local function loadReports()
+	if reports.loaded then
+		return
+	end
+	local id = read(K_REPORTS_ID)
+	reports.id = if Count.isId(id) then id else nil
+	reports.due = tonumber(read(K_REPORTS_DUE) or "")
+	reports.body = read(K_REPORTS_BODY)
+	reports.loaded = true
+end
+
+--- The next batch is read at `at`.
+local function setDue(at: number)
+	reports.due = at
+	reports.nextAt = at
+	write(K_REPORTS_DUE, string.format("%d", at))
 end
 
 local function reportsFailed()
@@ -388,16 +422,24 @@ local function sendReports()
 	if now < reports.nextAt then
 		return
 	end
+	loadReports()
 	local epoch = reports.epoch
 	if reports.id == nil then
-		local id = read(K_REPORTS_ID)
-		if not Count.isId(id) then
-			id = newId()
-			write(K_REPORTS_ID, id :: string)
-		end
+		local id = newId()
 		reports.id = id
+		write(K_REPORTS_ID, id)
+	end
+	if reports.due == nil then
+		-- The first batch holds a whole day.
+		setDue(now + Count.DAY_MS)
+		return
 	end
 	if reports.body == nil then
+		local due = reports.due :: number
+		if now < due then
+			reports.nextAt = math.min(due, now + Count.DAY_MS)
+			return
+		end
 		local batch, err = Plugins:Reports():Await()
 		if epoch ~= reports.epoch then
 			return
@@ -411,14 +453,14 @@ local function sendReports()
 			end
 			return
 		end
-		reports.body = Reports.body(reports.id :: string, batch)
-		if reports.body == nil then
-			-- Nothing to send: ask again when H7 says the next batch is due,
-			-- at most a day and at least a minute from now.
-			local due = tonumber(batch.NextMs) or (now + Count.HOUR_MS)
-			reports.nextAt = math.clamp(due, now + TICK_MS, now + Count.DAY_MS)
+		local body = Reports.body(reports.id :: string, batch)
+		if body == nil then
+			-- Nothing went wrong: the next batch is due in a day.
+			setDue(now + Count.DAY_MS)
 			return
 		end
+		reports.body = body
+		write(K_REPORTS_BODY, body)
 	end
 	local res, err = Net:Request({
 		Url = reportsEndpoint:Get(),
@@ -441,8 +483,9 @@ local function sendReports()
 		-- Sent, or refused for good (429: this id already sent today): the
 		-- batch goes either way.
 		reports.body = nil
+		forget(K_REPORTS_BODY)
 		reports.failures = 0
-		reports.nextAt = now + Count.HOUR_MS
+		setDue(now + Count.DAY_MS)
 	else
 		reportsFailed()
 	end

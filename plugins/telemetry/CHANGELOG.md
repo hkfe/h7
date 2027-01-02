@@ -2,7 +2,7 @@
 
 ## 0.5.0
 
-- Plugin error reports for plugin authors (plugin API v3 17.6): a new setting, **Share plugin error reports** (`plugin_reports`), off by default. On, the plugin reads H7's daily report of what registry plugins did wrong (`Plugins:Reports`, needs the `plugins` `reports` scope, asked on first use) and sends it to `/api/plugin-reports` with its own random id. Off forgets the id.
+- Plugin error reports for plugin authors (plugin API v3 17.6): a new setting, **Share plugin error reports** (`plugin_reports`), off by default. On, the plugin reads H7's daily report of what registry plugins did wrong (`Plugins:Reports`, needs the `plugins` `reports` scope, asked on first use) and sends it to `/api/plugin-reports` with its own random id, a day after you turn it on and then once a day. The due time and an unsent report are kept in Storage, so a restart does not put a report off. Off forgets the id.
 
 ## 0.4.1
 

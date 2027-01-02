@@ -90,7 +90,8 @@ or sent while it is off. It is separate from the token count: either can
 be on without the other.
 
 When you turn it on, H7 counts what plugins installed from the registry do
-wrong. Once a day the `telemetry` plugin reads that count and sends it.
+wrong. A day later, then once a day, the `telemetry` plugin reads that
+count and sends it.
 The first time, H7 asks you to let the plugin read it; a no stops it until
 you turn the setting off and on.
 
@@ -132,10 +133,10 @@ this JSON body and nothing else:
 | `os` | `linux`, `macos` or `windows`. |
 | `plugins` | One entry per registry plugin version that had something to report since the last report. |
 | `name`, `version` | The plugin and its version, as the registry lists them. |
-| `errors.author` | How many errors the plugin raised, by error code, for codes that are the plugin author's to fix (class `plugin`). |
-| `errors.h7` | The same for codes that are H7's to fix (class `h7`). Codes of any other class (your network, your settings, your input) are not sent. |
-| `frames` | Where those errors came from: a file inside the plugin and a line (`src/init.luau:12`), the function's name (`?` when there is none) and a count. Never a path outside the plugin. |
-| `refusals` | How many calls H7 refused the plugin, by the tool the call needed (`exec:run`). |
+| `errors.author` | How many errors the plugin raised, by error code, for codes that are the plugin author's to fix (class `plugin`). A run past its time budget counts as `h7/plugin_overrun`, running out of memory as `h7/plugin_error`. |
+| `errors.h7` | The same for codes that are H7's to fix (class `h7`). H7 failing inside the plugin counts as `h7/internal`. Codes of any other class (your network, your settings, your input) are not sent. |
+| `frames` | Where the errors in `errors.author` and `errors.h7` came from: one of the plugin's own files and a line (`src/init.luau:12`), the function's name (`?` when there is none) and a count. Never a path outside the plugin, and never where an error of another class came from. |
+| `refusals` | How many calls H7 refused the plugin, by the scope the call needed (`exec:run`). A host or a program the call named counts as `net:hosts` or `exec:programs`, never by name. |
 | `health` | How often the plugin's `health()` ran, and how many runs gave an error or took too long. |
 | `hooks` | How often the plugin's hook failed or took too long, by hook point (`tool.check`). |
 
@@ -143,12 +144,15 @@ It never holds message text, prompts, replies, file contents, paths
 outside the plugin, setting values, thread ids, models or backends. H7
 runs the plugin log's redactor over each error first, then keeps only
 strings that are an error code, a plugin name or version, a tool, a hook
-point, a plugin file and line or a function name, and drops everything
-else.
+point, a file of the plugin and a line or a function name, and drops
+everything else.
 
 When a send fails, the plugin keeps that report and tries again after 5
-minutes, then 10, 20 and so on, up to once a day. H7 keeps the counts in
-memory only, so a restart starts a new day.
+minutes, then 10, 20 and so on, up to once a day. The plugin keeps the
+time the next report is due, and a report it has not sent yet, in its own
+storage, so a restart does not put a report off. H7 keeps its counts in
+memory until the plugin reads them, so a restart loses the counts since
+the last report.
 
 ### What the collector keeps
 
@@ -169,8 +173,8 @@ reports**, or put this in `~/.h7/plugins/telemetry/settings.toml`:
 plugin_reports = false
 ```
 
-Off stops every report at once, forgets the report id and anything
-unsent, and H7 drops its counts.
+Off stops every report at once, forgets the report id, the due time and
+anything unsent, and H7 drops its counts.
 
 ## Get a new install id
 

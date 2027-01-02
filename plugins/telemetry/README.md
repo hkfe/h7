@@ -30,19 +30,19 @@ and the count. Turning it on again asks again, and a yes makes a new id.
 
 A separate setting, **Share plugin error reports** (`plugin_reports`), is
 off by default. Turned on, it helps plugin authors fix their plugins: H7
-counts what plugins installed from the registry do wrong, and once a day
-this plugin sends the counts to `https://h7.adam.lol/api/plugin-reports`,
+counts what plugins installed from the registry do wrong, and a day
+later, then once a day, this plugin sends the counts to `https://h7.adam.lol/api/plugin-reports`,
 which shows them on each plugin's health page. The first time, H7 asks
 you to let the plugin read the report; a no stops it until you turn the
 setting off and on.
 
 Per plugin and version, a batch holds error counts by code, the plugin
-file lines and function names they came from, refusals by tool, health()
+file lines and function names they came from, refusals by scope, health()
 runs and errors, and hook faults by point; once per batch, the H7 version,
 your OS and a random id of its own (never the token count's id). Never
 messages, prompts, file contents, paths, settings or thread ids, and never
-plugins from a folder, a fork or the agent. Off forgets the id and
-anything unsent, and H7 drops its counts.
+plugins from a folder, a fork or the agent. Off forgets the id, the due
+time and anything unsent, and H7 drops its counts.
 
 Settings: `share_tokens` and `plugin_reports` (above) and, advanced,
 `endpoint`, the counter's address (default

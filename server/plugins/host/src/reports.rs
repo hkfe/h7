@@ -1,6 +1,6 @@
-//! Plugin reports, client side (plugin API v3 17.6): the daily batch the
-//! `telemetry` plugin sends to `/api/plugin-reports` for the author
-//! dashboard.
+//! Plugin reports, client side (plugin API v3 17.6): the batch the
+//! `telemetry` plugin sends to `/api/plugin-reports` once a day for the
+//! author dashboard.
 //!
 //! - Off by default. The host counts only while the `telemetry` plugin's
 //!   setting `plugin_reports` is on ([`Reports::set_on`]); turning it off
@@ -10,38 +10,42 @@
 //!   from a dev folder) and plugins installed from a path never are: the
 //!   host decides at each load ([`Reports::loaded`]) and checks again when
 //!   it builds the batch.
-//! - What is counted, per plugin and version: the codes of the errors it
-//!   raised, where it raised them (plugin file, line and function name),
-//!   the calls the Warden refused it by tool, its `health()` runs and
-//!   errors, and its hook faults and timeouts by point.
+//! - What is counted, per plugin and version: the codes of the errors and
+//!   faults it raised, where it raised them (plugin file, line and
+//!   function name), the calls the Warden refused it by tool, its
+//!   `health()` runs and errors, and its hook faults and timeouts by point.
 //! - The error text is redacted before it reaches here, by the same
 //!   redactor as the plugin log ([`h7_plugins_runtime::fault::Fault::redacted`]).
 //!   Then only what matches a strict pattern is kept ([`clean`]): a code,
-//!   a tool, a point, a plugin file and line, a function name. Every
-//!   free-text field is dropped, so no message, path, setting value or
-//!   thread id can reach a batch.
-//! - Once a day [`Reports::take`] hands the counts over and starts again.
-//!   Before the day is up it gives an empty batch with the time it is due.
-//!   The counts live in memory: a restart starts a new day.
+//!   a tool, a point, a plugin file and line, a function name. A frame is
+//!   kept only when its file is one of the plugin's own, and only for codes
+//!   of class `plugin` or `h7`. A refusal counts under its scope, never a
+//!   host or a program ([`refusal_key`]). Every free-text field is dropped,
+//!   so no message, path, setting value or thread id can reach a batch.
+//! - [`Reports::take`] hands the counts over and starts again. The
+//!   `telemetry` plugin calls it once a day, by a time it keeps in its
+//!   Storage, so a restart does not delay a report. The counts live in
+//!   memory: a restart loses the ones not taken yet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use h7_errors::{Class, codes};
+use h7_plugins_runtime::fault::Fault;
 use h7_services_api::pb::plugins::{
     PluginReport, ReportBatch, ReportCount, ReportFrame, ReportHook,
 };
+use h7_services_api::{registry, rt};
 use regex_lite::Regex;
 
 use crate::actor::Origin;
+use crate::manifest::Manifest;
 
 /// The plugin whose setting turns reports on, and that may read them.
 pub const TELEMETRY: &str = "telemetry";
 /// Its setting.
 pub const SETTING: &str = "plugin_reports";
-/// One batch a day.
-pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The collector's limits (`site/api/_lib/plugin_reports.mjs`): past
 /// them it refuses the whole batch, so a batch keeps the largest entries.
@@ -61,9 +65,9 @@ const KEEP: usize = 256;
 pub struct Tally {
     /// The codes of the errors it raised.
     pub codes: BTreeMap<String, u64>,
-    /// Where it raised them: (`file:line`, function name).
-    pub frames: BTreeMap<(String, String), u64>,
-    /// The calls the Warden refused it, by tool.
+    /// Where it raised them: (code, `file:line`, function name).
+    pub frames: BTreeMap<(String, String, String), u64>,
+    /// The calls the Warden refused it, by [`refusal_key`].
     pub refusals: BTreeMap<String, u64>,
     pub health_runs: u64,
     pub health_errors: u64,
@@ -71,21 +75,57 @@ pub struct Tally {
     pub hooks: BTreeMap<String, (u64, u64)>,
 }
 
-/// A plugin the host may report on now: its version and the class of
-/// each of its own codes, by the name after the slash.
+/// What the host knows of one plugin version it may report on, taken
+/// when that version loads.
 #[derive(Debug, Clone, Default)]
 pub struct Listed {
-    pub version: String,
+    /// The class of each of its own codes, by the name after the slash.
     pub classes: BTreeMap<String, Class>,
+    /// Its own files, lowercase: `src/init.luau`.
+    pub files: BTreeSet<String>,
+}
+
+impl Listed {
+    /// From its manifest `m` and its folder `dir`.
+    pub fn of(m: &Manifest, dir: &Path) -> Listed {
+        Listed {
+            classes: (m.errors.iter())
+                .map(|(name, e)| (name.clone(), e.class))
+                .collect(),
+            files: files_in(dir),
+        }
+    }
+
+    /// Whether `at` (`src/init.luau:12`) is in one of its files.
+    fn owns(&self, at: &str) -> bool {
+        at.rsplit_once(':')
+            .is_some_and(|(file, _)| self.files.contains(&file.to_ascii_lowercase()))
+    }
+}
+
+/// The plugin's own files in `dir`: each `src/<name>.luau`, lowercase, as
+/// Luau names them in an error. A registry plugin keeps its modules
+/// directly in `src/`.
+pub fn files_in(dir: &Path) -> BTreeSet<String> {
+    let Ok(entries) = std::fs::read_dir(dir.join("src")) else {
+        return BTreeSet::new();
+    };
+    (entries.flatten())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter_map(|e| e.file_name().to_str().map(str::to_ascii_lowercase))
+        .filter(|name| name.ends_with(".luau"))
+        .map(|name| format!("src/{name}"))
+        .collect()
 }
 
 #[derive(Debug, Default)]
 struct Inner {
     on: bool,
-    /// When the counts of the next batch started.
-    since_ms: u64,
     /// The version each plugin loaded last, while it may be counted.
     current: BTreeMap<String, String>,
+    /// What each counted plugin version was when it loaded, so a tally
+    /// from before an update is read with its own version's codes.
+    known: BTreeMap<(String, String), Listed>,
     /// By plugin and version.
     tallies: BTreeMap<(String, String), Tally>,
 }
@@ -95,13 +135,6 @@ struct Inner {
 #[derive(Debug, Default)]
 pub struct Reports {
     inner: Mutex<Inner>,
-}
-
-/// The wall clock in Unix milliseconds.
-pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Whether the `telemetry` plugin's settings `values` turn reports on.
@@ -117,6 +150,22 @@ pub fn reportable(origin: Origin, tier: &str) -> bool {
     origin == Origin::Registry && matches!(tier, "official" | "verified" | "community")
 }
 
+/// The key a refusal of `tool` counts under. A scope's tool (`git:write`)
+/// or a call's own tool (`logs:read`) is kept as it is. A tool that names
+/// a host or a program (`net:<host>`, `exec:<program>`), which may come
+/// from a setting, counts under its service's param (`net:hosts`,
+/// `exec:programs`). None for any other tool: it is not counted.
+pub fn refusal_key(tool: &str) -> Option<String> {
+    let scope = crate::catalog::scope_of_tool(tool).is_some();
+    if scope || (registry::METHODS.iter()).any(|m| m.requires.tool == tool) {
+        return Some(tool.to_string());
+    }
+    let (key, _) = tool.split_once(':')?;
+    let param = (registry::grant(key)?.params.iter())
+        .find(|p| matches!(p.kind, rt::ParamKind::Hosts | rt::ParamKind::Programs))?;
+    Some(format!("{key}:{}", param.name))
+}
+
 fn bump<K: Ord>(table: &mut BTreeMap<K, u64>, key: K) {
     if table.len() >= KEEP && !table.contains_key(&key) {
         return;
@@ -130,13 +179,9 @@ impl Reports {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The setting is `on` as of `now_ms`. Turning it on starts a day;
-    /// turning it off drops every count.
-    pub fn set_on(&self, on: bool, now_ms: u64) {
+    /// The setting is `on`. Turning it off drops every count.
+    pub fn set_on(&self, on: bool) {
         let mut g = self.lock();
-        if on && !g.on {
-            g.since_ms = now_ms;
-        }
         if !on {
             g.tallies.clear();
         }
@@ -149,13 +194,17 @@ impl Reports {
     }
 
     /// `plugin` loaded at `version`. It is counted from now on only when
-    /// it is `reportable`.
-    pub fn loaded(&self, plugin: &str, version: &str, reportable: bool) {
+    /// `listed` is set: it is reportable, and that is what it is.
+    pub fn loaded(&self, plugin: &str, version: &str, listed: Option<Listed>) {
         let mut g = self.lock();
-        if reportable {
-            g.current.insert(plugin.to_string(), version.to_string());
-        } else {
-            g.current.remove(plugin);
+        match listed {
+            Some(l) => {
+                g.current.insert(plugin.to_string(), version.to_string());
+                g.known.insert((plugin.to_string(), version.to_string()), l);
+            }
+            None => {
+                g.current.remove(plugin);
+            }
         }
     }
 
@@ -172,23 +221,46 @@ impl Reports {
         f(g.tallies.entry((plugin.to_string(), version)).or_default());
     }
 
+    /// `plugin` had the fault `f`, redacted already. An error counts its
+    /// code and frames. An overrun, running out of memory and a crash
+    /// count only their code, with no text.
+    pub fn fault(&self, plugin: &str, f: &Fault) {
+        let code = match f {
+            Fault::Error(text) => {
+                self.error(plugin, text);
+                return;
+            }
+            Fault::Timeout { .. } => codes::PLUGIN_OVERRUN,
+            Fault::OutOfMemory => codes::PLUGIN_ERROR,
+            // H7 failed inside the plugin: H7's to fix.
+            Fault::Panic(_) => codes::INTERNAL,
+            // Not the plugin's: see Fault::counts.
+            Fault::CallError(_) | Fault::Handled(_) | Fault::Dead => return,
+        };
+        let code = code.as_str().to_string();
+        self.with(plugin, |t| bump(&mut t.codes, code));
+    }
+
     /// `plugin` raised an error whose text, redacted already, is `text`:
     /// its code and frames are counted, nothing else of it.
     pub fn error(&self, plugin: &str, text: &str) {
         let code = code_of(text);
         let frames = frames_of(text);
         self.with(plugin, |t| {
-            bump(&mut t.codes, code);
-            for frame in frames {
-                bump(&mut t.frames, frame);
+            for (at, name) in frames {
+                bump(&mut t.frames, (code.clone(), at, name));
             }
+            bump(&mut t.codes, code);
         });
     }
 
-    /// The Warden refused `plugin` a call that needs `tool`.
+    /// The Warden refused `plugin` a call that needs `tool`. It counts
+    /// under [`refusal_key`], or not at all.
     pub fn refused(&self, plugin: &str, tool: &str) {
-        let tool = tool.to_string();
-        self.with(plugin, |t| bump(&mut t.refusals, tool));
+        let Some(key) = refusal_key(tool) else {
+            return;
+        };
+        self.with(plugin, |t| bump(&mut t.refusals, key));
     }
 
     /// `plugin`'s health() ran; `error` when it gave an error item or
@@ -218,42 +290,33 @@ impl Reports {
         });
     }
 
-    /// The batch as of `now_ms`, for H7 `h7` on `os`. `listed` holds the
-    /// plugins that may be reported now, by name. Off, it is empty with no
-    /// due time. Before the day is up, it is empty with the due time.
-    /// Once due, it takes every count and a new day starts.
-    pub fn take(
-        &self,
-        now_ms: u64,
-        h7: &str,
-        os: &str,
-        listed: &BTreeMap<String, Listed>,
-    ) -> ReportBatch {
+    /// The batch for H7 `h7` on `os`: every count since the last one, and
+    /// a new count starts. `reportable` holds the plugins that may be
+    /// reported now, by name. Off, it is empty.
+    pub fn take(&self, h7: &str, os: &str, reportable: &BTreeSet<String>) -> ReportBatch {
         let mut batch = ReportBatch {
             h7: h7.to_string(),
             os: os.to_string(),
             plugins: Vec::new(),
-            next_ms: None,
         };
-        let tallies = {
+        let (tallies, known) = {
             let mut g = self.lock();
             if !g.on {
                 return batch;
             }
-            let due = g.since_ms.saturating_add(DAY_MS);
-            if now_ms < due {
-                batch.next_ms = Some(due);
-                return batch;
-            }
-            g.since_ms = now_ms;
-            std::mem::take(&mut g.tallies)
+            let tallies = std::mem::take(&mut g.tallies);
+            let known = g.known.clone();
+            // Only the versions that run now can count again.
+            let current = g.current.clone();
+            g.known.retain(|(p, v), _| current.get(p) == Some(v));
+            (tallies, known)
         };
-        batch.next_ms = Some(now_ms.saturating_add(DAY_MS));
         let mut plugins: Vec<PluginReport> = tallies
             .into_iter()
+            .filter(|((name, _), _)| reportable.contains(name))
             .filter_map(|((name, version), t)| {
-                let l = listed.get(&name)?;
-                report(&name, &version, &l.classes, t)
+                let l = known.get(&(name.clone(), version.clone()))?;
+                report(&name, &version, l, t)
             })
             .collect();
         // The collector takes at most MAX_PLUGINS: the busiest go first.
@@ -277,37 +340,46 @@ fn weight(p: &PluginReport) -> u64 {
         + (p.hooks.iter()).map(|h| h.faults + h.timeouts).sum::<u64>()
 }
 
-/// One plugin version's report, with only what [`clean`] keeps. None
-/// when nothing is left, or the name or version is not one the
-/// collector takes.
-pub fn report(
-    name: &str,
-    version: &str,
-    classes: &BTreeMap<String, Class>,
-    t: Tally,
-) -> Option<PluginReport> {
+/// One plugin version's report, with only what [`clean`] keeps and only
+/// frames in `listed`'s files. None when nothing is left, or the name or
+/// version is not one the collector takes.
+pub fn report(name: &str, version: &str, listed: &Listed, t: Tally) -> Option<PluginReport> {
     if !clean::name(name) || !clean::version(version) {
         return None;
     }
+    // Some(true) for the author's codes, Some(false) for H7's. The
+    // world's or the person's are not the author's to see.
+    let side = |code: &str| {
+        if !clean::code(code) {
+            return None;
+        }
+        match crate::health::class_of(name, &listed.classes, code) {
+            Some(Class::Plugin) => Some(true),
+            Some(Class::H7) => Some(false),
+            _ => None,
+        }
+    };
     let (mut author, mut h7) = (Vec::new(), Vec::new());
     for (code, n) in t.codes {
-        if !clean::code(&code) {
+        let Some(own) = side(&code) else {
             continue;
-        }
+        };
         let row = ReportCount {
-            key: code.clone(),
+            key: code,
             count: n.min(MAX_COUNT),
         };
-        match crate::health::class_of(name, classes, &code) {
-            Some(Class::Plugin) => author.push(row),
-            Some(Class::H7) => h7.push(row),
-            // The world's or the person's: not the author's to see.
-            _ => {}
+        if own { author.push(row) } else { h7.push(row) }
+    }
+    // The frames of the codes kept, in the plugin's own files.
+    let mut places: BTreeMap<(String, String), u64> = BTreeMap::new();
+    for ((code, at, f), n) in t.frames {
+        if side(&code).is_some() && clean::at(&at) && clean::function(&f) && listed.owns(&at) {
+            let sum = places.entry((at, f)).or_default();
+            *sum = sum.saturating_add(n);
         }
     }
     let frames = top(
-        (t.frames.into_iter())
-            .filter(|((at, f), _)| clean::at(at) && clean::function(f))
+        (places.into_iter())
             .map(|((at, f), n)| ReportFrame {
                 at,
                 name: f,
@@ -402,7 +474,9 @@ fn strip_place(text: &str) -> Option<&str> {
 /// `stack traceback:`. Nothing else of the message is read, so a path or
 /// a name inside it is never taken for a frame. A file that is not inside
 /// the plugin (an absolute path, `..`, H7's own chunks) is skipped, and a
-/// name the collector would not take is `?`.
+/// name the collector would not take is `?`. The place is dropped when
+/// the traceback names a function on the same line, so an error counts
+/// once there. [`report`] then keeps only the plugin's own files.
 pub fn frames_of(text: &str) -> Vec<(String, String)> {
     static PLACE: OnceLock<Option<Regex>> = OnceLock::new();
     static FRAME: OnceLock<Option<Regex>> = OnceLock::new();
@@ -443,6 +517,11 @@ pub fn frames_of(text: &str) -> Vec<(String, String)> {
         let name = function_on(&line[n.end()..]);
         add(format!("{}:{}", file.as_str(), n.as_str()), name);
     }
+    let named: Vec<String> = (out.iter())
+        .filter(|(_, f)| f != "?")
+        .map(|(at, _)| at.clone())
+        .collect();
+    out.retain(|(at, f)| f != "?" || !named.contains(at));
     out
 }
 
@@ -541,29 +620,45 @@ pub mod clean {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::time::Duration;
+
     use super::*;
 
-    const NOW: u64 = 1_800_000_000_000;
+    /// git as the registry lists it: two codes of its own and its files.
+    fn git() -> Listed {
+        let mut classes = BTreeMap::new();
+        classes.insert("push_failed".to_string(), Class::Plugin);
+        classes.insert("offline".to_string(), Class::Network);
+        let files = ["src/init.luau", "src/remote.luau", "src/a.luau"];
+        Listed {
+            classes,
+            files: files.iter().map(|f| (*f).to_string()).collect(),
+        }
+    }
 
-    fn listed(names: &[&str]) -> BTreeMap<String, Listed> {
-        (names.iter())
-            .map(|n| {
-                let mut classes = BTreeMap::new();
-                classes.insert("push_failed".to_string(), Class::Plugin);
-                classes.insert("offline".to_string(), Class::Network);
-                let l = Listed {
-                    version: "1.2.0".into(),
-                    classes,
-                };
-                ((*n).to_string(), l)
-            })
-            .collect()
+    fn names(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|n| (*n).to_string()).collect()
     }
 
     fn on() -> Reports {
         let r = Reports::default();
-        r.set_on(true, NOW);
+        r.set_on(true);
         r
+    }
+
+    fn count(key: &str, count: u64) -> ReportCount {
+        ReportCount {
+            key: key.into(),
+            count,
+        }
+    }
+
+    fn frame(at: &str, name: &str, count: u64) -> ReportFrame {
+        ReportFrame {
+            at: at.into(),
+            name: name.into(),
+            count,
+        }
     }
 
     #[test]
@@ -589,6 +684,24 @@ mod tests {
         for tier in ["official", "community", "unverified"] {
             assert!(!reportable(Origin::Dev, tier));
         }
+    }
+
+    #[test]
+    fn a_refusal_counts_under_its_scope_never_a_host_or_a_program() {
+        assert_eq!(refusal_key("exec:run").as_deref(), Some("exec:run"));
+        assert_eq!(refusal_key("net:request").as_deref(), Some("net:request"));
+        // A host or a program may come from a setting.
+        assert_eq!(
+            refusal_key("net:git.acme.internal").as_deref(),
+            Some("net:hosts")
+        );
+        assert_eq!(
+            refusal_key("exec:my-deploy").as_deref(),
+            Some("exec:programs")
+        );
+        // A tool no service has is not counted.
+        assert_eq!(refusal_key("nothing:SECRETWORD"), None);
+        assert_eq!(refusal_key("SECRETWORD"), None);
     }
 
     #[test]
@@ -618,10 +731,10 @@ mod tests {
                     \t../../etc/y.luau:1: in function 'climb'\n\
                     \th7.tasks:7: in function <h7.tasks:1>\n\
                     \tsrc/init.luau:80: in main chunk";
+        // The place on line 12 counts once, under the traceback's name.
         assert_eq!(
             frames_of(text),
             [
-                ("src/init.luau:12".to_string(), "?".to_string()),
                 ("src/init.luau:12".to_string(), "push".to_string()),
                 ("src/remote.luau:40".to_string(), "send".to_string()),
                 ("src/init.luau:80".to_string(), "?".to_string()),
@@ -632,7 +745,7 @@ mod tests {
     #[test]
     fn a_batch_from_a_fixture_book() {
         let r = on();
-        r.loaded("git", "1.2.0", true);
+        r.loaded("git", "1.2.0", Some(git()));
         for _ in 0..2 {
             r.error(
                 "git",
@@ -640,9 +753,23 @@ mod tests {
             );
         }
         r.error("git", "src/init.luau:20: attempt to call a nil value");
+        // A network error: neither its code nor its frame is sent.
         r.error("git", "src/init.luau:30: git/offline: no network");
         r.error("git", "h7/actor_cold: held");
+        // Faults with no text count only their code.
+        let overrun = Fault::Timeout {
+            budget: Duration::from_millis(50),
+            file: Some("src/init.luau".into()),
+        };
+        r.fault("git", &overrun);
+        r.fault("git", &Fault::OutOfMemory);
+        r.fault("git", &Fault::Panic("SECRETWORD".into()));
+        // Not the plugin's.
+        r.fault("git", &Fault::CallError("x".into()));
+        r.fault("git", &Fault::Handled("x".into()));
+        r.fault("git", &Fault::Dead);
         r.refused("git", "exec:run");
+        r.refused("git", "net:git.acme.internal");
         for i in 0..24 {
             r.health("git", i == 0);
         }
@@ -650,49 +777,26 @@ mod tests {
         r.hook("git", "tool.check", true);
         r.hook("git", "tool.check", true);
 
-        let early = r.take(NOW + 1000, "0.6.0", "linux", &listed(&["git"]));
-        assert!(early.plugins.is_empty());
-        assert_eq!(early.next_ms, Some(NOW + DAY_MS));
-
-        let batch = r.take(NOW + DAY_MS, "0.6.0", "linux", &listed(&["git"]));
-        let count = |key: &str, count: u64| ReportCount {
-            key: key.into(),
-            count,
-        };
+        let batch = r.take("0.6.0", "linux", &names(&["git"]));
         assert_eq!(
             batch,
             ReportBatch {
                 h7: "0.6.0".into(),
                 os: "linux".into(),
-                next_ms: Some(NOW + 2 * DAY_MS),
                 plugins: vec![PluginReport {
                     name: "git".into(),
                     version: "1.2.0".into(),
-                    author: vec![count("git/push_failed", 2), count("h7/plugin_error", 1)],
-                    h7: vec![count("h7/actor_cold", 1)],
-                    frames: vec![
-                        ReportFrame {
-                            at: "src/init.luau:12".into(),
-                            name: "?".into(),
-                            count: 2,
-                        },
-                        ReportFrame {
-                            at: "src/init.luau:12".into(),
-                            name: "push".into(),
-                            count: 2,
-                        },
-                        ReportFrame {
-                            at: "src/init.luau:20".into(),
-                            name: "?".into(),
-                            count: 1,
-                        },
-                        ReportFrame {
-                            at: "src/init.luau:30".into(),
-                            name: "?".into(),
-                            count: 1,
-                        },
+                    author: vec![
+                        count("git/push_failed", 2),
+                        count("h7/plugin_error", 2),
+                        count("h7/plugin_overrun", 1),
                     ],
-                    refusals: vec![count("exec:run", 1)],
+                    h7: vec![count("h7/actor_cold", 1), count("h7/internal", 1)],
+                    frames: vec![
+                        frame("src/init.luau:12", "push", 2),
+                        frame("src/init.luau:20", "?", 1),
+                    ],
+                    refusals: vec![count("exec:run", 1), count("net:hosts", 1)],
                     health_runs: 24,
                     health_errors: 1,
                     hooks: vec![ReportHook {
@@ -703,74 +807,108 @@ mod tests {
                 }],
             }
         );
-        // A new day starts empty.
-        let next = r.take(NOW + 2 * DAY_MS, "0.6.0", "linux", &listed(&["git"]));
+        // The next batch starts empty.
+        let next = r.take("0.6.0", "linux", &names(&["git"]));
         assert!(next.plugins.is_empty());
+    }
+
+    #[test]
+    fn a_frame_outside_the_plugins_files_is_dropped() {
+        let r = on();
+        r.loaded("git", "1.2.0", Some(git()));
+        // error(msg, 0) whose text starts with the person's data.
+        r.error("git", "SECRETWORD/home/alice/work/x.luau:9: boom");
+        r.error("git", "thread/01JABCDEF/home/alice/work/x.luau:9: boom");
+        r.error("git", "src/Hunter2Value.luau:3: boom");
+        // A file of the plugin matches whatever its case.
+        r.error("git", "SRC/Remote.luau:4: boom");
+        let batch = r.take("0.6.0", "linux", &names(&["git"]));
+        let p = &batch.plugins[0];
+        assert_eq!(p.author, [count("h7/plugin_error", 4)]);
+        assert_eq!(p.frames, [frame("SRC/Remote.luau:4", "?", 1)]);
+    }
+
+    #[test]
+    fn a_tally_from_before_an_update_keeps_its_versions_codes() {
+        let r = on();
+        r.loaded("git", "1.2.0", Some(git()));
+        r.error("git", "src/init.luau:12: git/push_failed: x");
+        // 1.3.0 no longer declares push_failed.
+        r.loaded("git", "1.3.0", Some(Listed::default()));
+        r.error("git", "src/init.luau:12: git/push_failed: x");
+        let batch = r.take("0.6.0", "linux", &names(&["git"]));
+        assert_eq!(batch.plugins.len(), 1, "{batch:?}");
+        assert_eq!(batch.plugins[0].version, "1.2.0");
+        assert_eq!(batch.plugins[0].author, [count("git/push_failed", 1)]);
     }
 
     #[test]
     fn dev_forked_and_agent_written_plugins_never_appear() {
         let r = on();
+        let listed = |origin, tier| reportable(origin, tier).then(git);
         // A dev folder and an agent-written plugin load as dev: not reportable.
-        r.loaded("mine", "0.1.0", reportable(Origin::Dev, "unverified"));
-        r.loaded("helper", "0.1.0", reportable(Origin::Dev, "unverified"));
+        r.loaded("mine", "0.1.0", listed(Origin::Dev, "unverified"));
+        r.loaded("helper", "0.1.0", listed(Origin::Dev, "unverified"));
         // A fork of git runs from a dev folder under git's name.
-        r.loaded("git", "1.2.0", reportable(Origin::Dev, "official"));
+        r.loaded("git", "1.2.0", listed(Origin::Dev, "official"));
         for p in ["mine", "helper", "git"] {
             r.error(p, "src/init.luau:1: boom");
             r.refused(p, "exec:run");
             r.hook(p, "tool.check", false);
             r.health(p, true);
         }
-        let all = listed(&["mine", "helper", "git"]);
-        let batch = r.take(NOW + DAY_MS, "0.6.0", "linux", &all);
+        let all = names(&["mine", "helper", "git"]);
+        let batch = r.take("0.6.0", "linux", &all);
         assert!(batch.plugins.is_empty(), "{batch:?}");
         // Counted while registry, then not listed when the batch is built.
-        r.loaded("git", "1.2.0", true);
+        r.loaded("git", "1.2.0", Some(git()));
         r.error("git", "src/init.luau:1: boom");
-        let batch = r.take(NOW + 2 * DAY_MS, "0.6.0", "linux", &listed(&[]));
+        let batch = r.take("0.6.0", "linux", &names(&[]));
         assert!(batch.plugins.is_empty(), "{batch:?}");
     }
 
     #[test]
     fn nothing_is_built_while_the_setting_is_off() {
         let r = Reports::default();
-        r.loaded("git", "1.2.0", true);
+        r.loaded("git", "1.2.0", Some(git()));
         r.error("git", "src/init.luau:1: boom");
-        let off = r.take(NOW + 5 * DAY_MS, "0.6.0", "linux", &listed(&["git"]));
+        let off = r.take("0.6.0", "linux", &names(&["git"]));
         assert!(off.plugins.is_empty());
-        assert_eq!(off.next_ms, None);
         // On, counted, then off: the counts go.
-        r.set_on(true, NOW);
+        r.set_on(true);
         r.error("git", "src/init.luau:1: boom");
-        r.set_on(false, NOW + 10);
-        r.set_on(true, NOW + 20);
-        let batch = r.take(NOW + 20 + DAY_MS, "0.6.0", "linux", &listed(&["git"]));
+        r.set_on(false);
+        r.set_on(true);
+        let batch = r.take("0.6.0", "linux", &names(&["git"]));
         assert!(batch.plugins.is_empty(), "{batch:?}");
     }
 
     #[test]
     fn a_batch_keeps_to_the_collectors_limits() {
+        let mut l = Listed::default();
+        for i in 0..100 {
+            l.classes.insert(format!("code_{i}"), Class::Plugin);
+            l.files.insert(format!("src/f{i}.luau"));
+        }
         let r = on();
-        r.loaded("git", "1.2.0", true);
+        r.loaded("git", "1.2.0", Some(l));
         for i in 0..100 {
             r.error("git", &format!("src/f{i}.luau:{i}: git/code_{i}: x"));
-            r.refused("git", &format!("tool{i}:x"));
             r.hook("git", &format!("point.p{i}"), false);
         }
-        let mut classes = BTreeMap::new();
-        for i in 0..100 {
-            classes.insert(format!("code_{i}"), Class::Plugin);
+        // Refusals by every tool the schema has.
+        let mut tools: BTreeSet<String> = (registry::METHODS.iter())
+            .map(|m| m.requires.tool.to_string())
+            .collect();
+        for g in registry::GRANTS {
+            tools.extend(g.scopes.iter().map(|s| format!("{}:{}", g.key, s.name)));
         }
-        let mut l = BTreeMap::new();
-        l.insert(
-            "git".to_string(),
-            Listed {
-                version: "1.2.0".into(),
-                classes,
-            },
-        );
-        let batch = r.take(NOW + DAY_MS, "0.6.0", "linux", &l);
+        tools.retain(|t| clean::tool(t));
+        assert!(tools.len() > MAX_TOOLS, "{}", tools.len());
+        for t in &tools {
+            r.refused("git", t);
+        }
+        let batch = r.take("0.6.0", "linux", &names(&["git"]));
         let p = &batch.plugins[0];
         assert_eq!(p.author.len(), MAX_CODES);
         assert_eq!(p.frames.len(), MAX_FRAMES);
@@ -843,12 +981,18 @@ mod tests {
             "h7://you/laptop/thread/9",
             "Hunter2Value",
         ];
-        let tools = ["exec:run", "git:write", "net:request"];
+        let tools = [
+            "exec:run",
+            "git:write",
+            "net:request",
+            "net:SECRETWORD.example",
+            "exec:Hunter2Value",
+        ];
         let points = ["tool.check", "turn.on_stop"];
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         for round in 0..300 {
             let r = on();
-            r.loaded("git", "1.2.0", true);
+            r.loaded("git", "1.2.0", Some(git()));
             for _ in 0..8 {
                 let n = 1 + rng.next() % 12;
                 let mut text: String = (0..n).map(|_| rng.pick(&pieces)).collect();
@@ -858,7 +1002,7 @@ mod tests {
                 r.refused("git", rng.pick(&tools));
                 r.hook("git", rng.pick(&points), rng.next() % 2 == 0);
             }
-            let batch = r.take(NOW + DAY_MS, "0.6.0", "linux", &listed(&["git"]));
+            let batch = r.take("0.6.0", "linux", &names(&["git"]));
             assert!(!batch.plugins.is_empty());
             for s in strings(&batch) {
                 for bad in secrets {
