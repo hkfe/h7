@@ -33,8 +33,6 @@ local Segment = require("./segment")
 local EVERY_MS = 2000
 -- A plugin holds at most 64 mounts: the newest threads get a segment.
 local MAX_SEGMENTS = 48
--- A fetch answers within 5 s: git gets 4 of them.
-local GIT_MS = 4000
 
 local counts = Settings:Bool("show_counts")
 local aheadBehind = Settings:Bool("show_ahead_behind")
@@ -48,6 +46,9 @@ local toLearn: { string } = {}
 local learning: { [string]: boolean } = {}
 -- folder -> its last status (false outside a repository or unreadable).
 local statusOf: { [string]: Segment.Status | false } = {}
+-- thread -> its folder as the context sources read it. Kept apart from
+-- folderOf, so a search draws no segment and wakes no follower.
+local sourceFolderOf: { [string]: string } = {}
 -- thread -> the text its segment shows now.
 local shown: { [string]: string } = {}
 local shownCount = 0
@@ -171,17 +172,18 @@ local function forget(thread: string)
 	busy[thread] = nil
 	hide(thread)
 	folderOf[thread] = nil
+	sourceFolderOf[thread] = nil
 	learning[thread] = nil
 end
 
--- The folder a thread was created in, from its first log entry.
-local function learn(thread: string)
+-- The folder a thread was created in, from its first log entry ("" when
+-- it has none), or nil when the log could not be read.
+local function readCwd(thread: string): string?
 	local stream = Threads:Transcript(thread, 0, nil, 1)
 	local entry, err = stream:Next()
-	learning[thread] = nil
 	if err then
 		print("threads.transcript " .. thread .. ": " .. err.message)
-		return
+		return nil
 	end
 	local cwd = ""
 	if entry and entry.Kind == "thread.created" and entry.Json ~= "" then
@@ -192,6 +194,15 @@ local function learn(thread: string)
 				cwd = created.cwd
 			end
 		end
+	end
+	return cwd
+end
+
+local function learn(thread: string)
+	local cwd = readCwd(thread)
+	learning[thread] = nil
+	if not cwd then
+		return
 	end
 	folderOf[thread] = cwd
 	if cwd ~= "" and statusOf[cwd] == nil then
@@ -239,14 +250,19 @@ local function readFolder(folder: string)
 	end
 end
 
--- The context sources read the folder of the thread that asks, learnt
--- here first when the status loop has not read it yet.
+-- The context sources read the folder of the thread that asks. They
+-- read it from the log themselves when the status loop has not.
 local deps: Sources.Deps = {
 	folder = function(thread: string): string
-		if folderOf[thread] == nil then
-			learn(thread)
+		local known = folderOf[thread] or sourceFolderOf[thread]
+		if known then
+			return known
 		end
-		return folderOf[thread] or ""
+		local cwd = readCwd(thread)
+		if cwd then
+			sourceFolderOf[thread] = cwd
+		end
+		return cwd or ""
 	end,
 	status = function(folder: string): (Segment.Status?, string?)
 		local status, err = Git:Status(folder):Await()
@@ -255,19 +271,22 @@ local deps: Sources.Deps = {
 		end
 		return if status then status :: any else nil, nil
 	end,
-	git = function(folder: string, args: { string }): (string?, string?)
-		local run, err = Exec:Run("git", args, folder, nil, GIT_MS, {}):Await()
+	git = function(folder: string, args: { string }, ms: number): (string?, string?, number?)
+		local run, err = Exec:Run("git", args, folder, nil, ms, {}):Await()
 		if err then
-			return nil, err.message
+			return nil, err.message, nil
 		end
 		if not run then
-			return nil, "git gave no answer"
+			return nil, "git gave no answer", nil
 		end
 		if run.Code ~= 0 then
 			local said = string.gsub(buffer.tostring(run.Stderr), "%s+$", "")
-			return nil, if said ~= "" then said else "git exited with " .. tostring(run.Code)
+			return nil, if said ~= "" then said else "git exited with " .. tostring(run.Code), run.Code
 		end
-		return buffer.tostring(run.Stdout), nil
+		return buffer.tostring(run.Stdout), nil, nil
+	end,
+	now = function(): number
+		return Tasks:Now()
 	end,
 }
 

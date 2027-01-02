@@ -17,6 +17,8 @@ local M = {}
 
 -- Commits a branch item lists.
 local COMMITS = 20
+-- A fetch answers within 5 s: the git calls in one fetch share 4 of them.
+M.GIT_MS = 4000
 
 export type Choice = { Id: string, Label: string, Detail: string? }
 
@@ -29,9 +31,13 @@ export type Deps = {
 	folder: (thread: string) -> string,
 	--- The folder's status: nil outside a repository, or nil and why.
 	status: (folder: string) -> (Segment.Status?, string?),
-	--- Runs git in folder: its output, or nil and why (git's own words
-	--- when it exits non-zero).
-	git: (folder: string, args: { string }) -> (string?, string?),
+	--- Runs git in folder for at most ms: its output, or nil, why and
+	--- git's exit code. The code is there only when git ran and exited
+	--- non-zero, and then why is git's own words; it is nil when H7
+	--- would not run git or the run failed.
+	git: (folder: string, args: { string }, ms: number) -> (string?, string?, number?),
+	--- The clock, in milliseconds.
+	now: () -> number,
 }
 
 export type Source = {
@@ -86,6 +92,19 @@ local function needRepo(deps: Deps, thread: string): (string, Segment.Status)
 	return folder, status
 end
 
+-- A git runner for one fetch: every call takes from the same time, so
+-- the fetch ends with git's own error and not H7's timeout.
+local function runner(deps: Deps, folder: string): (args: { string }) -> (string?, string?, number?)
+	local deadline = deps.now() + M.GIT_MS
+	return function(args: { string }): (string?, string?, number?)
+		local left = deadline - deps.now()
+		if left <= 0 then
+			return nil, "out of time", nil
+		end
+		return deps.git(folder, args, left)
+	end
+end
+
 local DIFF = { "diff", "--no-color", "--no-ext-diff" }
 
 local function diffArgs(more: { string }): { string }
@@ -122,26 +141,29 @@ function M.diff(deps: Deps): Source
 
 	local function fetch(id: string, thread: string): Item
 		local folder, status = needRepo(deps, thread)
-		local text, why
+		local git = runner(deps, folder)
+		local text, why, code
 		local title
 		if id == "all" then
 			title = "git diff: staged and unstaged"
-			text, why = deps.git(folder, diffArgs({ "HEAD" }))
-			if not text then
+			text, why, code = git(diffArgs({ "HEAD" }))
+			if not text and code then
 				-- A branch with no commit yet has no HEAD: both sides
 				-- against the empty tree read the same.
-				local staged = deps.git(folder, diffArgs({ "--cached" }))
-				local unstaged = deps.git(folder, diffArgs({}))
+				local staged, stagedWhy = git(diffArgs({ "--cached" }))
+				local unstaged, unstagedWhy = git(diffArgs({}))
 				if staged and unstaged then
 					text = staged .. unstaged
+				else
+					why = stagedWhy or unstagedWhy
 				end
 			end
 		elseif id == "staged" then
 			title = "git diff: staged"
-			text, why = deps.git(folder, diffArgs({ "--cached" }))
+			text, why = git(diffArgs({ "--cached" }))
 		elseif id == "unstaged" then
 			title = "git diff: unstaged"
-			text, why = deps.git(folder, diffArgs({}))
+			text, why = git(diffArgs({}))
 		else
 			error(`git has no diff {id}: its ids are all, staged and unstaged`)
 		end
@@ -195,6 +217,24 @@ local function trim(s: string): string
 	return (string.gsub(s, "^%s*(.-)%s*$", "%1"))
 end
 
+-- Whether git exited saying what was asked for is not there.
+local function said(why: string?, code: number?, words: { string }): boolean
+	if not code or not why then
+		return false
+	end
+	for _, w in words do
+		if string.find(why, w, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+-- git's words for a branch with no upstream, and for a detached head.
+local NO_UPSTREAM = { "no upstream configured", "does not point to a branch" }
+-- git's words for a branch with no commit yet.
+local NO_COMMITS = { "does not have any commits yet" }
+
 --- The branch source: one item, the folder's current branch.
 function M.branch(deps: Deps): Source
 	local function search(query: string, thread: string): { Choice }
@@ -213,26 +253,29 @@ function M.branch(deps: Deps): Source
 			error(`git has no branch item {id}: its one id is current`)
 		end
 		local folder, status = needRepo(deps, thread)
+		local git = runner(deps, folder)
 		local lines = {}
 		if status.Detached or not status.Branch then
 			table.insert(lines, "Branch: none, a detached head")
 		else
 			table.insert(lines, "Branch: " .. status.Branch)
 		end
-		local upstream = deps.git(folder, { "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}" })
+		local upstream, upWhy, upCode = git({ "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}" })
 		if upstream and trim(upstream) ~= "" then
 			local where = travel(status) or "in step"
 			table.insert(lines, "Upstream: " .. trim(upstream) .. ", " .. where)
-		else
+		elseif said(upWhy, upCode, NO_UPSTREAM) then
 			table.insert(lines, "Upstream: none")
+		else
+			table.insert(lines, "Upstream: not read (" .. (upWhy or "no answer") .. ")")
 		end
 		table.insert(lines, "Changes: " .. (changes(status) or "none"))
 		table.insert(lines, "")
-		local log, why = deps.git(folder, { "log", "--no-color", "-n", tostring(COMMITS), "--format=%h %s (%an, %ar)" })
+		local log, why, code = git({ "log", "--no-color", "-n", tostring(COMMITS), "--format=%h %s (%an, %ar)" })
 		if log and trim(log) ~= "" then
 			table.insert(lines, "Latest commits:")
 			table.insert(lines, trim(log))
-		elseif log then
+		elseif log or said(why, code, NO_COMMITS) then
 			table.insert(lines, "Latest commits: none yet")
 		else
 			table.insert(lines, "Latest commits: not read (" .. (why or "no answer") .. ")")

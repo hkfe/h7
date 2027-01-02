@@ -33,7 +33,7 @@ chip. The agent can also search and fetch them itself when it needs to.
 Both read the folder the thread was created in. Outside a repository, or
 outside your workspaces, a search finds nothing. H7 must let the plugin
 run `git`, in a workspace it may write to: without that, `diff` fails
-and `branch` leaves out the upstream and the commits.
+and `branch` says it could not read the upstream and the commits.
 
 ## Settings
 

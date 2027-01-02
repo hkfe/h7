@@ -127,6 +127,15 @@ describe("@diff", function()
 		expect(w.h:Fetch("diff", "all", T1).Text):toBe("staged\nunstaged\n")
 	end)
 
+	it("reads the folder without drawing a segment for the thread", function()
+		local w = world(status({ Unstaged = 1 }))
+		w.h:Start()
+		expect(ids(w.h:Search("diff", "", T1))):toBe("all unstaged")
+		w.h:Advance(2000)
+		expect(w.h:Mount("branch-thread-t1")):toBeNil()
+		expect(#w.h:Calls("Git")):toBe(1)
+	end)
+
 	it("fails with git's words, for an unknown id and outside a repository", function()
 		local w = world(status({ Unstaged = 1 }))
 		w.answers["diff --no-color --no-ext-diff"] = { Code = 129, Out = "", Err = "fatal: bad config\n" }
@@ -185,11 +194,25 @@ describe("@branch", function()
 		local w = world(status({ Branch = "main" }))
 		w.answers["rev-parse --abbrev-ref --symbolic-full-name @{upstream}"] =
 			{ Code = 128, Out = "", Err = "fatal: no upstream configured for branch 'main'" }
+		w.answers["log --no-color -n 20 --format=%h %s (%an, %ar)"] =
+			{ Code = 128, Out = "", Err = "fatal: your current branch 'main' does not have any commits yet" }
 		w.h:Start()
 		local text = w.h:Fetch("branch", "current", T1).Text
 		expect(text):toContain("Upstream: none\n")
 		expect(text):toContain("Changes: none\n")
 		expect(text):toContain("Latest commits: none yet\n")
+	end)
+
+	it("says when git could not read the upstream or the commits", function()
+		local w = world(status({ Ahead = 1 }))
+		w.answers["rev-parse --abbrev-ref --symbolic-full-name @{upstream}"] =
+			{ Code = 128, Out = "", Err = "fatal: not a git repository" }
+		w.answers["log --no-color -n 20 --format=%h %s (%an, %ar)"] =
+			{ Code = 128, Out = "", Err = "fatal: bad object HEAD" }
+		w.h:Start()
+		local text = w.h:Fetch("branch", "current", T1).Text
+		expect(text):toContain("Upstream: not read (fatal: not a git repository)\n")
+		expect(text):toContain("Latest commits: not read (fatal: bad object HEAD)\n")
 	end)
 
 	it("still tells the branch when H7 will not run git", function()
@@ -202,6 +225,7 @@ describe("@branch", function()
 		end)
 		expect(item.Title):toBe("git branch: detached")
 		expect(item.Text):toContain("Branch: none, a detached head\n")
+		expect(item.Text):toContain("Upstream: not read (")
 		expect(item.Text):toContain("Latest commits: not read (")
 		expect(#w.runs):toBe(0)
 		expect(w.h:Status().Status):toBe("running")
