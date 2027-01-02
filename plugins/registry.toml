@@ -43,7 +43,8 @@ reason = "replaced by the /backend built-in"
 
 [plugins.chats]
 tier = "official"
-default = true
+incompatible = "0.6.2"
+reason = "replaced by the /rename, /pin and /unpin built-ins"
 
 [plugins.discord]
 tier = "official"
@@ -53,7 +54,8 @@ tier = "official"
 
 [plugins.fork]
 tier = "official"
-default = true
+incompatible = "0.6.2"
+reason = "replaced by the /fork built-in"
 
 [plugins.git]
 tier = "official"

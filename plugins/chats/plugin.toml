@@ -1,12 +1,11 @@
 schema = 4
 name = "chats"
-version = "0.8.0"
+version = "0.8.1"
 description = "The chat commands: /rename, /pin, /unpin"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
 categories = ["chats"]
-default = true
 
 [h7]
 min = "0.6.0"

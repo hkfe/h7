@@ -434,7 +434,7 @@ test("limits waits: the window keeps what waits on the server's Limits nodes", a
   await waitFor(() => w!.app.serverWaits === 0, "none waiting")
 })
 
-test("rename: the action puts /rename and the title in the input, and Enter is commands.run (the chats plugin's)", async () => {
+test("rename: the action puts /rename and the title in the input, and Enter is commands.run (an H7 command)", async () => {
   w = await sdkWorld()
   w.app.runAction("actions.rename_thread")
   expect(w.app.composer.text()).toStartWith("/rename ")
@@ -445,7 +445,16 @@ test("rename: the action puts /rename and the title in the input, and Enter is c
   expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
 })
 
-test("pin and fork: the actions are /pin and /fork through commands.run, for the plugins", async () => {
+test("rename: /rename alone puts /rename and the title in the input, and nothing is run", async () => {
+  w = await sdkWorld()
+  type(w.app, "/rename")
+  press(w.app, "enter")
+  await waitFor(() => w!.app.composer.text().startsWith("/rename "), "the title to edit")
+  expect(w.calls.some((c) => c.startsWith("run /rename"))).toBe(false)
+  expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
+})
+
+test("pin and fork: the actions are /pin and /fork through commands.run", async () => {
   w = await sdkWorld()
   w.app.runAction("actions.pin_thread")
   await waitFor(() => w!.calls.includes(`run /pin ${T1}`), "the pin")
@@ -453,15 +462,15 @@ test("pin and fork: the actions are /pin and /fork through commands.run, for the
   await waitFor(() => w!.calls.includes(`run /fork ${T1}`), "the fork")
 })
 
-test("pin and fork with no plugin to run them: a toast says so and nothing goes to the agent", async () => {
+test("pin and fork on a server without them: a toast says so and nothing goes to the agent", async () => {
   w = await sdkWorld()
   w.ports.runCommand = async () => {
     throw new H7Error("h7/command_unknown", "no such command")
   }
   w.app.runAction("actions.pin_thread")
-  await waitFor(() => w!.app.toast?.text === "No plugin runs /pin", "the pin toast")
+  await waitFor(() => w!.app.toast?.text === "This h7-server has no /pin: update H7", "the pin toast")
   w.app.runAction("actions.fork_thread")
-  await waitFor(() => w!.app.toast?.text === "No plugin runs /fork", "the fork toast")
+  await waitFor(() => w!.app.toast?.text === "This h7-server has no /fork: update H7", "the fork toast")
   expect(w.calls.some((c) => c.startsWith("send"))).toBe(false)
 })
 

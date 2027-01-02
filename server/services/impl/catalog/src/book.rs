@@ -196,7 +196,8 @@ fn prefix(source: &str) -> Option<&str> {
 /// builtin, then plugins by name, then the skills of each enabled provider
 /// in order. The first of them with a name keeps it. A plugin command or a
 /// skill that loses its name is listed as `<plugin>:<name>` or
-/// `<provider>:<name>`, with `shadowed_by` the winner's source. Skills are
+/// `<provider>:<name>`, with `shadowed_by` the winner's source; a plugin
+/// command a builtin shadows is also hidden. Skills are
 /// listed per provider: two providers' skills never take a name from each
 /// other, as a client shows only those of the thread's provider.
 ///
@@ -266,10 +267,15 @@ fn merge(builtin: &[c::Command], book: &Book) -> (Vec<c::Command>, Vec<LostAlias
             out.push(cmd);
         }
     };
+    // A plugin command H7 now has built in (`/rename`, once the chats
+    // plugin's) is hidden from the / menu: the built-in runs when typed,
+    // and the plugin's still runs as `/<plugin>:<name>`.
     let shadowed = |cmd: &c::Command, winner: &str| {
+        let built_in = winner == "builtin" && cmd.source.starts_with("plugin:");
         prefix(&cmd.source).map(|p| c::Command {
             name: format!("{p}:{}", cmd.name),
             shadowed_by: Some(winner.to_owned()),
+            hidden: if built_in { Some(true) } else { cmd.hidden },
             ..cmd.clone()
         })
     };

@@ -260,6 +260,9 @@ impl Commands {
                 )
                 .await
             }
+            Line::Thread(line) => {
+                crate::thread_cmds::run(line, req.thread.as_deref(), caller).await
+            }
             Line::Plugin(verb) => {
                 // `/plugin log <name>` opens that plugin's log; the rest reply.
                 let log_of = match &verb {

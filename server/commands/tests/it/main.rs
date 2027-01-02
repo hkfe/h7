@@ -15,3 +15,4 @@ mod parse;
 mod plugin;
 mod plugin_command;
 mod stop;
+mod thread_cmds;

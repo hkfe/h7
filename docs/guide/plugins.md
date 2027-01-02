@@ -8,14 +8,12 @@ Plugins are Luau programs the server runs, each in its own sandbox. They add com
 
 ## The defaults
 
-H7's own look and its everyday tools are twelve plugins. They ship inside `h7-server`, which installs each one it can run into `~/.h7/plugins/<name>/` when it starts, where you can edit or remove them. `h7-server plugin defaults` lists any it held back and why.
+H7's own look and its everyday tools are ten plugins. They ship inside `h7-server`, which installs each one it can run into `~/.h7/plugins/<name>/` when it starts, where you can edit or remove them. `h7-server plugin defaults` lists any it held back and why.
 
 | Plugin | What it does |
 | --- | --- |
 | `approvals` | deny and ask lists for tool approvals, on top of H7's own rules |
 | `autotitle` | names each chat from what it is about, and renames it as the topic moves |
-| `chats` | the chat commands: `/rename`, `/pin`, `/unpin` |
-| `fork` | `/fork [name]`: branch this thread into a new chat |
 | `git` | the thread's git branch in the status line, with a dirty marker and ahead/behind counts |
 | `manager` | the Plugins panel: every plugin, its state, its problems and its log |
 | `notifications` | OS notifications when a thread needs you, finishes a long turn, or fails |
@@ -25,7 +23,7 @@ H7's own look and its everyday tools are twelve plugins. They ship inside `h7-se
 | `working` | playful words on the working line while an agent thinks |
 | `worktrees` | `/wt` starts a thread in its own git worktree, lists worktrees and their threads, and removes finished worktrees |
 
-Other official plugins are in the library: `discord`; `saver`, the Game of Life screensaver; `motion`, a screen showing the motion presets for plugin authors; and `dispatch`, a tool for H7's maintainers that files issues on hkfe/h7 and has a local agent fix them. H7 0.6.1 and older installed `saver`, `motion` and `dispatch` as defaults: a copy you already have stays installed (remove it with `h7 plugin remove <name>`), and a new H7 no longer updates it for you (`h7 plugin update <name>` does).
+Other official plugins are in the library: `discord`; `saver`, the Game of Life screensaver; `motion`, a screen showing the motion presets for plugin authors; and `dispatch`, a tool for H7's maintainers that files issues on hkfe/h7 and has a local agent fix them. H7 0.6.1 and older installed `saver`, `motion` and `dispatch` as defaults: a copy you already have stays installed (remove it with `h7 plugin remove <name>`), and a new H7 no longer updates it for you (`h7 plugin update <name>` does). `/rename`, `/pin`, `/unpin` and `/fork` are H7's own commands from 0.6.2; the `chats` and `fork` plugins that had them are retired, and a copy you still have is hidden behind the built-ins.
 
 H7 never overwrites your edits: a new H7 updates only the defaults you have not changed. `h7 plugin remove usage` removes one for good; `h7 plugin reset-defaults [name...]` brings removed or outdated ones back (`--force` replaces your edits too). To leave one off without removing it, use `[plugins] disabled` in [config.toml](config.md).
 
