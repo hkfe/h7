@@ -1,5 +1,9 @@
 # working
 
+## 0.7.1
+
+- Drops the `every_s` setting: H7 0.6 never read it (your client sets the pace), and this plugin runs only on 0.6. A saved value is ignored with one line in the plugin's log.
+
 ## 0.7.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).

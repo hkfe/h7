@@ -16,6 +16,3 @@ With `/plugin settings working`, or in `<home>/plugins/working/settings.toml`:
 words = ["Thinking", "Plotting"]   # these instead of the built-in list
 extra_words = ["Yak-shaving"]      # these as well as the list
 ```
-
-`every_s` (a new word every so many seconds) is read by H7 0.5 only; on
-0.6 your client sets the pace.
