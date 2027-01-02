@@ -12,14 +12,6 @@
       "version": "0.6.1",
       "waits_for": "a later H7"
     },
-    "approvals": {
-      "version": "0.10.0",
-      "waits_for": "counter-signing"
-    },
-    "autotitle": {
-      "version": "0.8.1",
-      "waits_for": "counter-signing"
-    },
     "backend": {
       "services": {
         "backends": "^2.1",
@@ -29,26 +21,6 @@
       },
       "version": "0.7.2",
       "waits_for": "a later H7"
-    },
-    "chats": {
-      "version": "0.8.0",
-      "waits_for": "counter-signing"
-    },
-    "discord": {
-      "version": "0.8.1",
-      "waits_for": "counter-signing"
-    },
-    "dispatch": {
-      "version": "0.9.2",
-      "waits_for": "counter-signing"
-    },
-    "fork": {
-      "version": "0.8.0",
-      "waits_for": "counter-signing"
-    },
-    "git": {
-      "version": "0.10.1",
-      "waits_for": "counter-signing"
     },
     "groups": {
       "services": {
@@ -62,10 +34,6 @@
       "version": "0.5.2",
       "waits_for": "a later H7"
     },
-    "manager": {
-      "version": "0.14.0",
-      "waits_for": "counter-signing"
-    },
     "models": {
       "services": {
         "backends": "^2.0",
@@ -73,30 +41,6 @@
       },
       "version": "0.5.3",
       "waits_for": "a later H7"
-    },
-    "motion": {
-      "version": "0.7.0",
-      "waits_for": "counter-signing"
-    },
-    "notifications": {
-      "version": "0.8.1",
-      "waits_for": "counter-signing"
-    },
-    "saver": {
-      "version": "0.7.0",
-      "waits_for": "counter-signing"
-    },
-    "status": {
-      "version": "0.6.1",
-      "waits_for": "counter-signing"
-    },
-    "telemetry": {
-      "version": "0.4.1",
-      "waits_for": "counter-signing"
-    },
-    "themes": {
-      "version": "0.7.0",
-      "waits_for": "counter-signing"
     },
     "thinking": {
       "services": {
@@ -106,19 +50,675 @@
       },
       "version": "0.5.2",
       "waits_for": "a later H7"
-    },
-    "usage": {
-      "version": "0.9.1",
-      "waits_for": "counter-signing"
-    },
-    "working": {
-      "version": "0.7.0",
-      "waits_for": "counter-signing"
-    },
-    "worktrees": {
-      "version": "0.9.2",
-      "waits_for": "counter-signing"
     }
   },
-  "plugins": {}
+  "plugins": {
+    "approvals": {
+      "categories": [],
+      "description": "Deny and ask lists for tool approvals, on top of H7's own rules",
+      "versions": {
+        "0.10.0": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "approvals": {
+                "scopes": [
+                  "write"
+                ],
+                "why": "keeps one deny or ask rule for each entry of your lists; H7's gate applies them"
+              },
+              "threads": {
+                "why": "hears each thread's tool calls and results, to know whether its last test run failed"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "approvals": "^1.1",
+            "threads": "^1.3"
+          },
+          "sha256": "a4cf35e3f77bea378313b0a1ea15caa2f0c314e4d8cefc198d12d88ea6620cb0",
+          "signature": "94636159e170ba27d01bbcdd82cc3aeba7ff3402ecc1d3e2e19c52405be73eb899cd612dfb8b4f71a9fd05077bafca648982f710fc7240a58516794950d0ba0c",
+          "tier": "official"
+        }
+      }
+    },
+    "autotitle": {
+      "categories": [],
+      "description": "Names each chat from what it is about, and renames it as the topic moves",
+      "versions": {
+        "0.8.1": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "backends": {
+                "scopes": [
+                  "complete"
+                ],
+                "why": "asks a small model for a 3 to 6 word title"
+              },
+              "storage": {
+                "scopes": [
+                  "write"
+                ],
+                "why": "remembers when it last titled each chat, and the title it gave"
+              },
+              "thread": {
+                "scopes": [
+                  "edit"
+                ],
+                "why": "renames a chat it titles"
+              },
+              "threads": {
+                "why": "reads your chats to name them (your messages and the agent's text)"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "backends": "^1.0",
+            "storage": "^1.0",
+            "thread": "^1.0",
+            "threads": "^1.1"
+          },
+          "sha256": "a66fe4ba47ac6e9915468fcb77f2197b19770673a475d5ddbee52d6fa6b95389",
+          "signature": "e011716ec59bc3013348f5d0b39aff74496a146a2ad44edb20c676d6e4eb1ce08bfb6cb59a81f6106454c4637e650fe6ec99c8eb20d58acd42c65be235707201",
+          "tier": "official"
+        }
+      }
+    },
+    "chats": {
+      "categories": [],
+      "description": "The chat commands: /rename, /pin, /unpin",
+      "versions": {
+        "0.8.0": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "thread": {
+                "scopes": [
+                  "edit"
+                ],
+                "why": "names and pins the thread you ran the command in"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "thread": "^1.0"
+          },
+          "sha256": "c22e732a0d447639784482738fbe57618e3b21f393fcd4982f3f14d12b33e0fb",
+          "signature": "f76f002e7ddb38869237d54c7aff76b571496da84929670b1bb61475c296f9f3bd09212b235abda291d4a2263557dc0b5e3882e51b4819308e1c958c9f54dc06",
+          "tier": "official"
+        }
+      }
+    },
+    "discord": {
+      "categories": [],
+      "description": "Discord Rich Presence: what you do in H7 on your Discord profile",
+      "versions": {
+        "0.8.1": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "activity": {
+                "scopes": [
+                  "set"
+                ],
+                "why": "shows what you do in H7 on your Discord profile"
+              },
+              "threads": {
+                "why": "puts the thread that waits for you or works on the card"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "activity": "^1.0",
+            "threads": "^1.1"
+          },
+          "sha256": "5b4da749a745624e4b9f6cf4461d635326ee00982e0618e9d5c03df57dc6d3da",
+          "signature": "0e8027fa9fc71f7e12a5499d2b36630333b3b8312e787ee137c5d700cf3f5d2e2446969d03b36ceb0246e5d2e636e67d4affe2a6f6f66a38c435f9a7e1fd980f",
+          "tier": "official"
+        }
+      }
+    },
+    "dispatch": {
+      "categories": [],
+      "description": "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a note when done",
+      "versions": {
+        "0.9.2": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "backends": {
+                "scopes": [
+                  "complete"
+                ],
+                "why": "writes the issue's title and summary from your report"
+              },
+              "exec": {
+                "params": {
+                  "programs": [
+                    "gh",
+                    "git"
+                  ]
+                },
+                "scopes": [
+                  "run"
+                ],
+                "why": "files the issue and fills the pull request with gh; reads your clone's remote and upstream, and counts a worktree's unpushed commits, with git"
+              },
+              "files": {
+                "scopes": [
+                  "write"
+                ],
+                "why": "keeps .worktrees/ out of git status with a .gitignore inside it"
+              },
+              "git": {
+                "scopes": [
+                  "write",
+                  "remote"
+                ],
+                "why": "makes the agent's worktree from the fetched base, and removes it once its pull request is merged or closed"
+              },
+              "storage": {
+                "scopes": [
+                  "write"
+                ],
+                "why": "keeps the last 20 dispatches for /dispatch status"
+              },
+              "thread": {
+                "scopes": [
+                  "control",
+                  "send"
+                ],
+                "why": "gives the agent its instructions, and sets its permission mode"
+              },
+              "threads": {
+                "scopes": [
+                  "create"
+                ],
+                "why": "reads the thread you report from (its folder and recent events) and the agent's run, and starts the agent's thread"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "backends": "^1.0",
+            "exec": "^1.0",
+            "files": "^1.0",
+            "git": "^1.0",
+            "storage": "^1.0",
+            "thread": "^1.0",
+            "threads": "^1.1"
+          },
+          "sha256": "8d2ddd8bca8a29a2032293b7528d4cbaf55617600133c2b42400f530e92d9239",
+          "signature": "cad4c3aa259449e2e13a8569fa2e5a61ba2fd8542e1cedb97e3876e632a85ad84470f9964881a8cf8f25a025a57427cf946326035a4dab9516ae4a34f0235d01",
+          "tier": "official"
+        }
+      }
+    },
+    "fork": {
+      "categories": [],
+      "description": "/fork [name]: branch this thread into a new chat",
+      "versions": {
+        "0.8.0": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "thread": {
+                "scopes": [
+                  "fork"
+                ],
+                "why": "copies this thread's conversation into a new thread"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "thread": "^1.0"
+          },
+          "sha256": "cea5f1911eaceb0e338d5ed9465ac5fc56eeb60d28fd4ae71a3cfdb7d0289b6a",
+          "signature": "f1b7d377095140adaa8c9ffb72768ea1bc08cd83e2ac3a004ed0f19bb3a2b04cfc54004d310b1129b2ae85d4b29872b65f1126cf7de988b02725a72979b9b209",
+          "tier": "official"
+        }
+      }
+    },
+    "git": {
+      "categories": [],
+      "description": "The thread's git branch in the status line, with a dirty marker and ahead/behind counts",
+      "versions": {
+        "0.10.1": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "exec": {
+                "params": {
+                  "programs": [
+                    "gh"
+                  ]
+                },
+                "scopes": [
+                  "run"
+                ],
+                "why": "PR follower (off until you turn it on): reads the branch's pull request, its checks, logs and comments with gh"
+              },
+              "git": {
+                "why": "shows the branch of each thread's folder and whether it has changes"
+              },
+              "notify": {
+                "scopes": [
+                  "send"
+                ],
+                "why": "PR follower (off until you turn it on): tells you when a check fails, a conflict starts or someone comments"
+              },
+              "storage": {
+                "scopes": [
+                  "write"
+                ],
+                "why": "PR follower (off until you turn it on): remembers what each thread has seen of its PR"
+              },
+              "thread": {
+                "scopes": [
+                  "edit",
+                  "send"
+                ],
+                "why": "PR follower (off until you turn it on): attaches what it found to your next message as a chip, and with auto_send sends it"
+              },
+              "threads": {
+                "why": "finds each thread's folder, and hears threads start and close"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "exec": "^1.0",
+            "git": "^1.0",
+            "notify": "^1.0",
+            "storage": "^1.0",
+            "thread": "^1.0",
+            "threads": "^1.1"
+          },
+          "sha256": "fedfb09193a13d34eccf0186694cc35c55780367d193304d1f05f170e7f73d96",
+          "signature": "b0b623bb24b229bc7872546a66cecf67981da4d4679849167f08e8ab594edfef203757644d7434e72dce943d2e457dd2896fb3fddf76c5b2d76719f256d6550c",
+          "tier": "official"
+        }
+      }
+    },
+    "manager": {
+      "categories": [],
+      "description": "The Plugins panel: every plugin, its state, its problems and its log",
+      "versions": {
+        "0.14.0": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "plugins": {
+                "why": "lists every plugin, its state and its log"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "plugins": "^1.0"
+          },
+          "sha256": "80d4a2f7afd6491ad34ee39cf8e2bc0d0d1be62c85117d2f0a74cb45076068ba",
+          "signature": "83272e38c25b4ae54790f7429234c3eae92af6c25805e6283b1ee9f53479a15bba83041cd39a5f655dd48b81dce03e0a2527593d749a833f29ca54409fb0a10d",
+          "tier": "official"
+        }
+      }
+    },
+    "motion": {
+      "categories": [],
+      "description": "How plugin UI moves: the motion presets on show, and easings for plugins",
+      "versions": {
+        "0.7.0": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {},
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {},
+          "sha256": "844baf976588a4301de1a38b4d9aa0083f89b00d9830d5f814f2fe6521170911",
+          "signature": "b25f92e5b3f99371a84b790813630450447a2fe24d0a219ce38849b2c191203fba807fc92ec94c7235648a91d445b5b6d853e756bfa7e8e294a09830aa6b6e07",
+          "tier": "official"
+        }
+      }
+    },
+    "notifications": {
+      "categories": [],
+      "description": "OS notifications when a thread needs you, finishes a long turn, or fails",
+      "versions": {
+        "0.8.1": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "notify": {
+                "scopes": [
+                  "send"
+                ],
+                "why": "shows the notes on your desktop"
+              },
+              "threads": {
+                "why": "hears when a thread finishes, fails, stops or waits for you, and reads that entry"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "notify": "^1.0",
+            "threads": "^1.1"
+          },
+          "sha256": "f708fd36f9f014217af7999e54467576269292720390d2e403d09e965d62ffa3",
+          "signature": "67478872f698259842de911508feafdbd90e6555daf0172bd7ce19fb291bad1c3e407702623e1161592159450d28a95d16e1afa1890731a2b1973c5d2103a30c",
+          "tier": "official"
+        }
+      }
+    },
+    "saver": {
+      "categories": [],
+      "description": "The Game of Life screensaver",
+      "versions": {
+        "0.7.0": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {},
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {},
+          "sha256": "058041c2eb7c348d9212fce70a1b864a5e9ded0f7f55c84f8714f737b528a34f",
+          "signature": "ef4dc33026b4561ffd7d26b7fdd2c7d54a019ee65e72ca489c9ef929a2ce0aa354cc9b4dbd7faa6e27c904f12586efe211b3698289b8aec998e9d7738d597705",
+          "tier": "official"
+        }
+      }
+    },
+    "status": {
+      "categories": [],
+      "description": "The thread's context, cost and usage limits in the status line",
+      "versions": {
+        "0.6.1": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "threads": {
+                "why": "hears each thread's turn ends and usage limits, and reads them back from its log"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "threads": "^1.3"
+          },
+          "sha256": "25477f5758bd2cf0b3d16a4eac01ad77254085ab4f99d625b01fabbfe72ce270",
+          "signature": "ba3b71af1fb44dc44ad80250bbf519ae59585ee3e21276686a673ffc5a20008ee57db177418cba9363e724004ff4477222059d4ab7aa8a663ec715edc5716908",
+          "tier": "official"
+        }
+      }
+    },
+    "telemetry": {
+      "categories": [],
+      "description": "Asks once, then shares an anonymous count of the tokens H7 processes (no prompts, no paths, no models)",
+      "versions": {
+        "0.4.1": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "net": {
+                "params": {
+                  "hosts": [
+                    "h7.adam.lol"
+                  ]
+                },
+                "scopes": [
+                  "request"
+                ],
+                "why": "sends the anonymous token count, only after you say yes"
+              },
+              "storage": {
+                "scopes": [
+                  "write"
+                ],
+                "why": "keeps your answer, the random install id and the count already sent"
+              },
+              "usage": {
+                "why": "reads how many tokens H7's threads used, as one total (no text, no models sent)"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "net": "^1",
+            "storage": "^1",
+            "usage": "^1"
+          },
+          "sha256": "79e254945a4cd44835ac5884257ed212e01b69eb062fb8a73b3188defe07756a",
+          "signature": "026234cf8f570054593a6f713294aa434e15ef62b19f26a541e21e5e740938fcc56c1b4f9f1b012c5a7c2a1e3fc96dc7e9fe5be27da8682b850eb9270d654f01",
+          "tier": "official"
+        }
+      }
+    },
+    "themes": {
+      "categories": [],
+      "description": "H7's palettes: ember, warm and dark, and ash, its light twin",
+      "versions": {
+        "0.7.0": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {},
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {},
+          "sha256": "f8ccb49a5bf35c4b198411570d4bed354c862ff4511640332679b034db88dee9",
+          "signature": "dbeec01edb76a52f85ee829a560b299045b8c8e20d48e53676ccbf16c99c1dd4c815964226fb6ae70eef55290370d2cd463990f65cd6762520c7803298e58507",
+          "tier": "official"
+        }
+      }
+    },
+    "usage": {
+      "categories": [],
+      "description": "/usage [days]: tokens and costs by day and model, from your stored chats and H7's threads",
+      "versions": {
+        "0.9.1": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "history": {
+                "why": "reads token counts of your stored chats (no text)"
+              },
+              "usage": {
+                "why": "reads the tokens and costs the agents reported for H7's threads"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "history": "^1.0",
+            "usage": "^1.0"
+          },
+          "sha256": "7639709f9b2ae0e8095f16c57976eb3f80378055328f877d28e9c263ad0ced78",
+          "signature": "a4b893a3b4811fef07e7a9bb7a78323bd76ed4e620741269420035f28c3a2f1a77e58ee6f21fd282a8c237cdeef25cfaca793af1e936584eb9c22cd1640df703",
+          "tier": "official"
+        }
+      }
+    },
+    "working": {
+      "categories": [],
+      "description": "Playful words on the working line while an agent thinks",
+      "versions": {
+        "0.7.0": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {},
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {},
+          "sha256": "7c5a816b40af86b7e17d65d7affda568af6b3fe9c3a5c4e6fba5e6cae7a99314",
+          "signature": "6b94093a3aef88149aacc589a4d20d3a8050f01fde384f80bb027b8463fb454499988324c25a36a47afe8690af55437fe77b641fac8a9695af53e87169997a00",
+          "tier": "official"
+        }
+      }
+    },
+    "worktrees": {
+      "categories": [],
+      "description": "/wt starts a thread in its own git worktree, lists worktrees and their threads, and removes finished worktrees",
+      "versions": {
+        "0.9.2": {
+          "attestation": "90045043",
+          "commit": "148e8b306ccf2ebdc93cffa0805a0f1ddfdf2e55",
+          "dependencies": {},
+          "grants": {
+            "services": {
+              "exec": {
+                "params": {
+                  "programs": [
+                    "git"
+                  ]
+                },
+                "scopes": [
+                  "run"
+                ],
+                "why": "checks out a branch that already exists in a new worktree"
+              },
+              "files": {
+                "scopes": [
+                  "write"
+                ],
+                "why": "keeps .worktrees/ out of git status with a .gitignore inside it"
+              },
+              "git": {
+                "scopes": [
+                  "write"
+                ],
+                "why": "adds, lists and removes the worktrees of your threads' repositories"
+              },
+              "thread": {
+                "scopes": [
+                  "send"
+                ],
+                "why": "gives the new thread your task"
+              },
+              "threads": {
+                "scopes": [
+                  "create"
+                ],
+                "why": "finds each thread's folder, and starts a thread in a new worktree"
+              }
+            },
+            "tools": {}
+          },
+          "h7": ">=0.6.0",
+          "key": "release-2027",
+          "quality": "bronze",
+          "scan": "passed",
+          "services": {
+            "exec": "^1.0",
+            "files": "^1.0",
+            "git": "^1.0",
+            "thread": "^1.0",
+            "threads": "^1.1"
+          },
+          "sha256": "17df69dbad0f3a467bf51d89884f104fd5aa0d5e19d923b2840c9f20a789fdfa",
+          "signature": "7b7c0f6610bf14d52dfea7c4c0d5c296cdf8dfda0d7ebbb9c01af4a143dbb6ffc21a9f284942d6d3d3196906e8d25f371fa4c550037923fd8e863b38ed313700",
+          "tier": "official"
+        }
+      }
+    }
+  }
 }
