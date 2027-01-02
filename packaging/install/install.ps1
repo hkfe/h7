@@ -851,6 +851,10 @@ NO_COLOR turns the colours off.
             , @('PATH', $pathState)
         )
         if ($hint) { $rows += , @('terminals', $hint) }
+        # H7 runs an agent CLI it does not install: say which are there, or how to get one.
+        $agents = @('claude', 'codex', 'gemini', 'opencode' | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue })
+        if ($agents.Count -gt 0) { $rows += , @('agents', (($agents -join ', ') + ' (sign in to one once in its own terminal)')) }
+        else { $rows += , @('agents', 'none found. Install Claude Code: npm install -g @anthropic-ai/claude-code, then run claude once to sign in') }
         $rows += , $null
         if ($addPath) { $rows += , @('h7', 'start H7 (it needs an agent CLI such as Claude Code, signed in)') }
         else { $rows += , @('start', "$launcher (it needs an agent CLI such as Claude Code, signed in)") }
