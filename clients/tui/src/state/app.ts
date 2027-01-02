@@ -11,6 +11,8 @@ import {
   ChoiceList,
   type DecodedOption,
   isActionId,
+  type ModelEntry,
+  OptionKind,
   type LayerCatalog,
   type MountView,
   patternProblem,
@@ -2874,12 +2876,17 @@ export class App {
   /**
    * The thread's model and each of its choice options as the server labels
    * them (`Catalog.selectionLabels`): nothing when the server has no name for
-   * what the thread has.
+   * what the thread has. A thread nobody picked for has no selection node
+   * (the server writes one on the first pick), so then it is its route's:
+   * the model the route names, or the provider's default model, with each
+   * option's default (`routeLabels`).
    */
   selectionLabels(): SelectionLabels {
     const catalog = this.server.catalog
     const thread = this.thread()
-    return catalog && thread !== undefined ? catalog.selectionLabels(thread) : { options: {} }
+    if (!catalog || thread === undefined) return { options: {} }
+    if (catalog.selection(thread)) return catalog.selectionLabels(thread)
+    return routeLabels(catalog.models({ thread }), this.server.threadRow?.(thread)?.route)
   }
 
   /**
@@ -5611,4 +5618,23 @@ function sameView(a: IntentView, b: IntentView): boolean {
   if (a.kind === "thread" && b.kind === "thread") return a.thread === b.thread
   if (a.kind === "log" && b.kind === "log") return a.plugin === b.plugin
   return true
+}
+
+/**
+ * What a thread runs on before anyone picked for it, as the catalog labels
+ * it: the model its route names, else the provider's default model, and for
+ * each choice option of that model the label of its default value. Nothing
+ * when the catalog does not list the model.
+ */
+export function routeLabels(models: readonly ModelEntry[], route: RouteRef | undefined): SelectionLabels {
+  if (!route) return { options: {} }
+  const model = models.find((m) => m.provider === route.backend && (route.model === undefined ? m.default : m.id === route.model))
+  if (!model) return { options: {} }
+  const options: Record<string, string> = {}
+  for (const o of model.options) {
+    if (o.kind !== OptionKind.CHOICE) continue
+    const label = o.choices.find((c) => c.value === o.default)?.label
+    if (label !== undefined) options[o.id] = label
+  }
+  return { ...(model.label ? { model: model.label } : {}), options }
 }
