@@ -74,7 +74,9 @@ describe("@diff", function()
 	it("finds what the query names, and nothing in a clean repository", function()
 		local w = world(status({ Staged = 0, Unstaged = 3 }))
 		w.h:Start()
-		expect(ids(w.h:Search("diff", "UNST", T1))):toBe("unstaged")
+		expect(ids(w.h:Search("diff", "ALL", T1))):toBe("all")
+		-- The label counts too: "staged and unstaged" has it.
+		expect(ids(w.h:Search("diff", "UNST", T1))):toBe("all unstaged")
 		expect(ids(w.h:Search("diff", "", T1))):toBe("all unstaged")
 
 		local clean = world(status())
