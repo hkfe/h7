@@ -74,6 +74,26 @@ Run one of the plugin's tools ([tools.<name>], Tools:Handle) with its input, as 
 
 Since 3.1.
 
+### `H7TestHarness:Search`
+
+```luau
+function Search(self, source: string, query: string?, thread: string?): { { Id: string, Label: string, Detail: string?, Group: string?, Keywords: { string } } }
+```
+
+Search one of the plugin's context sources ([context.<source>], Context:Provide) with query, as a client or the agent would, and return its choices, at most 50. A lazy plugin wakes first. A provider that fails gives none and its log says why; one that takes longer than 1 s fails with h7/context_timeout.
+
+Since 3.1.
+
+### `H7TestHarness:Fetch`
+
+```luau
+function Fetch(self, source: string, id: string, thread: string?): { Source: string, Id: string, Kind: string, Title: string, Text: string, Truncated: boolean }
+```
+
+Fetch one item from one of the plugin's context sources, as a client or the agent would. The text is cut at 64 KB, with Truncated set. A provider that fails fails with h7/context_failed, and one that takes longer than 5 s with h7/context_timeout.
+
+Since 3.1.
+
 ### `H7TestHarness:Emit`
 
 ```luau

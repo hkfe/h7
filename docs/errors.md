@@ -83,6 +83,7 @@ Most codes show their filled message. Some show less, because their text may hol
 - [codec](#codec)
 - [commands](#commands)
 - [config](#config)
+- [context](#context)
 - [exec](#exec)
 - [files](#files)
 - [gateway](#gateway)
@@ -1580,6 +1581,71 @@ The settings changed since they were read.
 
 - Message: `the settings of {plugin} changed since you read them`
 - Next: read them again, then save
+- Since: 0.6.0
+
+## context
+
+Sources of context that plugins provide, searched and fetched by clients and the agent.
+
+Prefix: `context_`. Owner: `server/services/schema/context.toml`.
+
+<a id="h7-context_failed"></a>
+
+### `h7/context_failed`
+
+plugin · error · plugin author · do not retry
+
+**A context source failed**
+
+The provider raised an error, returned what is not an item, or is not running.
+
+- Message: `{name} failed: {why}`
+- Next: update the plugin that provides it, or tell its author: /plugin log shows what it did
+- Fix: make the source's Fetch return a table with Title, Text and an optional Kind, or raise a coded error
+- Since: 0.6.0
+
+<a id="h7-context_timeout"></a>
+
+### `h7/context_timeout`
+
+plugin · error · plugin author · try again later
+
+**A context source took too long**
+
+A provider must answer a search within 1 s and a fetch within 5 s.
+
+- Message: `{name} took longer than {ms} ms`
+- Next: try again; if it keeps happening, tell the plugin's author: /plugin log shows what it did
+- Fix: make the source's Search answer within 1 s and its Fetch within 5 s
+- Since: 0.6.0
+
+<a id="h7-context_turn_cap"></a>
+
+### `h7/context_turn_cap`
+
+limit · error · you · do not retry
+
+**Too much context in one turn**
+
+The agent fetches at most 16 items and 256 KB of context per turn (the setting context/max_per_turn).
+
+- Message: `this turn has fetched {what} (the limit is {max})`
+- Next: ask for less, or raise context/max_per_turn
+- Since: 0.6.0
+
+<a id="h7-context_unknown_source"></a>
+
+### `h7/context_unknown_source`
+
+input · error · you · do not retry
+
+**No such context source**
+
+No running plugin provides that source, or its name is provided by more than one plugin.
+
+- Message: `{name} is not a context source{why}`
+- Next: list the sources with context.sources and use one of their ids
+- Caller's fault: whoever sent the request fixes it.
 - Since: 0.6.0
 
 ## exec

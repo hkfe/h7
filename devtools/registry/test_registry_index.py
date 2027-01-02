@@ -957,6 +957,21 @@ class TrustCardTest(Base):
         self.assertEqual(card["hooks"], [{"label": "tool_check", "detail": "Stops pushes to main."}])
         self.assertEqual(card["labels"], ["sandboxed"])
 
+    def test_a_context_source_shows_context_provide(self):
+        card = self.card(
+            "jira",
+            manifest_v4(
+                "jira",
+                """\
+                [context.tickets]
+                doc = "Open tickets"
+                model_doc = "Search open tickets by title."
+                kinds = ["text"]
+                """,
+            ),
+        )
+        self.assertIn(scope_doc("context", "provide"), card["can_do"])
+
     def published(self, name, version, fields, files=None):
         """A published signed index in a temp folder: ``name`` ``version``
         with ``fields``, its build holding ``files`` (the folder's files by
