@@ -40,6 +40,7 @@ use h7_threads::approval::narrow::{ApprovalRules, RulesSource};
 use h7_threads::approval::plugins::{GateHooks, PluginHooks};
 use h7_threads::approve::WardenTools;
 use h7_threads::budgets::LogBudgets;
+use h7_threads::context::PullCap;
 use h7_threads::grants::{NodeGrants, root_limits};
 use h7_threads::hooks::HookChains;
 use h7_threads::host::{BackendHost, CliFactory, EngineFactory, McpSessions, ProgramFor};
@@ -61,6 +62,7 @@ use super::{System, SystemCtx, Tee, unknown};
 use crate::backend_switch::Switches;
 use crate::boot::Booted;
 use crate::error::ServerError;
+use crate::mcp::context_tools::{ContextTools, NodeContext, WithContext};
 use crate::mcp::core_tools::{CoreTools, WithCore};
 use crate::mcp::{Endpoint, McpError, NodeGate, NodeTools};
 use crate::node::{Core, Parts, PartsCtx};
@@ -95,6 +97,17 @@ impl Classify<Body> for ThreadClassify {
         if env.payload.get::<h7_threads::msg::GateTool>().is_some() {
             // Only this node's MCP endpoint asks a thread's gate about a
             // plugin tool call: anyone else could open cards in a thread.
+            let mcp = crate::mcp::caller_address(&env.to.node_address());
+            let ok = ThreadKind::of(&env.to).is_some() && mcp.as_ref() == Some(&env.from);
+            return if ok { Action::Call } else { unknown() };
+        }
+        if env
+            .payload
+            .get::<h7_threads::context::PullContext>()
+            .is_some()
+        {
+            // Only this node's MCP endpoint logs context the agent pulled
+            // and counts it against the turn's cap.
             let mcp = crate::mcp::caller_address(&env.to.node_address());
             let ok = ThreadKind::of(&env.to).is_some() && mcp.as_ref() == Some(&env.from);
             return if ok { Action::Call } else { unknown() };
@@ -573,14 +586,16 @@ impl McpSessions for McpSlot {
     }
 }
 
-/// The MCP endpoint, calling `svc/tools` and the threads' gates from
-/// `system/mcp` with a grant of `tools:read` and `tools:invoke`, and
-/// serving H7's core tools for `core.home`. `wait` bounds a gate's
-/// decision.
+/// The MCP endpoint, calling `svc/tools`, `svc/context` and the threads'
+/// gates from `system/mcp` with a grant of `tools:read`, `tools:invoke`
+/// and `context:read`, and serving H7's core tools for `core.home` and its
+/// context tools. `wait` bounds a gate's decision.
 async fn start_mcp(core: &Core, kernel: &Kernel, wait: Duration) -> Result<Endpoint, McpError> {
     let me = crate::mcp::caller_address(&core.node).ok_or(McpError::NoAddress)?;
     let at = service_address(&core.node, "tools").map_err(|_| McpError::NoAddress)?;
-    let grant = super::services::service_grant(core, &["tools:read", "tools:invoke"])?;
+    let context_at = service_address(&core.node, "context").map_err(|_| McpError::NoAddress)?;
+    let grant =
+        super::services::service_grant(core, &["tools:read", "tools:invoke", "context:read"])?;
     let owner = me.to_string();
     let caller = Arc::new(Caller::register(kernel, me));
     let node_tools = Arc::new(NodeTools {
@@ -589,9 +604,19 @@ async fn start_mcp(core: &Core, kernel: &Kernel, wait: Duration) -> Result<Endpo
         grant: grant.clone(),
     });
     // H7's agent tools, served beside the plugin tools (plugin API v3 17.5).
-    let tools = Arc::new(WithCore {
-        core: CoreTools::new(&core.home, owner),
+    let with_core = Arc::new(WithCore {
+        core: CoreTools::new(&core.home, owner.clone()),
         inner: node_tools,
+    });
+    // And the agent's context tools (23.3).
+    let port = Arc::new(NodeContext {
+        caller: caller.clone(),
+        at: context_at,
+        grant: grant.clone(),
+    });
+    let tools = Arc::new(WithContext {
+        context: ContextTools { port, owner },
+        inner: with_core,
     });
     let gate = Arc::new(NodeGate {
         caller,
@@ -748,6 +773,12 @@ impl System for ThreadsSystem {
                 root_limits(&core.name.owner, None, &self.isolation, now_secs()).map_err(coded)?;
             let grant = SystemGrant::new(grants, &core.node, wide).map_err(coded)?;
             let approvals = ApprovalsConfig::load(&core.home).map_err(coded)?;
+            // `[context] max_per_turn`: a bad value keeps the default.
+            let pull_cap = PullCap::load(&core.home).unwrap_or_else(|why| {
+                tracing::warn!("the context cap stays at its default: {why}");
+                PullCap::default()
+            });
+            let deps = deps.with_pull_cap(pull_cap);
             let gate_wait = approvals.prompt_timeout + MCP_GATE_SLACK;
             let cfg = SystemConfig {
                 home: core.node.clone(),

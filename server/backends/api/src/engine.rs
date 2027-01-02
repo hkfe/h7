@@ -50,7 +50,9 @@ pub struct ApiConfig {
     pub system: Option<String>,
     pub tools: Vec<ApiTool>,
     /// The thread's plugin tools, which H7 runs itself and gates each call
-    /// of (plugin API v3 14.1). `None` offers none.
+    /// of (plugin API v3 14.1). H7's own agent tools come in the same
+    /// list under the name `h7`: `h7.context_fetch` (23.3) is offered as
+    /// `h7_context_fetch`. `None` offers none.
     pub plugins: Option<Arc<dyn PluginToolSource>>,
     pub retries: u32,
     pub backoff: Duration,

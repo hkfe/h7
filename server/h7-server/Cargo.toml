@@ -94,6 +94,10 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 toml.workspace = true
 
 [dev-dependencies]
+# The mock transport, and the `api` engine the context tools test pulls
+# through (tests/context_tools.rs).
+anthropic = { workspace = true, features = ["test-util"] }
+h7-backend-api = { path = "../backends/api" }
 h7-statetree = { path = "../statetree", features = ["testing"] }
 h7-services-host = { path = "../services/host", features = ["testing"] }
 h7-test-support = { workspace = true, features = ["proptest"] }
