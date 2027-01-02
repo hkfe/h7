@@ -243,6 +243,35 @@
       },
       "params": {}
     },
+    "context": {
+      "version": "1.0.0",
+      "local": false,
+      "scopes": {
+        "provide": {
+          "doc": "Give the agent and you context from the sources it declares. The agent reads what it returns.",
+          "basic": false,
+          "implies": [],
+          "grantable": true,
+          "sensitive": true,
+          "consent": "install",
+          "eager": false,
+          "tiers": [],
+          "methods": []
+        },
+        "read": {
+          "doc": "Search and read every plugin's context sources.",
+          "basic": false,
+          "implies": [],
+          "grantable": true,
+          "sensitive": true,
+          "consent": "install",
+          "eager": false,
+          "tiers": [],
+          "methods": ["context.fetch", "context.search", "context.sources"]
+        }
+      },
+      "params": {}
+    },
     "debug": {
       "version": "1.3.0",
       "local": false,
@@ -1458,6 +1487,24 @@
       "tool": "config:write",
       "workspace": "none",
       "isolation": "I0",
+      "status": "served"
+    },
+    "context.fetch": {
+      "tool": "context:read",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
+    "context.search": {
+      "tool": "context:read",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served"
+    },
+    "context.sources": {
+      "tool": "context:read",
+      "workspace": "none",
+      "isolation": "I4",
       "status": "served"
     },
     "debug.clients": {

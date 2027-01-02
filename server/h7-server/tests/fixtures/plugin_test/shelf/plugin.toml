@@ -1,0 +1,21 @@
+schema = 4
+name = "shelf"
+version = "1.0.0"
+description = "The plugin test harness's fixture for context sources"
+
+# Lazy: the first search of one of its sources loads it.
+
+[context.notes]
+doc = "Notes on the shelf"
+model_doc = "Search notes by their words."
+kinds = ["text", "log"]
+
+[context.broken]
+doc = "A source whose handlers fail"
+model_doc = "Never search this."
+kinds = ["text"]
+
+[context.slow]
+doc = "A source that never answers in time"
+model_doc = "Never search this."
+kinds = ["text"]
