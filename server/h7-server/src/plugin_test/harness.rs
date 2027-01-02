@@ -1424,6 +1424,9 @@ impl UserData for TestRef {
                     let plugin = test.plugin.name.clone();
                     let thread = context_thread(parts, thread.as_deref())?;
                     let query = query.clone().unwrap_or_default();
+                    // A lazy plugin starts before the deadline does, as
+                    // for a job: no time passes while it starts.
+                    parts.host.source_called(&plugin, &source).await;
                     let context = parts.host.context();
                     let limit = h7_plugins_host::context::MAX_RESULTS;
                     let search = context.search(&plugin, &source, &query, limit, &thread);
@@ -1455,6 +1458,7 @@ impl UserData for TestRef {
                 this.drive(lua, async |lua, test, parts| {
                     let plugin = test.plugin.name.clone();
                     let thread = context_thread(parts, thread.as_deref())?;
+                    parts.host.source_called(&plugin, &source).await;
                     let context = parts.host.context();
                     let fetch = context.fetch(&plugin, &source, &id, &thread);
                     let ms = h7_plugins_host::context::FETCH_MS;

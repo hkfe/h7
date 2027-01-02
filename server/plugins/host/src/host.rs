@@ -1808,8 +1808,9 @@ impl PluginHost {
     /// A client or the agent searched or fetched `plugin`'s context
     /// `source` and `plugin` has not taken it: wakes it as
     /// [`PluginHost::tool_called`] does, by its `context:` trigger (plugin
-    /// API v3 23.3).
-    pub(crate) async fn source_called(&self, plugin: &str, source: &str) -> bool {
+    /// API v3 23.3). The plugin test harness wakes it so before it asks,
+    /// as it does for a job.
+    pub async fn source_called(&self, plugin: &str, source: &str) -> bool {
         self.woken(plugin, &Happening::Context { plugin, source })
             .await
     }
