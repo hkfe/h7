@@ -32,14 +32,16 @@ def legs(files, event="pull_request", labels=(), base="", head="", ref="", diffe
     """The legs the plan runs (windows, macos, python_windows), with the
     platform reasons worked out as the `plan` command does."""
     platform = changes.platform_reasons(root or ROOT, files, patch, unpatched)
-    result = changes.plan(event, files, labels, ref, (), (), base, head, diffed=diffed, platform=platform)
+    macos = changes.macos_reasons(root or ROOT, files, patch, unpatched)
+    result = changes.plan(event, files, labels, ref, (), (), base, head, diffed=diffed, platform=platform, macos=macos)
     return {key for key in changes.LEGS if result[key]}
 
 
 def hint(files, labels=(), patch="", unpatched=(), root=None, event="pull_request"):
-    """The plan's macOS notice, worked out as the `plan` command does."""
+    """The plan's platform notice, worked out as the `plan` command does."""
     platform = changes.platform_reasons(root or ROOT, files, patch, unpatched)
-    result = changes.plan(event, files, labels, "", (), (), platform=platform)
+    macos = changes.macos_reasons(root or ROOT, files, patch, unpatched)
+    result = changes.plan(event, files, labels, "", (), (), platform=platform, macos=macos)
     return changes.platform_hint(result, event, platform)
 
 
@@ -465,16 +467,28 @@ class LegsTest(unittest.TestCase):
                 self.assertIn("rust", runs(files))
                 self.assertEqual(legs(files) - {"python_windows"}, set())
 
-    def test_platform_changes_run_windows_but_not_macos(self):
+    def test_a_pull_request_never_runs_windows_by_itself(self):
         for files, patch in [
             (["server/wire/src/transport/windows/pipe.rs"], ""),
             (["server/threads/src/home.rs"], "@@ -1 +1 @@\n+#[cfg(windows)]\n"),
-            (["rust-toolchain.toml"], ""),
-            (["server/h7-server/build.rs"], ""),
             (["server/kernel/src/paths.rs"], ""),
+            (["server/backends/claude/src/process.rs"], ""),
         ]:
             with self.subTest(files=files):
-                self.assertEqual(legs(files, patch=patch) - {"python_windows"}, {"windows"})
+                self.assertEqual(legs(files, patch=patch) - {"python_windows"}, set())
+
+    def test_unix_and_macos_changes_run_macos(self):
+        for files, patch in [
+            (["server/wire/src/unix.rs"], ""),
+            (["server/wire/src/transport/macos/mod.rs"], ""),
+            (["server/threads/src/home.rs"], "@@ -1 +1 @@\n+#[cfg(unix)]\n"),
+            (["server/threads/src/home.rs"], "@@ -1 +1 @@\n if cfg!(target_os = \"macos\") {\n"),
+            (["server/threads/src/home.rs"], "@@ -1 +1 @@\n+use std::os::unix::fs::PermissionsExt;\n"),
+            (["rust-toolchain.toml"], ""),
+            (["server/h7-server/build.rs"], ""),
+        ]:
+            with self.subTest(files=files, patch=patch):
+                self.assertEqual(legs(files, patch=patch) - {"python_windows"}, {"macos"})
 
     def test_labels_run_the_other_systems_on_a_pull_request(self):
         path = ["server/threads/src/rules.rs"]
@@ -484,16 +498,18 @@ class LegsTest(unittest.TestCase):
         self.assertEqual(legs(path, labels=["ci:full"]), {"windows", "macos", "python_windows"})
 
     def test_master_and_release_pull_requests_run_every_system(self):
+        # A full run: every job, so the python job's Windows leg too.
         path = ["server/threads/src/rules.rs"]
-        self.assertEqual(legs(path, base="master"), {"windows", "macos"})
-        self.assertEqual(legs(path, base="staging", head="release/v0.5.1"), {"windows", "macos"})
+        every = {"windows", "macos", "python_windows"}
+        self.assertEqual(legs(path, base="master"), every)
+        self.assertEqual(legs(path, base="staging", head="release/v0.5.1"), every)
+        self.assertEqual(legs(["README.md"], base="master"), every)
         self.assertEqual(legs(path, base="staging", head="fix/release-notes"), set())
         self.assertEqual(legs(path, base="core-0.6"), set())
 
     def test_the_legs_need_the_rust_job(self):
         # Packaging plans no job: nothing to run on another system.
         self.assertEqual(legs(["packaging/systemd/h7-server.service"]), set())
-        self.assertEqual(legs(["README.md"], base="master"), set())
         self.assertEqual(legs(["clients/tui/snap/v05/declare.ts"], labels=["ci:windows", "ci:macos"]), set())
 
     def test_every_leg_runs_on_full_events(self):
@@ -526,6 +542,15 @@ class BuildTargetsTest(unittest.TestCase):
         result = changes.plan("pull_request", ["Cargo.lock"], [])
         self.assertTrue(result["build"])
         self.assertFalse(result["build_all"])
+
+    def test_a_release_pull_request_is_a_full_run(self):
+        for kwargs in [{"base": "master"}, {"base": "staging", "head": "release/v0.6.2"}]:
+            with self.subTest(**kwargs):
+                result = changes.plan("pull_request", ["docs/a.md"], [], **kwargs)
+                self.assertTrue(result["full"])
+                for key in ["rust", "tui", "sdk", "desktop", "python", "build", "build_all"]:
+                    self.assertTrue(result[key], key)
+                self.assertFalse(result["upload"])
 
     def test_labels_pushes_and_release_pull_requests_build_all(self):
         self.assertTrue(changes.plan("pull_request", ["Cargo.lock"], ["build"])["build_all"])
@@ -626,8 +651,8 @@ class PlatformHintTest(unittest.TestCase):
         ]:
             with self.subTest(line=line):
                 notice = hint(["server/threads/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n")
-                self.assertIn("ci:macos", notice)
-                self.assertIn("windows", legs(["server/threads/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n"))
+                self.assertIn("ci:windows", notice)
+                self.assertNotIn("windows", legs(["server/threads/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n"))
 
     def test_a_file_without_a_diff_is_read_whole(self):
         with tempfile.TemporaryDirectory() as d:
@@ -677,9 +702,18 @@ class PlatformHintTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(hint([path]), "")
 
+    def test_the_notice_names_only_the_systems_that_do_not_run(self):
+        # unix.rs runs macOS by itself: the notice is about Windows.
+        notice = hint(["server/wire/src/unix.rs"])
+        self.assertIn("ci:windows", notice)
+        self.assertNotIn("ci:macos", notice)
+        notice = hint(["server/kernel/src/paths.rs"])
+        self.assertIn("ci:windows", notice)
+        self.assertIn("ci:macos", notice)
+
     def test_no_notice_when_the_legs_run_or_rust_does_not(self):
         path = ["server/wire/src/unix.rs"]
-        self.assertEqual(hint(path, labels=["ci:macos"]), "")
+        self.assertEqual(hint(path, labels=["ci:windows"]), "")
         self.assertEqual(hint(path, labels=["ci:full"]), "")
         self.assertEqual(hint(path, event="push"), "")
         self.assertEqual(hint(["packaging/systemd/h7-server.service"]), "")

@@ -17,7 +17,7 @@ description: Read why an H7 CI job failed from the evidence it keeps (server log
 
 | Job | Summary | Artifact |
 |---|---|---|
-| rust | "Evidence of N failed test(s)" in the job summary | `evidence-rust-<os>` (7 days) |
+| rust | "Evidence of N failed test(s)" in the job summary | `evidence-rust-<os>`, on Linux `evidence-rust-ubuntu-latest-<shard>` (7 days) |
 | qa | "qa: failed scenarios" in the job summary | `qa-<os>`: `results.jsonl` and each failed scenario's folder (`--keep`) |
 | any | "Flaky tests and timing" | `junit-*` |
 

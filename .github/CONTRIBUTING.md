@@ -312,7 +312,16 @@ queue, and on pushes to `staging`, `master` and `v2`. Its first job,
 change needs them. Its last job, **`ci`**, is one of the two required
 check: it passes when every job that had
 to run passed. A job skipped as irrelevant counts as passed; a failed or
-cancelled one fails it.
+cancelled one fails it. A pull request's newer run cancels its older
+one. A push's run is never cancelled (a newer push to the same branch
+only replaces a run still waiting to start), nor is a release workflow's.
+
+The Rust jobs restore one cache per system and job kind
+(`Swatinem/rust-cache`, `.github/actions/rust`), saved only by pushes to
+`staging` (and `core-0.6`, `v2`), so every pull request starts warm from
+its base branch's and never saves a copy of its own. The release build
+saves the caches of the two targets pull requests build only, which keeps
+the repository under GitHub's 10 GB of caches.
 
 | Change | Jobs that run |
 | --- | --- |
@@ -345,6 +354,7 @@ cancelled one fails it.
 | label `build` | build |
 | label `preview` | build, and its archives are uploaded (artifacts `h7-<target>`, 14 days) for `h7 update --pr N` |
 | `ci.yml` or CI's own scripts | every test job |
+| a release pull request (into `master`, or from `release/`) | everything, on every system |
 | `devtools/e2e/` (the release layer's end-to-end scenarios) | none here: they run on release pull requests |
 | `devtools/bench/` (the bench baselines) | none here: the nightly benches compare against them |
 | docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`.github/scripts/tests/test_changes.py` checks) |
@@ -369,20 +379,26 @@ An ordinary pull request that changes a build input builds two release
 targets (x86_64 Linux and Windows); pushes, the nightly, the `build` and
 `preview` labels and release pull requests build all six.
 
-On a pull request, `rust` runs on Linux, and on Windows too when the
-change can behave differently there: a build, toolchain, packaging or
-updater input (`build.rs`, `devtools/scripts/build*`, `rust-toolchain.toml`,
-`.cargo/`, `packaging/`, `HomebrewFormula/`, `install.py`,
-`packaging/h7up/`), a diff that branches on the platform (`cfg(unix)`,
-`cfg!(windows)`, `target_os`, `std::os::`, `libc::`, `process.platform`,
-`sys.platform` and the like), or a source file or folder named `unix`,
-`macos`, `darwin`, `windows`, `platform`, `sys`, `os`, `ipc`, `pipe`,
-`process`, `spawn`, `pty`, `signal`, `path` or `fs` (with an `s` too
-where it reads naturally: `pipes`, `paths`, `signals`). macOS never runs
-on a pull request by itself: such a change gets a notice naming the
-`ci:macos` label. Both legs also run on a pull request into `master` or
-from a `release/` branch, or with the `ci:windows` or `ci:macos` label
-(`ci:full` runs both); the desktop job's macOS leg follows the same rule.
+On a pull request, `rust` runs on Linux only, as three jobs side by side:
+`rust (ubuntu-latest, lint)` (fmt and clippy) and `rust (ubuntu-latest,
+tests 1/2)` and `tests 2/2`, nextest shards (`--partition hash:N/2`)
+that each build the tests and run half of them; together they run every
+test the single job ran. Windows (18 to 25 minutes) never runs on an
+ordinary pull request by itself. macOS runs on one only when the change
+is Unix or macOS specific: a toolchain or build input
+(`rust-toolchain.toml`, `.cargo/`, `build.rs`), a diff that branches on
+Unix or macOS (`cfg(unix)`, `cfg(not(windows))`, `target_os = "macos"`,
+`std::os::unix`, `libc::`, `nix::`, `process.platform === "darwin"` and
+the like), or a source file or folder named `unix`, `macos`, `darwin` or
+`apple`. A change that may behave differently on a system that does not
+run (the wider net: also `cfg(windows)`, files named `windows`,
+`platform`, `sys`, `os`, `ipc`, `pipe`, `process`, `spawn`, `pty`,
+`signal`, `path` or `fs`, and packaging inputs) gets a notice naming the
+`ci:windows` or `ci:macos` label. Both legs run on a pull request with the
+`ci:windows` or `ci:macos` label (`ci:full` runs both); the desktop job's
+macOS leg follows the same rule. A release pull request (into `master`,
+or from a `release/` branch) is a full run: every job on every system, the
+desktop app and all six release targets, whatever it changes.
 Every push to `staging`, `core-0.6`, `master` or `v2` runs all three
 systems for the jobs it runs, so each merge is checked on Windows and
 macOS right after it lands, and the nightly (`nightly.yml`) starts a full

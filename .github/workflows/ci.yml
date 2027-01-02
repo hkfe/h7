@@ -15,9 +15,12 @@ name: CI
 # require: it passes when every job that had to run passed (a job skipped as
 # irrelevant counts as passed). .github/CONTRIBUTING.md ("CI") has the table.
 #
-# A pull request runs `rust` on Linux only (unless labelled `ci:windows`,
-# `ci:macos` or `ci:full`, or a release one); each push to staging,
-# core-0.6, master or v2 runs Windows and macOS too, right after the merge.
+# A pull request runs `rust` on Linux only, as three jobs side by side (fmt
+# and clippy, and the tests in two shards), plus macOS when the change is
+# Unix or macOS specific, unless labelled `ci:windows`, `ci:macos` or
+# `ci:full`. A release pull request (into master, or from release/) is a
+# full run on every system. Each push to staging, core-0.6, master or v2
+# runs Windows and macOS too, right after the merge, and so does the nightly.
 #
 # Release and back-merge branches are pushed with GITHUB_TOKEN, which starts
 # no pull_request runs, so the release workflows start this one with
@@ -226,19 +229,25 @@ jobs:
           echo "Rust packages to test: \`$packages\`" >> "$GITHUB_STEP_SUMMARY"
 
   rust:
-    name: rust (${{ matrix.os }})
+    name: rust (${{ matrix.os }}${{ matrix.label }})
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
-        # Linux always. Windows (`windows`) and macOS (`macos`, releases
-        # ship for it) on pushes and full runs, and on a pull request only
-        # when it is a release one or labelled (changes.py, "The legs").
-        os: >-
-          ${{ fromJSON(format('["ubuntu-latest"{0}{1}]',
-          needs.changes.outputs.windows == 'true' && ',"windows-latest"' || '',
-          needs.changes.outputs.macos == 'true' && ',"macos-latest"' || '')) }}
+        # Linux always, as three jobs: `lint` (fmt and clippy) and the
+        # tests in two nextest shards (`--partition hash:N/2`: every test
+        # in exactly one). Each shard builds the tests itself (about two
+        # minutes from the cache) and runs half of them; one job ran
+        # clippy, the build and every test one after the other (6 to 7
+        # minutes). Windows (`windows`) and macOS (`macos`, releases ship
+        # for it) run everything in one job, on pushes, full runs and
+        # release pull requests, and on a pull request when labelled (and
+        # macOS for a Unix or macOS change; changes.py, "The legs").
+        include: >-
+          ${{ fromJSON(format('[{{"os":"ubuntu-latest","shard":"lint","label":", lint"}},{{"os":"ubuntu-latest","shard":"1","label":", tests 1/2"}},{{"os":"ubuntu-latest","shard":"2","label":", tests 2/2"}}{0}{1}]',
+          needs.changes.outputs.windows == 'true' && ',{"os":"windows-latest","shard":"all"}' || '',
+          needs.changes.outputs.macos == 'true' && ',{"os":"macos-latest","shard":"all"}' || '')) }}
     runs-on: ${{ matrix.os }}
     # A full run (`all`: any change to the root Cargo.toml or Cargo.lock,
     # such as a new workspace member) takes 40 to 45 minutes on Windows:
@@ -246,6 +255,11 @@ jobs:
     timeout-minutes: 60
     env:
       PACKAGES: ${{ needs.changes.outputs.rust_packages }}
+      SHARD: ${{ matrix.shard }}
+      # The job that saves the OS's cache: a push to staging, core-0.6 or
+      # v2, and on Linux the first test shard only (one saver per key). It
+      # runs clippy too, so the cache holds what clippy builds.
+      SAVES_CACHE: ${{ (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/core-0.6' || github.ref == 'refs/heads/v2') && (matrix.shard == '1' || matrix.shard == 'all') }}
     steps:
       - uses: actions/checkout@v4
       # A backstop: chat locks of a harness that forgot its own lock dir
@@ -260,16 +274,20 @@ jobs:
           echo "H7_ARTIFACTS=$RUNNER_TEMP/h7-artifacts" >> "$GITHUB_ENV"
       # The pinned toolchain and one cache per OS, shared with desktop
       # and index (same key), saved only from pushes to staging, core-0.6
-      # and v2: pull request caches would evict them (the account has 10
-      # GB) and no other branch could use them. A pull request restores
-      # its base branch's (core-0.6's own, not staging's 0.5 dependencies).
+      # and v2 (SAVES_CACHE): pull request caches would evict them (the
+      # account has 10 GB) and no other branch could use them. A pull
+      # request restores its base branch's (core-0.6's own, not staging's
+      # 0.5 dependencies). Every Linux job restores the one Linux cache.
       - uses: ./.github/actions/rust
         with:
-          save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/core-0.6' || github.ref == 'refs/heads/v2' }}
+          save-if: ${{ env.SAVES_CACHE }}
       - run: cargo fmt --all -- --check
+        if: matrix.shard == 'lint' || matrix.shard == 'all'
       # The affected packages on every system (the whole workspace when all
-      # are, as on every push): the others did not change.
+      # are, as on every push): the others did not change. On Linux in the
+      # lint job, and in the shard that saves the cache.
       - name: Clippy
+        if: matrix.shard == 'lint' || matrix.shard == 'all' || env.SAVES_CACHE == 'true'
         shell: bash
         run: |
           if [ "$PACKAGES" = all ]; then
@@ -281,10 +299,12 @@ jobs:
             cargo clippy --locked "${args[@]}" --all-targets -- -D warnings
           fi
       - uses: taiki-e/install-action@v2
+        if: matrix.shard != 'lint'
         with:
           tool: cargo-nextest
       # One test build for every tier.
       - name: Packages
+        if: matrix.shard != 'lint'
         shell: bash
         run: |
           read -ra pkgs <<< "$PACKAGES"
@@ -299,10 +319,16 @@ jobs:
           fi
           echo "NEXTEST_PACKAGES=$args" >> "$GITHUB_ENV"
           echo "Testing: $args"
+      # A Linux shard runs its half of each tier's tests. The shards hash
+      # each test's name, so a test stays in its shard from run to run.
+      - name: Shard
+        if: matrix.shard == '1' || matrix.shard == '2'
+        shell: bash
+        run: echo "NEXTEST_PACKAGES=$NEXTEST_PACKAGES --partition hash:$SHARD/2" >> "$GITHUB_ENV"
       # The session tests of h7-backend-claude and h7-backend-codex
       # (tests/session.rs) start fake-claude. A test build of the workspace
       # makes it (its crate has tests/); a build of some packages may not.
-      - if: env.PACKAGES != 'all' && (contains(format(' {0} ', env.PACKAGES), ' h7-backend-claude ') || contains(format(' {0} ', env.PACKAGES), ' h7-backend-codex '))
+      - if: matrix.shard != 'lint' && env.PACKAGES != 'all' && (contains(format(' {0} ', env.PACKAGES), ' h7-backend-claude ') || contains(format(' {0} ', env.PACKAGES), ' h7-backend-codex '))
         run: cargo build --locked -p fake-claude
       # The tiers (.config/nextest.toml): unit = tests in src/, integration =
       # each crate's tests/. A failing test is retried once; a pass on retry
@@ -311,12 +337,13 @@ jobs:
       # fake claude, and one to a core left the cores half idle (measured
       # on 4 cores: 121 to 162 s with 4 threads, 78 to 103 s with 12).
       - name: Unit tests
+        if: matrix.shard != 'lint'
         shell: bash
         run: |
           read -ra args <<< "$NEXTEST_PACKAGES"
           cargo nextest run --locked --profile ci-unit --no-tests=pass "${args[@]}"
       - name: Integration tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard != 'lint' }}
         shell: bash
         run: |
           read -ra args <<< "$NEXTEST_PACKAGES"
@@ -329,16 +356,16 @@ jobs:
       # those dependencies are compiled here once and cached rather than
       # in each of those jobs.
       - name: Dependencies of the other jobs, for the cache
-        if: ${{ !cancelled() && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/core-0.6' || github.ref == 'refs/heads/v2') }}
+        if: ${{ !cancelled() && env.SAVES_CACHE == 'true' }}
         shell: bash
         run: |
           cargo build --locked -p fake-claude
           cargo build --locked -p h7-manifest
       - name: Flaky tests and timing
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard != 'lint' }}
         shell: bash
         env:
-          OS: ${{ matrix.os }}
+          OS: ${{ matrix.os }}${{ matrix.shard != 'all' && format(' {0}/2', matrix.shard) || '' }}
         run: |
           mkdir -p junit
           if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
@@ -353,7 +380,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: junit-rust-${{ matrix.os }}
+          name: junit-rust-${{ matrix.os }}${{ matrix.shard != 'all' && format('-{0}', matrix.shard) || '' }}
           path: junit/
           if-no-files-found: ignore
           retention-days: 14
@@ -366,7 +393,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: evidence-rust-${{ matrix.os }}
+          name: evidence-rust-${{ matrix.os }}${{ matrix.shard != 'all' && format('-{0}', matrix.shard) || '' }}
           path: ${{ env.H7_ARTIFACTS }}
           if-no-files-found: ignore
           retention-days: 7

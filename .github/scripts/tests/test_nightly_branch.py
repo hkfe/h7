@@ -148,8 +148,8 @@ class NightlyTest(unittest.TestCase):
         # v2's build would save into staging's cache scope.
         self.assertIn("save-cache: ${{ inputs.branch == 'staging' }}", read("nightly-branch.yml"))
         build = read("build.yml")
-        self.assertIn("save-if: ${{ github.ref == 'refs/heads/staging' && "
-                      "format('{0}', inputs.save-cache) != 'false' }}", build)
+        self.assertIn("${{ github.ref == 'refs/heads/staging' && "
+                      "format('{0}', inputs.save-cache) != 'false' &&", build)
         save = build[build.index("      save-cache:"):]
         self.assertIn("default: true", save[:save.index("    outputs:")])
 

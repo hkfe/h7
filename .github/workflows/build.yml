@@ -155,17 +155,25 @@ jobs:
           key: build-${{ matrix.target }}
           # Saved only from staging (see ci.yml's rust job), and not when
           # a caller builds another branch from a staging run (save-cache).
-          # format(): a run by hand has no inputs, and null == false.
-          save-if: ${{ github.ref == 'refs/heads/staging' && format('{0}', inputs.save-cache) != 'false' }}
+          # format(): a run by hand has no inputs, and null == false. Only
+          # the two targets pull requests build: the other four build in the
+          # nightly and releases only, and their caches (about 400 MB each)
+          # pushed the repository past GitHub's 10 GB, which evicted the
+          # caches pull requests restore.
+          save-if: >-
+            ${{ github.ref == 'refs/heads/staging' && format('{0}', inputs.save-cache) != 'false' &&
+            (matrix.target == 'x86_64-pc-windows-msvc' || matrix.target == 'x86_64-unknown-linux-gnu') }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          # Pushes only: setup-node saves its npm cache from every run that
-          # misses, and each pull request's copy (about 80 MB a system) is
-          # readable by that pull request alone and evicted the branches'
-          # Rust caches. npm ci without it takes about 20 s more.
-          cache: ${{ github.event_name == 'push' && 'npm' || '' }}
+          # Pushes to staging only: setup-node saves its npm cache from
+          # every run that misses, and each pull request's copy (about 80 MB
+          # a system) is readable by that pull request alone and evicted
+          # the branches' Rust caches; master's six (a release's pushes)
+          # were used by the next release only. npm ci without it takes
+          # about 20 s more.
+          cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/staging' && 'npm' || '' }}
           cache-dependency-path: clients/tui/package-lock.json
 
       - name: cargo zigbuild
