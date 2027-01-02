@@ -3824,18 +3824,27 @@ export class App {
   private atSearchKey(key: Key, found: NonNullable<ReturnType<App["atSearch"]>>): boolean {
     const choices = found.state.kind === "found" ? found.state.choices : []
     const selected = Math.max(0, Math.min(this.menuSelected, choices.length - 1))
-    if (key.name === "up" && choices.length > 0) this.menuSelected = Math.max(0, selected - 1)
-    else if (key.name === "down" && choices.length > 0) this.menuSelected = Math.min(choices.length - 1, selected + 1)
+    // Up and Down stay with the list while it is open, even with no result.
+    if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
+    else if (key.name === "down") this.menuSelected = Math.max(0, Math.min(choices.length - 1, selected + 1))
     else if (key.name === "tab" || (key.name === "enter" && !key.shift && !key.alt)) {
       if (found.state.kind === "waiting") return true
       const choice = choices[selected]
       if (!choice) return false
       const compose = this.atSources!
-      this.composer.replaceBefore(found.at.typed.length + 1, "")
+      const word = this.composer.beforeCursor().slice(-(found.at.typed.length + 1))
+      this.composer.replaceBefore(word.length, "")
       this.menuSelected = 0
+      // A failed attach puts the word back, if the input is as it was left.
+      const thread = this.session?.session_id
+      const text = this.composer.text()
+      const before = this.composer.beforeCursor()
       void compose.pick(found.at.source, choice).then(
         () => this.changed(),
-        (error) => this.fail(`could not attach ${choice.label}`, error),
+        (error) => {
+          if (this.session?.session_id === thread && this.composer.text() === text && this.composer.beforeCursor() === before) this.composer.replaceBefore(0, word)
+          this.fail(`could not attach ${choice.label}`, error)
+        },
       )
     } else if (key.name === "escape") this.mentionClosed = this.composer.beforeCursor()
     else return false

@@ -10,6 +10,7 @@ import * as cx from "@h7/client/pb/h7/svc/context_pb"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 import type { FakeGateway } from "@h7/client/testing"
 
+import { key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
 import { press, type as typeKeys, waitFor } from "./helpers"
 import { sdkWorld, T1 } from "./sdk_fakes"
@@ -101,6 +102,9 @@ test("@tickets: searches the source and Tab attaches the highlighted result as a
 
 test("Enter while the search runs sends nothing, and the list says so", async () => {
   const w = await world()
+  // A line above, for Up to move to if the list let it go.
+  type(w.app, "see")
+  press(w.app, key("enter", { shift: true }))
   let answer: (() => void) | undefined
   w.gw.handle("context", "search", () => new Promise((resolve) => (answer = () => resolve(toBinary(cx.SearchReplySchema, create(cx.SearchReplySchema, { choices: [] }))))))
   type(w.app, "@")
@@ -109,7 +113,10 @@ test("Enter while the search runs sends nothing, and the list says so", async ()
   await waitFor(() => answer !== undefined, "the search to be asked")
   expect(frame(w)).toContain("searching…")
   press(w.app, "enter")
-  expect(w.app.composer.text()).toBe("@tickets:x")
+  expect(w.app.composer.text()).toBe("see\n@tickets:x")
+  // Up stays with the list: the cursor stays at the end of the word.
+  press(w.app, "up")
+  expect(w.app.composer.beforeCursor()).toBe("see\n@tickets:x")
   answer!()
   await waitFor(() => w.app.atSearch()?.state.kind === "found", "the answer")
   expect(w.calls.filter((c) => c.startsWith("send"))).toEqual([])
@@ -137,6 +144,8 @@ test("a failed fetch is a notice and attaches nothing", async () => {
   await waitFor(() => JSON.stringify(w.app.transcript.items).includes("the tracker is down"), "the notice")
   expect(w.app.chips()).toEqual([])
   expect(w.provider.some((c) => c.startsWith("attach"))).toBe(false)
+  // The word comes back, so the query need not be typed again.
+  expect(w.app.composer.text()).toBe("@tickets:login")
 })
 
 test("without the context service @ stays a file list", async () => {
