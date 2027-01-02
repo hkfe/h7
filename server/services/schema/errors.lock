@@ -123,6 +123,10 @@
 "h7/config_stale" = { since = "0.6.0" }
 "h7/conflict" = { since = "0.6.0", renamed = "h7/plugin_conflict", alias_until = "0.7.0" }
 "h7/consent_needed" = { since = "0.6.0" }
+"h7/context_failed" = { since = "0.6.0" }
+"h7/context_timeout" = { since = "0.6.0" }
+"h7/context_turn_cap" = { since = "0.6.0" }
+"h7/context_unknown_source" = { since = "0.6.0" }
 "h7/deadline_exceeded" = { since = "0.5.0", retired = "0.6.0", doc = "0.5 Tasks API: a task ran past its deadline." }
 "h7/denied" = { since = "0.6.0" }
 "h7/dep_blocked" = { since = "0.6.0", renamed = "h7/plugin_dep_blocked", alias_until = "0.7.0" }

@@ -16,6 +16,8 @@ local METHODS = {
 	"Hook",
 	"Health",
 	"CallTool",
+	"Search",
+	"Fetch",
 	"Emit",
 	"Advance",
 	"Now",

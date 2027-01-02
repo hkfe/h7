@@ -28,6 +28,12 @@
 //! returns what the model would read and whether it reads it as an error
 //! (plugin API v3 14.1).
 //!
+//! `Search(source, query, thread?)` and `Fetch(source, id, thread?)` ask
+//! one of the plugin's context sources through the host's registry, as
+//! the context service does (plugin API v3 23.3): a lazy plugin wakes, a
+//! fault gives no results, a slow handler fails `h7/context_timeout` on
+//! the spec's clock, and a fetched item's text is cut at 64 KB.
+//!
 //! The schedule service is real (plugin API v3 23.5): `Schedule:Set`
 //! keeps a job on the spec's clock, and `Advance(ms)` fires each job that
 //! comes due on the way, as the server would: it wakes a lazy plugin and
@@ -593,6 +599,64 @@ async fn run_tool(
         clock.set(next);
         tokio::time::advance(Duration::from_millis(next - now)).await;
     }
+}
+
+/// Runs `call` (a search or fetch of the plugin's context source) to its
+/// end, moving the spec's clock from timer to timer up to `ms`, the
+/// call's deadline, so a slow handler times out as it would.
+async fn run_context<T>(
+    lua: &Lua,
+    test: &Test,
+    parts: &Parts,
+    ms: u64,
+    call: impl std::future::Future<Output = T>,
+) -> mlua::Result<T> {
+    let clock = (test.node.borrow().as_ref())
+        .map(|n| n.clock.clone())
+        .ok_or_else(|| bad("the H7Test has stopped"))?;
+    // A lazy plugin wakes first and the deadline starts once it runs, so
+    // the clock may go up to twice the deadline before the spec fails.
+    let mut limit = None;
+    tokio::pin!(call);
+    loop {
+        let polled = std::future::poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx))).await;
+        if let Poll::Ready(r) = polled {
+            return Ok(r);
+        }
+        settle(lua, test, parts).await?;
+        let polled = std::future::poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx))).await;
+        if let Poll::Ready(r) = polled {
+            return Ok(r);
+        }
+        let now = clock.now();
+        let limit = *limit.get_or_insert(now.saturating_add(2 * ms));
+        if now >= limit {
+            return Err(bad(format!(
+                "{}'s context source neither answered nor timed out at its {ms} ms deadline",
+                test.plugin.name
+            )));
+        }
+        // Nothing more happens now: move to the next timer, the
+        // handler's, or past the call's deadline.
+        let next = clock.next_due(limit).unwrap_or(limit).max(now + 1);
+        clock.set(next);
+        tokio::time::advance(Duration::from_millis(next - now)).await;
+    }
+}
+
+/// The thread a spec's context call comes from: `thread/<id>` or a full
+/// thread address, `thread/spec` when it names none.
+fn context_thread(parts: &Parts, thread: Option<&str>) -> mlua::Result<String> {
+    Ok(thread_addr(&parts.node, thread.unwrap_or("thread/spec"))?.to_string())
+}
+
+/// What a context call failed with, for the Luau wrapper to raise.
+fn context_failed(
+    lua: &Lua,
+    err: h7_services_api::errors::ContextError,
+) -> mlua::Result<MultiValue> {
+    let e = ServiceError::from(err);
+    failed(lua, &e.code, &e.message, &e.next)
 }
 
 /// A hook verdict in the shape a handler returns it: `"pass"` or `"ask"`
@@ -1349,6 +1413,65 @@ impl UserData for TestRef {
                     }
                     let (text, is_error) = host_tools::answer(&format!("{plugin}.{name}"), ran);
                     done(lua, (text, is_error))
+                })
+            },
+        );
+
+        m.add_method(
+            "Search",
+            |lua, this, (source, query, thread): (String, Option<String>, Option<String>)| {
+                this.drive(lua, async |lua, test, parts| {
+                    let plugin = test.plugin.name.clone();
+                    let thread = context_thread(parts, thread.as_deref())?;
+                    let query = query.clone().unwrap_or_default();
+                    // A lazy plugin starts before the deadline does, as
+                    // for a job: no time passes while it starts.
+                    parts.host.source_called(&plugin, &source).await;
+                    let context = parts.host.context();
+                    let limit = h7_plugins_host::context::MAX_RESULTS;
+                    let search = context.search(&plugin, &source, &query, limit, &thread);
+                    let ms = h7_plugins_host::context::SEARCH_MS;
+                    match run_context(lua, test, parts, ms, search).await? {
+                        Ok(choices) => {
+                            let reply = h7_services_api::pb::context::SearchReply { choices };
+                            let desc = codec::message("h7.svc.context.SearchReply")?;
+                            // An empty list may decode as nil: it is an empty table.
+                            let got =
+                                match codec::decode_to_lua(lua, &desc, &reply.encode_to_vec())? {
+                                    Lv::Table(t) => t.get::<Option<Table>>("Choices")?,
+                                    _ => None,
+                                };
+                            match got {
+                                Some(t) => done(lua, t),
+                                None => done(lua, lua.create_table()?),
+                            }
+                        }
+                        Err(e) => context_failed(lua, e),
+                    }
+                })
+            },
+        );
+
+        m.add_method(
+            "Fetch",
+            |lua, this, (source, id, thread): (String, String, Option<String>)| {
+                this.drive(lua, async |lua, test, parts| {
+                    let plugin = test.plugin.name.clone();
+                    let thread = context_thread(parts, thread.as_deref())?;
+                    parts.host.source_called(&plugin, &source).await;
+                    let context = parts.host.context();
+                    let fetch = context.fetch(&plugin, &source, &id, &thread);
+                    let ms = h7_plugins_host::context::FETCH_MS;
+                    match run_context(lua, test, parts, ms, fetch).await? {
+                        Ok(item) => {
+                            let desc = codec::message("h7.svc.context.ContextItem")?;
+                            done(
+                                lua,
+                                codec::decode_to_lua(lua, &desc, &item.encode_to_vec())?,
+                            )
+                        }
+                        Err(e) => context_failed(lua, e),
+                    }
                 })
             },
         );

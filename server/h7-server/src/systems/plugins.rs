@@ -382,6 +382,10 @@ impl PluginsSystem {
                 core.node.clone(),
             )))
         });
+        // Context sources are the host's from now on (plugin API v3 23.3).
+        if let Some(services) = self.services.as_ref() {
+            services.context().set(Some(host.context()));
+        }
         // Jobs fire through the host from now on (plugin API v3 23.5).
         if let Some(schedule) = self.services.as_ref().and_then(|s| s.schedule()) {
             self.jobs.set(Some(&host));
@@ -440,6 +444,7 @@ impl PluginsSystem {
         }
         if let Some(services) = self.services.as_ref() {
             services.tool_runner().set(None);
+            services.context().set(None);
         }
         if let Some(watch) = running.watch.take() {
             watch.abort();
