@@ -31,10 +31,13 @@ export const LIST_KEYS: Readonly<Record<"actions.threads", readonly string[]>> =
 // h7-lint: mirrors ACTIONS: the action that opens the threads list.
 export const THREADS_KEYS: ReadonlySet<string> = new Set(["actions.threads", THREADS_VIEW])
 
+// The title takes what the rest leave, up to 60 columns: on a wide
+// window the columns stay together instead of spreading to its edges.
 const THREAD_COLUMNS: Column[] = [
-  { key: "name", min: 12, max: 34, flex: true },
-  { key: "where", min: 10, max: 14, drop: 1 },
-  { key: "now", min: 12, flex: true },
+  { key: "name", min: 16, max: 60, flex: true },
+  { key: "now", min: 16 },
+  { key: "agent", min: 10, drop: 2 },
+  { key: "where", min: 9, drop: 1 },
   { key: "time", align: "right", min: 3, kind: "ago" },
 ]
 
@@ -67,21 +70,10 @@ export interface AgentsHost {
 
 const sp = (text: string, fg?: string, more: Style = {}): Span => ({ text, ...(fg || Object.keys(more).length > 0 ? { style: { ...(fg ? { fg } : {}), ...more } } : {}) })
 
-const live = (a: Agent) => a.state === "running" || a.state === "waiting"
+/** How far a subagent sits in from its thread's title. */
+const INDENT = "  "
 
-/** A subagent's glyph, by its state. */
-function agentGlyph(a: Agent): Span {
-  switch (a.state) {
-    case "running":
-      return sp("⠋", "agent", { spin: true })
-    case "waiting":
-      return sp("◆", "accent", { bold: true })
-    case "done":
-      return sp("✓", "ok")
-    default:
-      return sp("×", "err")
-  }
-}
+const live = (a: Agent) => a.state === "running" || a.state === "waiting"
 
 /** Waiting on an answer, with no window on it. */
 const needsYou = (t: ThreadInfo, here: boolean) => t.status === "waiting" && !here && t.windows === 0
@@ -197,10 +189,12 @@ export class AgentsLists {
     if (first) start = `t|${first.address}`
     else if (list[0]?.address === here && list[1]) start = `t|${list[1].address}`
     for (const group of byFolder(list, (t) => t.cwd)) {
+      // A blank row between folders.
+      if (rows.length > 0) rows.push({ id: `s|${group.folder}`, heading: true, cells: { name: [] } })
       rows.push({
         id: `g|${group.folder}`,
         heading: true,
-        cells: { name: [sp(folderLabel(group.folder, this.home), "t2", { bold: true })], where: [sp(`${group.items.length} ${group.items.length === 1 ? "thread" : "threads"}`, "t3")] },
+        cells: { name: [sp(folderLabel(group.folder, this.home), "t2", { bold: true })], now: [sp(`${group.items.length} ${group.items.length === 1 ? "thread" : "threads"}`, "t3")] },
       })
       for (const t of group.items) rows.push(...this.threadRow(t, t.address === here))
     }
@@ -211,15 +205,16 @@ export class AgentsLists {
   private threadRow(t: ThreadInfo, here: boolean): Row[] {
     const rows: Row[] = []
     const name = t.title !== "" ? [sp(t.title, here ? "t0b" : "t1", here ? { bold: true } : {})] : [sp("new chat", "t3")]
+    const others = here ? t.windows - 1 : t.windows
+    const where = here ? [sp(others > 0 ? `here +${others}` : "here", "accent")] : others > 0 ? [sp(`${others} ${others === 1 ? "window" : "windows"}`, "t3")] : []
     rows.push({
       id: `t|${t.address}`,
-      ...(here ? { mark: sp("▶", "accent") } : {}),
-      glyph: threadGlyph(t),
       ...(t.status === "dormant" ? { dim: true } : {}),
       cells: {
         name,
-        where: here ? [sp(t.windows > 1 ? `here +${t.windows - 1}` : "here", "accent")] : t.windows > 0 ? [sp(`${t.windows} ${t.windows === 1 ? "window" : "windows"}`, "t2")] : [],
-        now: this.onAgent(t, threadNow(t)),
+        now: threadNow(t),
+        agent: this.agentName(t),
+        where,
         ...(t.sinceMs > 0 ? { time: { ago_ms: t.sinceMs } } : {}),
       },
     })
@@ -228,25 +223,24 @@ export class AgentsLists {
     const agents = this.host.agents(t.address)
     const finished = agents.filter((a) => !live(a))
     for (const a of agents.filter(live)) rows.push(agentRow(t.address, a, 1))
+    // Subagents sit indented under their thread's title, with no tree lines.
     if (finished.length > 0) {
       const open = this.unfolded.has(t.address)
       const failed = finished.filter((a) => a.state === "failed").length
-      const label = [sp(`${finished.length - failed} done`, "t2")]
-      if (failed > 0) label.push(sp(" · ", "t4"), sp(`${failed} failed`, "err"))
-      if (open) label.push(sp(" ▾", "t3"))
-      rows.push({ id: `f|${t.address}`, depth: 1, glyph: sp("✓", "ok"), cells: { name: label } })
+      const done = finished.length - failed
+      const label = [sp(`${INDENT}${finished.length} ${finished.length === 1 ? "subagent" : "subagents"} finished`, "t3")]
+      const said = [...(done > 0 ? [sp(`${done} done`, "t3")] : []), ...(failed > 0 ? [sp(`${done > 0 ? ", " : ""}${failed} failed`, "err")] : [])]
+      rows.push({ id: `f|${t.address}`, cells: { name: label, now: said } })
       if (open) for (const a of finished) rows.push(agentRow(t.address, a, 2))
     }
     return rows
   }
 
-  /** "Codex · idle": the agent it runs on, unless that is Claude Code, then what it is doing. */
-  private onAgent(t: ThreadInfo, now: Span[]): Span[] {
+  /** The coding agent it runs on ("Codex"), unless that is Claude Code, the default. */
+  private agentName(t: ThreadInfo): Span[] {
     const agent = providerOf(t.backend)
-    if (agent === "" || agent === "claude") return now
-    let name = this.names.get(agent) ?? agent
-    if ([...name].length > 16) name = `${[...name].slice(0, 15).join("")}…`
-    return now.length === 0 ? [sp(name, "t3")] : [sp(`${name} · `, "t3"), ...now]
+    if (agent === "" || agent === "claude") return []
+    return [sp(this.names.get(agent) ?? agent, "t3")]
   }
 
   private drawThreads(opening: boolean): void {
@@ -254,18 +248,17 @@ export class AgentsLists {
     this.say({
       kind: "list",
       key: THREADS_VIEW,
-      title: "threads",
-      placement: "popup",
+      title: "Threads",
       columns: THREAD_COLUMNS,
       rows,
       // Where it opens; the window keeps its own selection after that.
       ...(opening && start ? { selected: start } : {}),
       keys: [
         { key: "↑↓", label: "move" },
-        { key: "enter", label: "open" },
+        { key: "enter", label: "open or unfold" },
         { key: "esc", label: "back" },
       ],
-      empty: "no threads yet: ctrl+r opens a chat",
+      empty: "No threads yet. Type a message to start one; ctrl+r opens an earlier chat.",
     })
   }
 
@@ -274,31 +267,16 @@ export class AgentsLists {
   }
 }
 
-function threadGlyph(t: ThreadInfo): Span {
-  switch (t.status) {
-    case "dormant":
-      return sp("○", "t4")
-    case "waiting":
-      return sp("◆", "accent", { bold: true })
-    case "running":
-      return sp("⠋", "agent", { spin: true })
-    case "failed":
-      return sp("×", "err")
-    default:
-      return sp("·", "t3")
-  }
-}
-
 function threadNow(t: ThreadInfo): Span[] {
   switch (t.status) {
     case "dormant":
-      return []
+      return [sp("asleep", "t4")]
     case "waiting":
-      return [sp("waiting on you", "accent")]
+      return [sp("waiting on you", "accent", { bold: true })]
     case "running":
-      return [sp("working", "t2")]
+      return [sp("working", "agent")]
     case "failed":
-      return [sp("its last turn failed", "err")]
+      return [sp("last turn failed", "err")]
     default:
       return [sp("idle", "t3")]
   }
@@ -307,9 +285,9 @@ function threadNow(t: ThreadInfo): Span[] {
 function agentRow(thread: string, a: Agent, depth: number): Row {
   const now: Span[] =
     a.state === "waiting"
-      ? [sp("waiting on you", "accent")]
+      ? [sp("waiting on you", "accent", { bold: true })]
       : live(a)
-        ? [sp(a.action ?? "working", a.action ? "t2" : "t3")]
+        ? [sp(a.action ?? "working", a.action ? "t2" : "agent")]
         : a.state === "failed"
           ? [sp(a.result ?? "failed", "err")]
           : [sp(a.result ?? "done", "t3")]
@@ -317,8 +295,6 @@ function agentRow(thread: string, a: Agent, depth: number): Row {
   const time: Cell | undefined = at > 0 ? { ago_ms: at } : undefined
   return {
     id: `a|${thread}|${a.id}`,
-    depth,
-    glyph: agentGlyph(a),
-    cells: { name: [sp(a.name, live(a) ? "t1" : "t2")], now, ...(time ? { time } : {}) },
+    cells: { name: [sp(`${INDENT.repeat(depth)}${a.name}`, live(a) ? "t2" : "t3")], now, ...(time ? { time } : {}) },
   }
 }

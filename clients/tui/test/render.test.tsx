@@ -232,14 +232,15 @@ test("an empty chat is the home screen: the h7.dev wordmark, a meta line, recent
   // Roomy: the wordmark, centred, with the meta line, the two columns and the tip under it.
   let rows = shown(w, 120, 40)
   const mark = rows.findIndex((r) => r.includes("█"))
-  expect(mark).toBe(8)
+  expect(mark).toBe(7)
   expect(rows.slice(mark, mark + 4).map((r) => r.trimEnd())).toEqual(wordmark().map((r) => `${" ".repeat(Math.floor((120 - r.length) / 2))}${r}`.trimEnd()))
   expect(rows[mark + 7]).toMatch(/^ +v0\.1\.0 {3}· {3}fable 5\.2 {3}· {3}\/work\/demo$/)
   expect(rows[mark + 11]).toMatch(/^ {19}recent {25}alt\+1-1 to open {10}start$/)
   expect(rows[mark + 12]).toBe(` ${" ".repeat(18)}${"─".repeat(46)}${" ".repeat(10)}${"─".repeat(26)}`)
   expect(rows[mark + 13]).toMatch(/^ {19}1 {3}Earlier question ·+ {2}(\d+[mhdw]|now|yesterday) {11}enter {2}type a message$/)
   expect(rows[mark + 14]).toMatch(/ctrl\+r {2}recent chats$/)
-  expect(rows[mark + 20]).toMatch(/^ +tip {3}ctrl\+o shows the last tool whole$/)
+  expect(rows[mark + 15]).toMatch(/ctrl\+b {2}threads$/)
+  expect(rows[mark + 21]).toMatch(/^ +tip {3}ctrl\+o shows the last tool whole$/)
   // The gradient, top to bottom.
   const at = (n: number) => frame(screen(w.app, 120, 40, 3000))[mark + n]!.find((s) => s.text.includes("█"))?.style?.fg
   expect([0, 1, 2, 3].map(at)).toEqual(["forge_1", "forge_2", "forge_3", "forge_4"])

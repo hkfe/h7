@@ -31,6 +31,6 @@ export default {
     await s.until(() => s.app.bindings.some((b) => b.key === "ctrl+b"), "ctrl+b")
     await s.until(() => s.app.agents.size === 2, "the agents")
     s.press(ctrl("b"))
-    await s.until(() => s.app.popups.has("h7:threads"), "the threads list")
+    await s.until(() => s.app.screens.has("h7:threads"), "the threads list")
   },
 } satisfies Scene
