@@ -11,6 +11,8 @@
 //      /compact          summarise the chat so far        provider:claude
 //      ↓ 17 more                          tab complete   enter run   esc close
 
+import type { SearchState, SourceRow } from "@h7/client"
+
 import type { CatalogCommand } from "../connection/port"
 import type { App } from "../state/app"
 import { type Line, type Style, clip, cutTo, plain, span, width } from "../view/text"
@@ -104,37 +106,78 @@ export function menuRows(app: App, entries: CatalogCommand[], columns: number, r
 
 /**
  * The `@` list, in the menu's style: what is typed on the hairline, the
+ * sources plugins provide (as `@name:` with what they give), then the
  * matching files (the folder dim, the name bright), the keys on the last row.
  *
- *  ── @app ───────────────────────────────────────────────── 3 files ──
- *  ▌   src/state/app.ts
+ *  ── @t ─────────────────────────────────────────── 1 source · 3 files ──
+ *  ▌   @tickets:  Open tickets for this repo
+ *      src/state/app.ts
  *      test/app.test.ts
- *                                      tab complete   enter complete   esc close
+ *                                                  tab complete   esc close
  */
-export function mentionRows(app: App, files: string[], columns: number, rows = MENU_ROWS): Line[] {
+export function mentionRows(app: App, files: string[], columns: number, rows = MENU_ROWS, names: readonly SourceRow[] = []): Line[] {
   const typed = /@([^\s"]*)$/.exec(app.composer.beforeCursor())?.[1] ?? ""
-  const selected = Math.max(0, Math.min(app.menuSelected, files.length - 1))
-  const k = Math.max(1, Math.min(rows, files.length))
-  const top = Math.max(0, Math.min(selected - k + 1, files.length - k))
-  const count = ` ${files.length}${files.length >= 50 ? "+" : ""} file${files.length === 1 ? "" : "s"} `
+  const count = names.length + files.length
+  const selected = Math.max(0, Math.min(app.menuSelected, count - 1))
+  const k = Math.max(1, Math.min(rows, count))
+  const top = Math.max(0, Math.min(selected - k + 1, count - k))
+  const fileCount = `${files.length}${files.length >= 50 ? "+" : ""} file${files.length === 1 ? "" : "s"}`
+  const sourceCount = `${names.length} source${names.length === 1 ? "" : "s"}`
+  const counted = ` ${[...(names.length > 0 ? [sourceCount] : []), ...(files.length > 0 || names.length === 0 ? [fileCount] : [])].join(" · ")} `
   const head: Line = [span(" "), span("──", HAIR), span(" "), span(`@${typed}`, { fg: "accent" }), span(" ")]
-  head.push(span("─".repeat(Math.max(0, columns - 3 - width(count) - width(plain(head)))), HAIR), span(count, T3), span("──", HAIR))
+  head.push(span("─".repeat(Math.max(0, columns - 3 - width(counted) - width(plain(head)))), HAIR), span(counted, T3), span("──", HAIR))
   const out: Line[] = [clip(head, columns)]
   for (let i = top; i < top + k; i++) {
-    const file = files[i]!
     const on = i === selected
+    const mark = [span(" "), span(on ? "▌" : " ", { fg: "accent" }), span("   ")]
+    const name = names[i]
+    if (name) {
+      out.push(clip([...mark, span(name.put, on ? { fg: "accent", bold: true } : T1), span("  "), span(name.source.doc, on ? T2 : T3)], columns))
+      continue
+    }
+    const file = files[i - names.length]!
     const slash = file.lastIndexOf("/")
     const dir = file.slice(0, slash + 1)
-    const name = file.slice(slash + 1)
-    out.push(
-      clip(
-        [span(" "), span(on ? "▌" : " ", { fg: "accent" }), span("   "), span(dir, on ? T2 : T3), span(name, on ? { fg: "accent", bold: true } : T1)],
-        columns,
-      ),
-    )
+    const base = file.slice(slash + 1)
+    out.push(clip([...mark, span(dir, on ? T2 : T3), span(base, on ? { fg: "accent", bold: true } : T1)], columns))
   }
-  const below = files.length - top - k
+  const below = count - top - k
   const keys: Line = [span("tab", T2), span(" complete   ", T3), span("esc", T2), span(" close", T3)]
+  out.push(rightAt(below > 0 ? [span("     "), span(`↓ ${below} more`, T3)] : [], keys, columns - 2))
+  return out
+}
+
+/**
+ * An `@source:` search (plugin API v3 23.3), in the `@` list's style: what
+ * is typed, the source's results with their detail, and the keys. While the
+ * search runs it says so; a failed one shows the server's message.
+ *
+ *  ── @tickets:log ───────────────────────────────────────── 2 results ──
+ *  ▌   Login fails  open
+ *      Logout is slow
+ *                                                    tab attach   esc close
+ */
+export function atSearchRows(app: App, found: { at: { typed: string }; state: SearchState }, columns: number, rows = MENU_ROWS): Line[] {
+  const choices = found.state.kind === "found" ? found.state.choices : []
+  const selected = Math.max(0, Math.min(app.menuSelected, choices.length - 1))
+  const k = Math.min(rows, choices.length)
+  const top = Math.max(0, Math.min(selected - k + 1, choices.length - k))
+  const counted = found.state.kind === "found" ? ` ${choices.length} result${choices.length === 1 ? "" : "s"} ` : " "
+  const head: Line = [span(" "), span("──", HAIR), span(" "), span(`@${found.at.typed}`, { fg: "accent" }), span(" ")]
+  head.push(span("─".repeat(Math.max(0, columns - 3 - width(counted) - width(plain(head)))), HAIR), span(counted, T3), span("──", HAIR))
+  const out: Line[] = [clip(head, columns)]
+  if (found.state.kind === "waiting") out.push(clip([span("     "), span("searching…", T3)], columns))
+  else if (found.state.kind === "failed") out.push(clip([span("     "), span(found.state.error.message, { fg: "err" })], columns))
+  else if (choices.length === 0) out.push(clip([span("     "), span("nothing found", T3)], columns))
+  for (let i = top; i < top + k; i++) {
+    const c = choices[i]!
+    const on = i === selected
+    const row: Line = [span(" "), span(on ? "▌" : " ", { fg: "accent" }), span("   "), span(c.label, on ? { fg: "accent", bold: true } : T1)]
+    if (c.detail) row.push(span("  "), span(c.detail, on ? T2 : T3))
+    out.push(clip(row, columns))
+  }
+  const below = choices.length - top - k
+  const keys: Line = choices.length > 0 ? [span("tab", T2), span(" attach   ", T3), span("esc", T2), span(" close", T3)] : [span("esc", T2), span(" close", T3)]
   out.push(rightAt(below > 0 ? [span("     "), span(`↓ ${below} more`, T3)] : [], keys, columns - 2))
   return out
 }

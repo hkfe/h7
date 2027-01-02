@@ -20,6 +20,8 @@ import { loginOf, routeFromProp,
   CLIENT_COMMANDS,
   CommandRouter,
   Codes,
+  type ContextCalls,
+  contextCalls,
   type Completion,
   type MountView,
   mounts,
@@ -338,6 +340,11 @@ export class SdkServer implements LinkedServer {
         for (const fn of this.goneFns) fn(e)
       }),
     )
+  }
+
+  /** The context service, for `@` sources in the composer (plugin API v3 23.3). */
+  get context(): ContextCalls {
+    return contextCalls(this.client.transport)
   }
 
   /** What a typed command's argument completes to (plugin API v3 10.1), a plugin's own choices included. */

@@ -6,9 +6,12 @@
 import {
   type AccentView,
   type ActionId,
+  type AtSource,
+  atWord,
   availableActions,
   type CapabilitySet,
   ChoiceList,
+  ContextComposer,
   type DecodedOption,
   isActionId,
   type LayerCatalog,
@@ -18,7 +21,9 @@ import {
   pickTargetFor,
   pluginToolAsk,
   type RouteRef,
+  type SearchState,
   type SelectionLabels,
+  type SourceRow,
   settingsFor,
   uiFormOptions,
   type UiNodeView,
@@ -398,6 +403,10 @@ export class App {
   private menuHidden = false
   /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
   private mentionClosed: string | undefined
+  /** `@` sources of the thread shown (plugin API v3 23.3): what the plugins provide, and the newest search. */
+  private atSources: ContextComposer | undefined
+  /** The thread and offset of the `@` word the sources were last read for: a new `@` reads them again. */
+  private atRead: string | undefined
   private readonly clipboard: () => Promise<Uint8Array | undefined>
   /** The shell's toolchain variables, sent when the window opens a thread. */
   private readonly env?: Record<string, string>
@@ -799,6 +808,7 @@ export class App {
       pager.tag = "no longer waiting"
     }
     this.followTool()
+    this.followAt()
     this.noteFront()
     // A copy: a listener may stop itself while they run.
     for (const listener of [...this.listeners]) listener()
@@ -3729,20 +3739,104 @@ export class App {
     const before = this.composer.beforeCursor()
     const q = mentionAt(before)
     if (q === undefined || this.mentionClosed === before) return undefined
+    if (this.atOf(before)?.kind === "search") return undefined
     const found = fuzzy(q, filesIn(this.session?.cwd || this.cwd), 50)
     return found.length > 0 ? found : undefined
   }
 
-  /** Keys of the open `@` list. False when the key is not the list's. */
-  private mentionKey(key: Key, files: string[]): boolean {
-    const selected = Math.max(0, Math.min(this.menuSelected, files.length - 1))
+  /** Keys of the open `@` list: the sources `names` first, then the files. False when the key is not the list's. */
+  private mentionKey(key: Key, files: string[], names: readonly SourceRow[] = []): boolean {
+    const count = names.length + files.length
+    const selected = Math.max(0, Math.min(this.menuSelected, count - 1))
     if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
-    else if (key.name === "down") this.menuSelected = Math.min(files.length - 1, selected + 1)
+    else if (key.name === "down") this.menuSelected = Math.min(count - 1, selected + 1)
     else if (key.name === "tab" || (key.name === "enter" && !key.shift && !key.alt)) {
       const q = mentionAt(this.composer.beforeCursor()) ?? ""
-      const file = files[selected]!
-      this.composer.replaceBefore(q.length + 1, `${file.includes(" ") ? `@"${file}"` : `@${file}`} `)
+      // A source: `@tickets:`, and the list goes on to its search.
+      const name = names[selected]
+      if (name) this.composer.replaceBefore(q.length + 1, name.put)
+      else {
+        const file = files[selected - names.length]!
+        this.composer.replaceBefore(q.length + 1, `${file.includes(" ") ? `@"${file}"` : `@${file}`} `)
+      }
       this.menuSelected = 0
+    } else if (key.name === "escape") this.mentionClosed = this.composer.beforeCursor()
+    else return false
+    return true
+  }
+
+  /** The `@` sources of the thread shown; undefined before it opens or when the server has no context service. */
+  private atComposer(): ContextComposer | undefined {
+    const thread = this.session?.session_id
+    if (thread === undefined || this.opening !== undefined) return undefined
+    if (this.atSources?.thread === thread) return this.atSources
+    const calls = this.server.context
+    if (!calls) return undefined
+    this.atSources = new ContextComposer(calls, thread, () => this.changed())
+    return this.atSources
+  }
+
+  /** What the `@` word ending `before` completes to from the sources, while the `@` list may show. */
+  private atOf(before: string): AtSource | undefined {
+    if (this.picker || this.editing !== undefined || this.cards.length > 0 || this.composer.recalling()) return undefined
+    if (this.mentionClosed === before) return undefined
+    const compose = this.atSources
+    return compose && compose.thread === this.session?.session_id && this.opening === undefined ? compose.at(before) : undefined
+  }
+
+  /**
+   * Reads the sources when an `@` word starts, and searches the one typed
+   * as `@source:query`. A late answer redraws only if it is still the newest.
+   */
+  private followAt() {
+    const before = this.composer.beforeCursor()
+    const word = atWord(before)
+    if (word === undefined) return
+    const compose = this.atComposer()
+    if (!compose) return
+    const read = `${compose.thread} ${before.length - word.length}`
+    if (this.atRead !== read) {
+      this.atRead = read
+      void compose.load()
+    }
+    const at = this.atOf(before)
+    if (at?.kind === "search") void compose.search(at)
+  }
+
+  /** The sources `@` completes to, before a colon: they come first in the `@` list. */
+  atNames(): readonly SourceRow[] {
+    const at = this.atOf(this.composer.beforeCursor())
+    return at?.kind === "sources" ? at.rows : []
+  }
+
+  /** The search of `@source:query` at the cursor, and what it gave so far. */
+  atSearch(): { at: Extract<AtSource, { kind: "search" }>; state: SearchState } | undefined {
+    const at = this.atOf(this.composer.beforeCursor())
+    if (at?.kind !== "search") return undefined
+    return { at, state: this.atSources?.results(at) ?? { kind: "waiting" } }
+  }
+
+  /**
+   * Keys of an `@source:` search. Tab or Enter attaches the highlighted
+   * result as a chip and takes the `@` word out of the input; while the
+   * search runs they wait, so the message is not sent half typed.
+   */
+  private atSearchKey(key: Key, found: NonNullable<ReturnType<App["atSearch"]>>): boolean {
+    const choices = found.state.kind === "found" ? found.state.choices : []
+    const selected = Math.max(0, Math.min(this.menuSelected, choices.length - 1))
+    if (key.name === "up" && choices.length > 0) this.menuSelected = Math.max(0, selected - 1)
+    else if (key.name === "down" && choices.length > 0) this.menuSelected = Math.min(choices.length - 1, selected + 1)
+    else if (key.name === "tab" || (key.name === "enter" && !key.shift && !key.alt)) {
+      if (found.state.kind === "waiting") return true
+      const choice = choices[selected]
+      if (!choice) return false
+      const compose = this.atSources!
+      this.composer.replaceBefore(found.at.typed.length + 1, "")
+      this.menuSelected = 0
+      void compose.pick(found.at.source, choice).then(
+        () => this.changed(),
+        (error) => this.fail(`could not attach ${choice.label}`, error),
+      )
     } else if (key.name === "escape") this.mentionClosed = this.composer.beforeCursor()
     else return false
     return true
@@ -3931,10 +4025,13 @@ export class App {
     if (this.queuePick !== undefined && this.queueEdit === undefined && this.editing === undefined && this.queueKey(key)) return
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
-    const files = entries ? undefined : this.mentions()
-    if (files && this.mentionKey(key, files)) return
+    const found = entries ? undefined : this.atSearch()
+    if (found && this.atSearchKey(key, found)) return
+    const files = entries || found ? undefined : this.mentions()
+    const names = entries || found ? [] : this.atNames()
+    if ((files || names.length > 0) && this.mentionKey(key, files ?? [], names)) return
     // Tab in the chips moves out of them, never into an argument.
-    if (!entries && !files && this.chipFocus === undefined && this.argKey(key)) return
+    if (!entries && !found && !files && names.length === 0 && this.chipFocus === undefined && this.argKey(key)) return
     if (this.chipKey(key)) return
     // h7-lint: mirrors ACTIONS: the image paste key.
     if (this.actionOf("composer", key) === "actions.paste_image") return this.pasteImage()
@@ -4225,7 +4322,7 @@ export class App {
   popupOnTop(): string | undefined {
     const key = this.pluginViews.topPopup()
     if (key === undefined || this.agentShown() !== undefined || this.picker || this.cards.length > 0 || this.shortcuts) return undefined
-    if (this.menu() || this.mentions()) return undefined
+    if (this.menu() || this.mentions() || this.atNames().length > 0 || this.atSearch()) return undefined
     return key
   }
 

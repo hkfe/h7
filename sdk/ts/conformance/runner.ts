@@ -22,6 +22,9 @@
 //   { "command": "/mode plan", "reply": { ...CommandReply JSON... } | { "error": code },
 //     "expect": { "local": "quit" } | { "handled": true } | { "send": "text" } }
 //   { "mark": "name", "expect": { thread?, agents?, transcript?, warnings?, shows?, views?, previews? } }
+//   { "context": { "sources": [...ContextSource JSON], "choices": { <source id>: [...AskChoice JSON] },
+//       "items": { "<source id> <item id>": { ...ContextItem JSON } } } }
+//   { "mention": "@tickets:lo", "pick"?: "<choice id>", "expect": { "choices": [...], "attached"?: [...] } }
 //
 // At a mark: `thread` is a part of T1's ThreadRow (checked on the reference
 // model and on the client's own row when it gives one), `agents` the parts
@@ -32,6 +35,18 @@
 // mounts heard so far through plugin.ui_event, as `<mount> <kind> <value>`
 // (an ask's preview is sent the highlighted id, plugin API v3 9.1; the
 // event shape is provisional).
+//
+// A `context` step makes the gateway a context provider (plugin API v3
+// 23.3): context.sources, context.search (a source's choices whose label
+// holds the query) and context.fetch answer from it, and
+// thread.attach_context on T1 adds a Context node, as the server does. A
+// `mention` step types the text in the client's composer: `choices` is what
+// its `@` list shows (a source as `@<key>:`, a search result by its label),
+// checked on the SDK's ContextComposer and on the client. With `pick` the
+// client picks that result, and `attached` is every chip title attached
+// during the step. A client that does not complete `@` sources leaves
+// `mention` out: its half is skipped (the reference picks in its place), and
+// it must not mark the items such a scenario covers as supported.
 //
 // `covers` lists the client parity ledger items a scenario backs
 // (devtools/qa/parity/client_parity.py): a client marks an item
@@ -45,13 +60,16 @@ import { create, fromBinary, fromJson, type JsonValue, toBinary } from "@bufbuil
 import { Address } from "../src/address.js"
 import { Catalog, modelSegment } from "../src/client/catalog.js"
 import { H7Client } from "../src/client/client.js"
+import { contextCalls } from "../src/client/context.js"
 import { fullAddressOf } from "../src/client/threads.js"
 import { KINDS } from "../src/gen/kinds.js"
 import { RunReplySchema, RunRequestSchema } from "../src/gen/pb/h7/svc/commands_pb.js"
-import { CommandReplySchema, DeclineReason, IntentSchema, type View, ViewKind } from "../src/gen/pb/h7/svc/intents_pb.js"
+import { ContextItemSchema, ContextSourceSchema, FetchReplySchema, FetchRequestSchema, SearchReplySchema, SearchRequestSchema, SourcesReplySchema } from "../src/gen/pb/h7/svc/context_pb.js"
+import { AskChoiceSchema, CommandReplySchema, DeclineReason, IntentSchema, type View, ViewKind } from "../src/gen/pb/h7/svc/intents_pb.js"
 import { UiEventReplySchema, UiEventRequestSchema } from "../src/gen/pb/h7/svc/plugin_pb.js"
-import { RouteSchema } from "../src/gen/pb/h7/svc/thread_pb.js"
+import { AttachContextReplySchema, AttachContextRequestSchema, RouteSchema } from "../src/gen/pb/h7/svc/thread_pb.js"
 import { AgentsModel } from "../src/model/agents.js"
+import { ContextComposer } from "../src/model/compose.js"
 import { type RouteCatalog, routeLabel, routeRowText } from "../src/model/routes.js"
 import { type ThreadRow, ThreadsModel } from "../src/model/threads.js"
 import { TranscriptReducer, type TranscriptRow } from "../src/model/transcript.js"
@@ -89,6 +107,22 @@ export interface MarkExpect {
   readonly previews?: readonly string[]
 }
 
+/** A context provider the gateway plays (see `context` steps). */
+export interface ContextFixture {
+  readonly sources?: readonly JsonValue[]
+  /** Each source's choices, by source id; a search gives those whose label holds the query. */
+  readonly choices?: Readonly<Record<string, readonly JsonValue[]>>
+  /** Each item, by `<source id> <item id>`. */
+  readonly items?: Readonly<Record<string, JsonValue>>
+}
+
+export interface MentionExpect {
+  /** What the `@` list shows: a source as `@<key>:`, a search result by its label. */
+  readonly choices: readonly string[]
+  /** The title of each chip attached during the step. */
+  readonly attached?: readonly string[]
+}
+
 export type Step =
   | { readonly set: [string, string, string, JsonValue] }
   | { readonly remove: [string, string] }
@@ -97,6 +131,8 @@ export type Step =
   | { readonly intent: JsonValue; readonly expect: "done" | DeclineName }
   | { readonly command: string; readonly reply: JsonValue; readonly expect: CommandSettled }
   | { readonly mark: string; readonly expect: MarkExpect }
+  | { readonly context: ContextFixture }
+  | { readonly mention: string; readonly pick?: string; readonly expect: MentionExpect }
 
 export interface Scenario {
   /** Its file name without `.json`, such as `route.pending`. */
@@ -119,6 +155,13 @@ export interface ClientUnderTest {
   views(): string[]
   /** A thread as the client reads it; leave it out when the client keeps no thread rows. */
   thread?(address: string): ThreadRow | undefined
+  /**
+   * Types `text` in T1's composer (the cursor at its end) and gives what the
+   * `@` list shows once it has the server's answers: a source as `@<key>:`,
+   * a search result by its label. With `pick`, then picks the search result
+   * with that id. Leave it out when the client does not complete `@` sources.
+   */
+  mention?(text: string, pick?: string): Promise<readonly string[]>
   /** Waits until what reached the client is drawn; the runner lets queued messages through first. */
   settle?(): Promise<void>
   close(): Promise<void> | void
@@ -207,10 +250,10 @@ export function parseScenario(id: string, text: string): Scenario {
   if (typeof s.doc !== "string" || s.doc === "") throw bad("has no doc")
   if (!Array.isArray(s.covers) || !s.covers.every((c) => typeof c === "string" && c !== "")) throw bad("covers is not a list of ledger ids")
   if (!Array.isArray(s.steps) || s.steps.length === 0) throw bad("has no steps")
-  const known = ["set", "remove", "log", "catalog", "intent", "command", "mark"]
+  const known = ["set", "remove", "log", "catalog", "intent", "command", "mark", "context", "mention"]
   s.steps.forEach((step: unknown, i) => {
     if (typeof step !== "object" || step === null || !known.some((k) => k in step)) throw bad(`step ${i + 1} is none of ${known.join(", ")}`)
-    if (("intent" in step || "command" in step || "mark" in step) && !("expect" in step)) throw bad(`step ${i + 1} expects nothing`)
+    if (("intent" in step || "command" in step || "mark" in step || "mention" in step) && !("expect" in step)) throw bad(`step ${i + 1} expects nothing`)
   })
   return s as unknown as Scenario
 }
@@ -275,6 +318,7 @@ class Reference {
   readonly threads: ThreadsModel
   readonly agents: AgentsModel
   readonly transcript = new TranscriptReducer(T1)
+  readonly context: ContextComposer
   private readonly stops: (() => void)[] = []
 
   private constructor(readonly client: H7Client) {
@@ -284,6 +328,7 @@ class Reference {
     this.threads = new ThreadsModel(client, { catalog: this.catalog })
     this.agents = new AgentsModel(client, T1)
     this.stops.push(this.transcript.follow(client.log(T1)))
+    this.context = new ContextComposer(contextCalls(client.transport), T1)
   }
 
   static async start(gw: FakeGateway): Promise<Reference> {
@@ -304,6 +349,49 @@ class Reference {
     this.agents.close()
     await this.client.close()
   }
+}
+
+/**
+ * What a window built on ContextComposer shows for `text` in its `@` list,
+ * as a `mention` step names it; with `pick`, it then picks that result.
+ */
+export async function composerMention(compose: ContextComposer, text: string, pick?: string): Promise<string[]> {
+  await compose.load()
+  const at = compose.at(text)
+  if (!at) return []
+  if (at.kind === "sources") return at.rows.map((r) => r.put)
+  const found = await compose.search(at)
+  if (found.kind !== "found") return []
+  const chosen = found.choices.find((c) => c.id === pick)
+  if (chosen) await compose.pick(at.source, chosen)
+  return found.choices.map((c) => c.label)
+}
+
+/** Makes `gw` the context provider `fixture` describes, and T1 take chips. Each chip's title goes in `attached`. */
+function provide(gw: FakeGateway, fixture: ContextFixture, attached: string[]): void {
+  const sources = (fixture.sources ?? []).map((s) => fromJson(ContextSourceSchema, s))
+  gw.handle("context", "sources", () => toBinary(SourcesReplySchema, create(SourcesReplySchema, { sources })))
+  gw.handle("context", "search", (args) => {
+    const r = fromBinary(SearchRequestSchema, args)
+    const q = r.query.toLowerCase()
+    const choices = (fixture.choices?.[r.source] ?? []).map((c) => fromJson(AskChoiceSchema, c)).filter((c) => c.label.toLowerCase().includes(q))
+    return toBinary(SearchReplySchema, create(SearchReplySchema, { choices }))
+  })
+  gw.handle("context", "fetch", (args) => {
+    const r = fromBinary(FetchRequestSchema, args)
+    const item = fixture.items?.[`${r.source} ${r.id}`]
+    if (item === undefined) throw Object.assign(new Error(`${r.source} failed: no item ${r.id}`), { code: "h7/context_failed" })
+    return toBinary(FetchReplySchema, create(FetchReplySchema, { item: fromJson(ContextItemSchema, item) }))
+  })
+  gw.handle(T1.split("/").at(-1)!, "attach_context", (args) => {
+    const r = fromBinary(AttachContextRequestSchema, args)
+    attached.push(r.title)
+    const at = `${T1}/context/${attached.length}`
+    gw.set(at, "Context", "title", r.title, T1)
+    gw.set(at, "Context", "kind", r.kind, T1)
+    gw.set(at, "Context", "body", r.body, T1)
+    return toBinary(AttachContextReplySchema, create(AttachContextReplySchema, { id: String(attached.length) }))
+  })
 }
 
 /** The steps of the catalog shorthand, as `set` steps. */
@@ -351,6 +439,7 @@ export async function runScenario(scenario: Scenario, adapter: ConformanceAdapte
     await flush()
   }
   let intents = 0
+  const attached: string[] = []
   try {
     for (const [i, step] of scenario.steps.entries()) {
       const n = i + 1
@@ -361,6 +450,26 @@ export async function runScenario(scenario: Scenario, adapter: ConformanceAdapte
         gw.remove(step.remove[0], step.remove[1], threadOf(step.remove[0]))
       } else if ("log" in step) {
         gw.append(step.log.thread ?? T1, step.log.kind, payload(step.log.kind, step.log.event), undefined, step.log.timeMs === undefined ? {} : { timeMs: step.log.timeMs })
+      } else if ("context" in step) {
+        provide(gw, step.context, attached)
+      } else if ("mention" in step) {
+        const before = attached.length
+        const want = step.expect
+        const sdk = await composerMention(ref.context, step.mention, client.mention ? undefined : step.pick)
+        if (!sameList(sdk, want.choices)) fail(n, `${step.mention}: the SDK lists ${show(sdk)}, want ${show(want.choices)}`)
+        if (client.mention) {
+          let got: readonly string[]
+          try {
+            got = await client.mention(step.mention, step.pick)
+          } catch (e) {
+            fail(n, `${step.mention} failed: ${(e as Error).message}`)
+            continue
+          }
+          if (!sameList(got, want.choices)) fail(n, `${step.mention}: the window lists ${show(got)}, want ${show(want.choices)}`)
+        }
+        await settle()
+        const now = attached.slice(before)
+        if (want.attached && !sameList(now, want.attached)) fail(n, `${step.mention}: attached ${show(now)}, want ${show(want.attached)}`)
       } else if ("catalog" in step) {
         for (const [address, type, prop, v] of catalogSets(step.catalog)) gw.set(address, type, prop, value(v))
       } else if ("intent" in step) {

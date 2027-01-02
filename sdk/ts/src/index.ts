@@ -108,6 +108,10 @@ export { OptionPick, type PickCatalog, type PickRequest, type PickResult, type P
 export { type AnswerResult, answerPrompt, openPrompts, PROMPT_OPEN, type PromptState, promptView } from "./client/prompt.js"
 // Thread rename, pin and fork, and clearing a notice (the actions.*_thread and actions.clear_notice actions).
 export { atAddress, clearNotice, type ForkOptions, forkThread, fullAddressOf, noticeIdOf, pinThread, renameThread } from "./client/threads.js"
+// `@` sources in the composer (plugin API v3 23.3): the context service, and what the `@` word completes to.
+export { attachFromContext, contextCalls, contextSources, fetchContext, searchContext } from "./client/context.js"
+export { type AtSource, atSource, atWord, type ContextCalls, ContextComposer, findSource, type SearchState, sourceKey, type SourceRow } from "./model/compose.js"
+export type { ContextItem, ContextSource } from "./gen/pb/h7/svc/context_pb.js"
 // Plugin UI (spec 9.6): mounts and their trees by slot or thread, accents, and a person's input sent back.
 export {
   type AccentView,
