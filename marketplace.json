@@ -1,0 +1,124 @@
+{
+  "format": 3,
+  "held": {
+    "agents": {
+      "services": {
+        "agents": "^2.0",
+        "backends": "^2.0",
+        "plugins": "^2.0",
+        "sessions": "^2.0",
+        "windows": "^2.0"
+      },
+      "version": "0.6.1",
+      "waits_for": "a later H7"
+    },
+    "approvals": {
+      "version": "0.10.0",
+      "waits_for": "counter-signing"
+    },
+    "autotitle": {
+      "version": "0.8.1",
+      "waits_for": "counter-signing"
+    },
+    "backend": {
+      "services": {
+        "backends": "^2.1",
+        "sessions": "^2.1",
+        "storage": "^2.0",
+        "windows": "^2.0"
+      },
+      "version": "0.7.2",
+      "waits_for": "a later H7"
+    },
+    "chats": {
+      "version": "0.8.0",
+      "waits_for": "counter-signing"
+    },
+    "discord": {
+      "version": "0.8.1",
+      "waits_for": "counter-signing"
+    },
+    "dispatch": {
+      "version": "0.9.2",
+      "waits_for": "counter-signing"
+    },
+    "fork": {
+      "version": "0.8.0",
+      "waits_for": "counter-signing"
+    },
+    "git": {
+      "version": "0.10.1",
+      "waits_for": "counter-signing"
+    },
+    "groups": {
+      "services": {
+        "git": "^2.0",
+        "plugins": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0",
+        "storage": "^2.0",
+        "workspace": "^2.0"
+      },
+      "version": "0.5.2",
+      "waits_for": "a later H7"
+    },
+    "manager": {
+      "version": "0.14.0",
+      "waits_for": "counter-signing"
+    },
+    "models": {
+      "services": {
+        "backends": "^2.0",
+        "sessions": "^2.0"
+      },
+      "version": "0.5.3",
+      "waits_for": "a later H7"
+    },
+    "motion": {
+      "version": "0.7.0",
+      "waits_for": "counter-signing"
+    },
+    "notifications": {
+      "version": "0.8.1",
+      "waits_for": "counter-signing"
+    },
+    "saver": {
+      "version": "0.7.0",
+      "waits_for": "counter-signing"
+    },
+    "status": {
+      "version": "0.6.1",
+      "waits_for": "counter-signing"
+    },
+    "telemetry": {
+      "version": "0.4.1",
+      "waits_for": "counter-signing"
+    },
+    "themes": {
+      "version": "0.7.0",
+      "waits_for": "counter-signing"
+    },
+    "thinking": {
+      "services": {
+        "model": "^2.0",
+        "sessions": "^2.0",
+        "settings": "^2.0"
+      },
+      "version": "0.5.2",
+      "waits_for": "a later H7"
+    },
+    "usage": {
+      "version": "0.9.1",
+      "waits_for": "counter-signing"
+    },
+    "working": {
+      "version": "0.7.0",
+      "waits_for": "counter-signing"
+    },
+    "worktrees": {
+      "version": "0.9.2",
+      "waits_for": "counter-signing"
+    }
+  },
+  "plugins": {}
+}
