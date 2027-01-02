@@ -9,6 +9,7 @@ import {
   availableActions,
   type CapabilitySet,
   ChoiceList,
+  CLIENT_COMMANDS,
   type DecodedOption,
   isActionId,
   type ModelEntry,
@@ -5432,8 +5433,9 @@ export class App {
           if (ran.handled || ran.local) {
             // No turn started: Enter on an empty input goes on again.
             this.stopContinuing(session.session_id)
-            // /clear, /resume and /quit are this window's to do (contract spec 6.5).
-            if (ran.local) this.action(ran.local === "clear" ? "clear_screen" : ran.local)
+            // /clear, /resume, /settings and /quit are this window's to do (contract spec 6.5).
+            if (ran.local === "settings") this.runAction(CLIENT_COMMANDS.settings.action)
+            else if (ran.local) this.action(ran.local === "clear" ? "clear_screen" : ran.local)
             this.changed()
             return
           }

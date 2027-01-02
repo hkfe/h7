@@ -184,7 +184,7 @@ test("catalog: the / menu is the window's own commands the catalog does not list
   w.gw.set(CATALOG, "Catalog", "commands", [row("plan"), row("model", "builtin"), row("quit", "client")])
   await changedUntil(w.app, () => w!.app.commandList().some((c) => c.name === "plan"))
   type(w.app, "/")
-  expect(w.app.menu()!.map((c) => c.name)).toEqual(["clear", "resume", "plan", "model", "quit"])
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["clear", "resume", "settings", "plan", "model", "quit"])
   expect(w.app.menu()!.find((c) => c.name === "model")!.source).toBe("builtin")
 })
 

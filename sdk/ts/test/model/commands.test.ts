@@ -229,13 +229,13 @@ test("/model completes the thread provider's models, /backend the agents that ar
 test("names complete from the catalog: skills of the thread's provider only, thread commands only in a thread", async () => {
   const { router } = await setup()
   // The client commands this catalog lacks come first.
-  expect(lineOf(router.completions("/", THREAD))).toEqual(["/quit", "/resume", "/clear", "/help", "/mode ", "/model ", "/backend ", "/rename ", "/review", "/usage:usage"])
+  expect(lineOf(router.completions("/", THREAD))).toEqual(["/quit", "/resume", "/settings", "/clear", "/help", "/mode ", "/model ", "/backend ", "/rename ", "/review", "/usage:usage"])
   expect(router.completions("/re", THREAD).map((c) => [c.value, c.detail])).toEqual([
     ["resume", CLIENT_COMMANDS.resume.doc],
     ["rename", "Rename this chat"],
     ["review", "Review the diff"],
   ])
-  expect(lineOf(router.completions("/"))).toEqual(["/quit", "/resume", "/clear", "/help", "/rename ", "/usage:usage"])
+  expect(lineOf(router.completions("/"))).toEqual(["/quit", "/resume", "/settings", "/clear", "/help", "/rename ", "/usage:usage"])
 })
 
 test("the thread's provider is the agent it runs on, not a selection of another", () => {
@@ -254,7 +254,7 @@ test("an older catalog without client commands still completes them", () => {
   const r = newReplica()
   apply(r, [set(CATALOG, "Catalog", "commands", [commandBytes({ name: "help", source: "builtin" })])])
   const router = new CommandRouter({ run: async () => create(RunReplySchema) }, { send: async () => undefined, intents: { handle: () => create(CommandReplySchema) }, catalog: new Catalog(r) })
-  expect(lineOf(router.completions("/"))).toEqual(["/clear", "/quit", "/resume", "/help"])
+  expect(lineOf(router.completions("/"))).toEqual(["/clear", "/quit", "/resume", "/settings", "/help"])
 })
 
 test("a command written as a dict reads its usage, arg_option and flags", () => {
@@ -315,7 +315,7 @@ function argsRouter(complete?: Parameters<typeof pluginCompleter>[0]) {
 test("a hidden command is left out of completion; an alias completes as its command", () => {
   const { router } = argsRouter()
   expect(lineOf(router.completions("/"))).not.toContain("/secret")
-  expect(lineOf(router.completions("/se"))).toEqual([])
+  expect(lineOf(router.completions("/sec"))).toEqual([])
   expect(lineOf(router.completions("/r"))).toContain("/review ")
   expect(lineOf(router.completions("/rv"))).toEqual(["/rv "])
   expect(lineOf(router.completions("/rv x h7://you/laptop/thread/t"))).toEqual(["/rv x h7://you/laptop/thread/t1", "/rv x h7://you/laptop/thread/t2"])

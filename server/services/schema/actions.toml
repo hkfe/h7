@@ -208,3 +208,8 @@ action = "actions.recent_chats"
 label = "Quit"
 doc = "Close this window. The server keeps running."
 action = "actions.quit"
+
+[client_commands.settings]
+label = "Settings"
+doc = "Open the settings: H7's own and each plugin's."
+action = "actions.open_settings"
