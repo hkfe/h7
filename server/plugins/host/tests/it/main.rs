@@ -13,6 +13,7 @@ mod actor;
 mod api_levels;
 mod backends;
 mod catalog;
+mod context;
 mod derive;
 mod dev;
 mod first_use;
