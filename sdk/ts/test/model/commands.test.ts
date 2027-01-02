@@ -229,13 +229,13 @@ test("/model completes the thread provider's models, /backend the agents that ar
 test("names complete from the catalog: skills of the thread's provider only, thread commands only in a thread", async () => {
   const { router } = await setup()
   // The client commands this catalog lacks come first.
-  expect(lineOf(router.completions("/", THREAD))).toEqual(["/quit", "/resume", "/clear", "/help", "/mode ", "/model ", "/backend ", "/rename ", "/review", "/usage:usage"])
+  expect(lineOf(router.completions("/", THREAD))).toEqual(["/quit", "/resume", "/settings", "/clear", "/help", "/mode ", "/model ", "/backend ", "/rename ", "/review", "/usage:usage"])
   expect(router.completions("/re", THREAD).map((c) => [c.value, c.detail])).toEqual([
     ["resume", CLIENT_COMMANDS.resume.doc],
     ["rename", "Rename this chat"],
     ["review", "Review the diff"],
   ])
-  expect(lineOf(router.completions("/"))).toEqual(["/quit", "/resume", "/clear", "/help", "/rename ", "/usage:usage"])
+  expect(lineOf(router.completions("/"))).toEqual(["/quit", "/resume", "/settings", "/clear", "/help", "/rename ", "/usage:usage"])
 })
 
 test("the thread's provider is the agent it runs on, not a selection of another", () => {

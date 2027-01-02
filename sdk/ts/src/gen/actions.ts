@@ -43,6 +43,7 @@ export const CLIENT_COMMANDS = {
   "clear": { service: "actions", label: "New chat", doc: "Start a new chat in this thread's folder, in this window.", action: "actions.new_chat" },
   "quit": { service: "actions", label: "Quit", doc: "Close this window. The server keeps running.", action: "actions.quit" },
   "resume": { service: "actions", label: "Resume a chat", doc: "Open the recent chats in this window.", action: "actions.recent_chats" },
+  "settings": { service: "actions", label: "Settings", doc: "Open the settings: H7's own and each plugin's, for this chat or everywhere.", action: "actions.open_settings" },
 } as const satisfies Record<string, { service: string; label: string; doc: string; action: ActionId }>;
 
 export type ClientCommand = keyof typeof CLIENT_COMMANDS;

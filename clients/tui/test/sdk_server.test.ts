@@ -481,7 +481,7 @@ test("a command's reply goes to the surface; /clear, /resume and /quit are the w
   })
   const run = (name: string, args = "") => server.request({ type: "command.run", session_id: T1, cwd: "/w", name, args })
   expect(await run("version")).toEqual({ handled: true })
-  for (const name of ["clear", "resume", "quit"] as const) expect(await run(name)).toEqual({ handled: false, local: name })
+  for (const name of ["clear", "resume", "quit", "settings"] as const) expect(await run(name)).toEqual({ handled: false, local: name })
   expect(await run("review", "parser")).toEqual({ handled: false, send: "review the parser" })
   expect(await run("nope", "x")).toEqual({ handled: false, send: "/nope x" })
   // The window's own commands never reach the server.
@@ -500,10 +500,10 @@ test("/rename, /pin, /fork and the agent commands go to commands.run with their 
 
 test("the window lists its own commands for the menu only while the catalog does not", async () => {
   const { gw, server } = await setup()
-  expect(server.localCommands().map((c) => [c.name, c.source])).toEqual([["clear", "client"], ["quit", "client"], ["resume", "client"]])
+  expect(server.localCommands().map((c) => [c.name, c.source])).toEqual([["clear", "client"], ["quit", "client"], ["resume", "client"], ["settings", "client"]])
   const clear = toBinary(CommandSchema, create(CommandSchema, { name: "clear", description: "New chat", source: "client" }))
   gw.set(`${NODE}/catalog/main`, "Catalog", "commands", [clear])
-  await waitFor(() => server.localCommands().length === 2, "clear in the catalog")
+  await waitFor(() => server.localCommands().length === 3, "clear in the catalog")
 })
 
 test("a plugin command's argument completes through plugin.complete at its plugin", async () => {

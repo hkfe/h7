@@ -246,12 +246,13 @@ async fn the_client_commands_come_first_and_keep_their_names() {
             ("clear", "client"),
             ("quit", "client"),
             ("resume", "client"),
+            ("settings", "client"),
             ("help", "builtin"),
             ("clear:clear", "plugin:clear"),
             ("tidy", "plugin:clear"),
         ]
     );
-    for c in &merged.commands[..3] {
+    for c in &merged.commands[..4] {
         assert!(!c.description.is_empty(), "{}", c.name);
     }
     assert_eq!(
@@ -1414,6 +1415,7 @@ async fn a_name_goes_by_precedence_and_each_loser_keeps_a_prefixed_name() {
             ("clear", "client", None),
             ("quit", "client", None),
             ("resume", "client", None),
+            ("settings", "client", None),
             ("help", "builtin", None),
             ("version", "builtin", None),
             ("usage", "plugin:usage", None),

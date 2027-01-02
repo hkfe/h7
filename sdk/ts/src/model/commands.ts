@@ -1,6 +1,6 @@
 // Command routing (contract spec 6.5): one router in the SDK, one resolver
 // on the server. A line that is not a command goes to the thread. A
-// client-local command (CLIENT_COMMANDS: /clear, /resume, /quit) is the
+// client-local command (CLIENT_COMMANDS: /clear, /resume, /settings, /quit) is the
 // window's to do. Every other `/` line goes to `commands.run`, which picks
 // the winner when two sources offer a name: its intents go to the window's
 // IntentSurface, and `send_to_agent` sends the reply's message to the
