@@ -68,6 +68,8 @@ end)
 | `h:Hook(point, input)` | runs your handler for a hook point (`Hooks:On`) with the point's input and returns its verdict as your handler returns it: `"pass"`, `"ask"`, `{ Deny = reason }`. A fault fails with its code |
 | `h:Health()` | runs your `health()` (`src/health.luau`) and returns its items, each with the class H7 gives its `Code`: `{ Level, Text, Next, Code, Class }` |
 | `h:CallTool(name, input?, thread?)` | runs one of your tools (`Tools:Handle`) as the agent would and returns what the model reads and whether it is an error. A failure or a timeout is worded for the model, not raised |
+| `h:Search(source, query?, thread?)` | searches one of your context sources (`Context:Provide`) as a client or the agent would and returns its choices. A provider that fails gives none; one slower than 1 s fails with `h7/context_timeout` |
+| `h:Fetch(source, id, thread?)` | fetches one item from one of your context sources: `{ Source, Id, Kind, Title, Text, Truncated }`, its text cut at 64 KB |
 | `h:Stub(service, call, value or fn)` | how a fake service answers a call. See [Stubs](#stubs) |
 | `h:Emit(service, event, value)` | sends a service event to every subscriber. Returns how many subscribers it reached |
 | `h:Emit(thread, kind, body)` | appends an entry of log kind `kind` to `thread` (`thread/<id>`), which `Threads.Events` delivers typed, with its turn and backend. Returns its seq |

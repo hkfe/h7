@@ -1,5 +1,11 @@
 # git
 
+## 0.11.0
+
+- Provides two context sources: `@diff`, the staged and unstaged diff of the thread's folder, and `@branch`, where its branch stands with the latest commits. You pick them in the composer; the agent can search and fetch them too.
+- Runs `git` for them, so it now lists `git` next to `gh` under `exec`. H7 asks again on update.
+- The PR follower and its chip are unchanged.
+
 ## 0.10.1
 
 - Specs only: they run with H7's gates. Git reads in a workspace the spec gives, and a declined consent for `gh` is expected as a refusal again. No change in behaviour.

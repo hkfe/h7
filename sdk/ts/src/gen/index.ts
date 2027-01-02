@@ -12,6 +12,7 @@ export * as backends from "./backends.js";
 export * as catalog from "./catalog.js";
 export * as commands from "./commands.js";
 export * as config from "./config.js";
+export * as context from "./context.js";
 export * as debug from "./debug.js";
 export * as diagnostics from "./diagnostics.js";
 export * as exec from "./exec.js";

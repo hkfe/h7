@@ -16,6 +16,25 @@ feature/login ●3 ↑2
 The folder is the one the thread was created in. Outside a repository, or
 outside your workspaces, nothing shows. The status is read every 2 seconds.
 
+## Context: @diff and @branch
+
+The plugin provides two context sources. You pick one in the composer
+with `@diff:` or `@branch:`, and it goes with your next message as a
+chip. The agent can also search and fetch them itself when it needs to.
+
+- `diff`: the diff of the thread's folder. `all` is the staged and
+  unstaged changes together, against `HEAD`; `staged` and `unstaged` are
+  one side alone. Untracked files are not in it: the title says how many
+  there are.
+- `branch`: one item, `current`. It gives the branch, its upstream with
+  the commits to push and to pull, what changed, and the latest 20
+  commits.
+
+Both read the folder the thread was created in. Outside a repository, or
+outside your workspaces, a search finds nothing. H7 must let the plugin
+run `git`, in a workspace it may write to: without that, `diff` fails
+and `branch` says it could not read the upstream and the commits.
+
 ## Settings
 
 - `show_counts` (default true): `●3` for three changed files; off shows `●`

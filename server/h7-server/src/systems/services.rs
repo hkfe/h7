@@ -15,7 +15,9 @@
 //! runs plugin tools through the plugin host once it starts
 //! ([`PluginToolRunner`]; plugin API v3 14.1). The schedule service fires
 //! jobs on the wall clock from `start`; none fires until the plugin host
-//! attaches itself as the jobs' owners.
+//! attaches itself as the jobs' owners. The context service has no
+//! sources until the plugin host gives it its providers (plugin API v3
+//! 23.3).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -141,6 +143,9 @@ pub struct ServicesSystem {
     /// The tools service's runner: the plugins system gives it the plugin
     /// host's tool registry when the host starts.
     tool_runner: Arc<PluginToolRunner>,
+    /// The context service: the plugins system gives it the plugin host's
+    /// providers when the host starts.
+    context: Arc<h7_svc_context::Context>,
 }
 
 /// Tells the replicator, once there is one, of an append to a log that a
@@ -455,6 +460,12 @@ impl ServicesSystem {
         self.tool_runner.clone()
     }
 
+    /// The context service, for the plugins system to give the plugin
+    /// host's providers to.
+    pub fn context(&self) -> Arc<h7_svc_context::Context> {
+        self.context.clone()
+    }
+
     /// The schedule service, once `parts` built it: the plugins system
     /// attaches the plugin host to it and clears an uninstalled plugin's jobs.
     pub fn schedule(&self) -> Option<Arc<h7_svc_schedule::Schedule>> {
@@ -470,6 +481,7 @@ impl ServicesSystem {
         subs: Arc<Subscriptions>,
         shared: Option<&Shared>,
         tool_runner: Arc<PluginToolRunner>,
+        context: Arc<h7_svc_context::Context>,
     ) -> Result<Built, ServerError> {
         let store = at.store.clone();
         let tools_at = service_address(at.node, "tools")
@@ -596,6 +608,7 @@ impl ServicesSystem {
                     .with_subs(&subs),
             ),
             tools.clone(),
+            context,
             Arc::new(h7_svc_secrets::Secrets::new(
                 at.home.join(super::threads::SECRETS_FILE),
             )),
@@ -761,6 +774,7 @@ impl System for ServicesSystem {
             self.subs(),
             self.shared.as_ref(),
             self.tool_runner.clone(),
+            self.context.clone(),
         )?;
         if self.built.set(built).is_err() {
             return Err(ServerError::start("the services", Misuse::PartsTwice));

@@ -294,8 +294,9 @@ fn no_grant_holds_a_tool_no_plugin_may_hold() {
     let mut text = String::new();
     // Schedule is never listed: a job declares it.
     for g in (GRANTS.iter()).filter(|g| !g.local && g.key != "plugin" && g.key != "schedule") {
+        // Context's provide is never listed: a source declares it.
         let scopes: Vec<String> = (g.scopes.iter())
-            .filter(|s| s.grantable)
+            .filter(|s| s.grantable && !(g.key == "context" && s.name == "provide"))
             .map(|s| format!("\"{}\"", s.name))
             .collect();
         let scopes = if scopes.is_empty() {
@@ -316,6 +317,7 @@ fn no_grant_holds_a_tool_no_plugin_may_hold() {
         ));
     }
     text.push_str("[schedule.job]\nwhy = \"w\"\n");
+    text.push_str("[context.x]\ndoc = \"d\"\nmodel_doc = \"m\"\nkinds = [\"text\"]\n");
     let all = uses(&text);
     for tool in NEVER {
         assert!(!all.tools.contains(*tool), "{tool}");

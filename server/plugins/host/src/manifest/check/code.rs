@@ -40,7 +40,10 @@
 //!   `h7/check_handler_missing`; plugin API v3 8.4);
 //! - each `Schedule:On("<name>", fn)` and `Schedule:Set("<name>", ...)`
 //!   names a job the manifest declares as `[schedule.<name>]`, and each
-//!   declared job has a `Schedule:On` (a warning; plugin API v3 23.5).
+//!   declared job has a `Schedule:On` (a warning; plugin API v3 23.5);
+//! - each `Context:Provide("<source>", handlers)` names a source the
+//!   manifest declares as `[context.<source>]`, and each declared source
+//!   has a `Context:Provide` (plugin API v3 23.3).
 //!
 //! The lints read names and literals: a handle is a local assigned from
 //! `h7:GetService("<Name>")`. What they cannot see statically (a name built
@@ -85,6 +88,7 @@ enum Binding {
     Key,
     Tool,
     Job,
+    Source,
 }
 
 impl Binding {
@@ -94,6 +98,7 @@ impl Binding {
             Binding::Key => "keys",
             Binding::Tool => "tools",
             Binding::Job => "schedule",
+            Binding::Source => "context",
         }
     }
 
@@ -103,6 +108,7 @@ impl Binding {
             Binding::Key => "Input:Key",
             Binding::Tool => "Tools:Handle",
             Binding::Job => "Schedule:On",
+            Binding::Source => "Context:Provide",
         }
     }
 }
@@ -544,6 +550,18 @@ impl<'a> Lints<'a> {
             }
             return;
         }
+        // Context comes with the sources a plugin declares under
+        // [context], without [services] (plugin API v3 23.3).
+        if let Some(def) = crate::catalog::by_name(name)
+            && def.key == catalog::CONTEXT
+            && !self.m.context.is_empty()
+        {
+            f.closes.insert(end, Bound::Schema(def.key));
+            if let Some(local) = f.assigned(i) {
+                f.names.insert(local, Bound::Schema(def.key));
+            }
+            return;
+        }
         // Hooks is the runtime's own table: a plugin declares the points it
         // uses under [hooks], never the service.
         if name == HOOKS {
@@ -624,6 +642,11 @@ impl<'a> Lints<'a> {
         }
         if colon && key == catalog::SCHEDULE && member == "Set" {
             self.job_set(f, i);
+        }
+        // `Context:Provide("source", handlers)` serves a declared source
+        // (plugin API v3 23.3).
+        if colon && key == catalog::CONTEXT && member == "Provide" {
+            self.binding(f, i, Binding::Source, "Name");
         }
         let Some(info) = METHODS
             .iter()
@@ -915,10 +938,15 @@ impl<'a> Lints<'a> {
     }
 
     /// `Input:Command("name", run)`, `Input:Key("name", run)`,
-    /// `Tools:Handle("name", fn)`, or 0.5's `Input:Command({...})` or
+    /// `Tools:Handle("name", fn)`, `Schedule:On("name", fn)`,
+    /// `Context:Provide("name", handlers)`, or 0.5's `Input:Command({...})` or
     /// `Input:Map({...})`, whose name is the table's `field`.
     fn binding(&mut self, f: &File<'_>, i: usize, kind: Binding, field: &str) {
-        let table = f.first_table(i + 2);
+        // A source's handlers are a table, not its name.
+        let table = match kind {
+            Binding::Source => None,
+            _ => f.first_table(i + 2),
+        };
         let found = match table {
             Some(t) => f.field(t, field).flatten(),
             None => f.first_literal(i + 2, &[","]).map(String::from),
@@ -932,6 +960,7 @@ impl<'a> Lints<'a> {
             Binding::Key => self.m.keys.contains_key(&name),
             Binding::Tool => self.m.tools.contains_key(&name),
             Binding::Job => self.m.schedule.contains_key(&name),
+            Binding::Source => self.m.context.contains_key(&name),
         };
         if !declared {
             let message = format!(
@@ -1103,7 +1132,14 @@ impl<'a> Lints<'a> {
                 );
             }
         }
-        for kind in [Binding::Command, Binding::Key, Binding::Tool, Binding::Job] {
+        let kinds = [
+            Binding::Command,
+            Binding::Key,
+            Binding::Tool,
+            Binding::Job,
+            Binding::Source,
+        ];
+        for kind in kinds {
             if self.dynamic.contains(&kind) {
                 continue;
             }
@@ -1112,11 +1148,12 @@ impl<'a> Lints<'a> {
                 Binding::Key => m.keys.keys().cloned().collect(),
                 Binding::Tool => m.tools.keys().cloned().collect(),
                 Binding::Job => m.schedule.keys().cloned().collect(),
+                Binding::Source => m.context.keys().cloned().collect(),
             };
             let registered = self.registered.get(&kind).cloned().unwrap_or_default();
-            // A command, key or tool with no handler does nothing when
-            // the person or the agent uses it. A job with none does nothing
-            // when it comes due, which the plugin's log says.
+            // A command, key, tool or source with no handler does nothing
+            // when the person or the agent uses it. A job with none does
+            // nothing when it comes due, which the plugin's log says.
             let level = match kind {
                 Binding::Job => Severity::Warn,
                 _ => Severity::Error,
@@ -1221,6 +1258,13 @@ fn held_tools(m: &Manifest) -> BTreeMap<String, BTreeSet<String>> {
     if !m.schedule.is_empty() {
         let tool = format!("{}:{}", catalog::SCHEDULE, catalog::JOBS);
         out.insert(catalog::SCHEDULE.to_string(), BTreeSet::from([tool]));
+    }
+    // A `[context.<source>]` grants `context:provide` (plugin API v3 23.3).
+    if !m.context.is_empty() {
+        let tool = format!("{}:{}", catalog::CONTEXT, catalog::PROVIDE);
+        out.entry(catalog::CONTEXT.to_string())
+            .or_default()
+            .insert(tool);
     }
     out
 }

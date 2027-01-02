@@ -165,6 +165,7 @@ fn blank(name: String) -> Manifest {
         tools: BTreeMap::new(),
         hooks: BTreeMap::new(),
         schedule: BTreeMap::new(),
+        context: BTreeMap::new(),
         provides: BTreeMap::new(),
         uses: BTreeMap::new(),
         settings: Vec::new(),

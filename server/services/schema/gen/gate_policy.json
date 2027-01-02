@@ -474,6 +474,67 @@
         }
       }
     },
+    "context.fetch": {
+      "tool": "context:read",
+      "stream": false,
+      "request": "h7.svc.context.FetchRequest",
+      "args": {
+        "thread": {
+          "n": 1,
+          "type": "address",
+          "secret": false
+        },
+        "source": {
+          "n": 2,
+          "type": "string",
+          "secret": false
+        },
+        "id": {
+          "n": 3,
+          "type": "string",
+          "secret": false
+        }
+      }
+    },
+    "context.search": {
+      "tool": "context:read",
+      "stream": false,
+      "request": "h7.svc.context.SearchRequest",
+      "args": {
+        "thread": {
+          "n": 1,
+          "type": "address",
+          "secret": false
+        },
+        "source": {
+          "n": 2,
+          "type": "string",
+          "secret": false
+        },
+        "query": {
+          "n": 3,
+          "type": "string",
+          "secret": false
+        },
+        "limit": {
+          "n": 4,
+          "type": "u32?",
+          "secret": false
+        }
+      }
+    },
+    "context.sources": {
+      "tool": "context:read",
+      "stream": false,
+      "request": "h7.svc.context.SourcesRequest",
+      "args": {
+        "thread": {
+          "n": 1,
+          "type": "address",
+          "secret": false
+        }
+      }
+    },
     "debug.clients": {
       "tool": "debug:tap",
       "stream": false,

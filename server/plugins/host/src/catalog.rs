@@ -171,7 +171,8 @@ pub fn uses(m: &Manifest, grants: &'static [ServiceGrant]) -> Result<Uses, UseEr
 /// scope (`hooks:check`), as a program adds `exec:<program>` (plugin API
 /// v3 8.4); a `hooks` entry under `[services]` is refused. A
 /// `[schedule.<name>]` adds the Schedule service, `schedule:jobs` and
-/// `schedule:subscribe` (plugin API v3 23.5).
+/// `schedule:subscribe` (plugin API v3 23.5). A `[context.<source>]` adds
+/// the Context service and `context:provide` (plugin API v3 23.3).
 pub fn uses_for(
     m: &Manifest,
     grants: &'static [ServiceGrant],
@@ -244,8 +245,28 @@ pub fn uses_for(
             out.tools.insert(format!("{SCHEDULE}:subscribe"));
         }
     }
+    if !m.context.is_empty() {
+        let no_such = || UseError::NoSuchService {
+            key: CONTEXT.to_string(),
+        };
+        let grant = (grants.iter())
+            .find(|g| g.key == CONTEXT)
+            .ok_or_else(no_such)?;
+        let scope = grant.scope(PROVIDE).ok_or_else(no_such)?;
+        let def = by_key(CONTEXT).ok_or_else(no_such)?;
+        out.names.insert(def.name.to_string());
+        out.tools.insert(format!("{CONTEXT}:{}", scope.name));
+        if out.forced.is_none() && scope.eager {
+            out.forced = Some((def.name, scope.name));
+        }
+    }
     Ok(out)
 }
+
+/// The `[services]` key of the context service, and the scope a
+/// `[context.<source>]` grants (plugin API v3 23.3).
+pub const CONTEXT: &str = "context";
+pub const PROVIDE: &str = "provide";
 
 /// The `[services]` key of the schedule service, and the scope a
 /// `[schedule.<name>]` grants (plugin API v3 23.5).
@@ -290,12 +311,15 @@ fn hook_scope(
 
 /// The reason the person is shown for holding `tool`: its service's
 /// `why`, for a hook scope (`hooks:check`) the `why` of the first
-/// `[hooks.<point>]` that needs it, and for `schedule:jobs` the `why` of
-/// the first job.
+/// `[hooks.<point>]` that needs it, for `schedule:jobs` the `why` of the
+/// first job, and for `context:provide` the `doc` of the first source.
 pub fn why_of(m: &Manifest, tool: &str) -> Option<String> {
-    let (key, _) = tool.split_once(':')?;
+    let (key, scope) = tool.split_once(':')?;
     if key == SCHEDULE {
         return m.schedule.values().next().map(|d| d.why.clone());
+    }
+    if key == CONTEXT && scope == PROVIDE {
+        return m.context.values().next().map(|d| d.doc.clone());
     }
     if key != HOOKS {
         return m.services.get(key).and_then(|s| s.why.clone());
