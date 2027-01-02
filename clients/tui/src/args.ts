@@ -21,7 +21,7 @@ Usage: h7 [--resume [ID] | --continue]
        h7 stop [--when-idle]
        h7 plugin <list|install|update|pin|unpin|rollback|remove|reload|log|health|search|info|dev|fork> ...
        h7 update [--check | --rollback] [--channel NAME | --pr N] [--path]
-       h7 bug [--list] [--crash ID] [--with-log] [--out FILE] [--issue]
+       h7 bug [--list] [--crash ID] [--with-log] [--out FILE] [--issue | --public [--title T] [--yes]]
        h7 account <add|login|status|list|rename|default|folder|main|agreed|remove> ...
        h7 explain CODE | --list [OWNER | AREA] [--json]
        h7 debug [state | clients | view FILE | stats FILE | chrome FILE] [filters] [--out FILE]
@@ -33,6 +33,7 @@ Usage: h7 [--resume [ID] | --continue]
   plugin          Find, install, update and remove plugins, or run one from a folder (h7 plugin help)
   update          Update H7 (from its clone, or from GitHub releases); h7 update -h
   bug             Write a scrubbed bug report to a file you can read; nothing is sent
+                  (--public: then file its short sections as a public issue on hkfe/h7)
   account         Stay signed in to several accounts of a provider (h7 account help)
   explain         Say what an error code means and what to do about it
   debug           Watch what the H7 server does, live (h7 debug --help)
