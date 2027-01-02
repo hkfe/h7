@@ -1,5 +1,9 @@
 # dispatch
 
+## 0.9.4
+
+- No longer a default plugin: a new H7 does not install it. It files issues on hkfe/h7 and runs its agent with `bypassPermissions`, a tool for H7's maintainers. `h7 plugin install dispatch` adds it; a copy you already have stays installed.
+
 ## 0.9.3
 
 - Runs `gh` in the clone's folder. H7 0.6 runs a program only in a folder of a workspace, so every `gh` call (filing the issue, reading the default branch, finding the pull request) was refused and `/dispatch` could not file anything.
