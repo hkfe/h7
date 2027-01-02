@@ -2,9 +2,9 @@
 
 # Plugins
 
-The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health and trust cards, and add dev folders.
+The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health and trust cards, end an agent-written plugin's probation, and add dev folders.
 
-Version 1.14.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.14"`, then get it with `local Plugins = h7:GetService("Plugins")`.
+Version 1.15.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.15"`, then get it with `local Plugins = h7:GetService("Plugins")`.
 
 Its types are in `devtools/docs/types/services/Plugins.d.luau` in the repo.
 
@@ -16,7 +16,7 @@ A plugin that declares this service gets its basic scopes, and any other it list
 |---|---|---|---|---|---|
 | `plugins:dev` | Load plugins from folders for the life of the server (h7 plugin dev). Only the command line of your own computer holds it. | never | none | - | `plugins.dev_add`, `plugins.dev_remove` |
 | `plugins:hooks` | Run plugins' hook chains. Only the thread actor holds it. | never | none | - | `plugins.run_hook` |
-| `plugins:manage` | Reload, install, update and remove plugins. Only your own windows hold it. | never | none | - | `plugins.install`, `plugins.pin`, `plugins.read_only`, `plugins.reload`, `plugins.remove`, `plugins.rollback`, `plugins.unpin`, `plugins.update` |
+| `plugins:manage` | Reload, install, update and remove plugins. Only your own windows hold it. | never | none | - | `plugins.install`, `plugins.keep`, `plugins.pin`, `plugins.read_only`, `plugins.reload`, `plugins.remove`, `plugins.rollback`, `plugins.unpin`, `plugins.update` |
 | `plugins:read` | See the plugins and their logs. | basic | none | - | `plugins.health`, `plugins.list`, `plugins.log` |
 
 ## Calls
@@ -29,6 +29,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 | `DevRemove(dir: string)` | `Future<string>` | `plugins:dev`, isolation up to I1 | - |
 | `Health(name: string?)` | `Future<{ PluginsPluginInfo }>` | `plugins:read` | `h7/plugin_unknown` |
 | `Install(name: string, version: string?)` | `Future<string>` | `plugins:manage`, isolation up to I1 | `h7/plugin_install`, `h7/plugin_declined`, `h7/plugin_incompatible` |
+| `Keep(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown` |
 | `List()` | `Future<{ PluginsPluginInfo }>` | `plugins:read` | - |
 | `Log(name: string, peek: boolean)` | `Future<{ PluginsLogLine }>` | `plugins:read` | `h7/plugin_unknown` |
 | `Pin(name: string, version: string?)` | `Future<string>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown`, `h7/plugin_install` |
@@ -56,6 +57,10 @@ Runs health() now on one running plugin, or on every running plugin when name is
 ### Install
 
 Installs a plugin from the registry, after the person agrees.
+
+### Keep
+
+Ends an agent-written plugin's probation (plugin API v3 17.5): the person keeps it. Its later install requests may skip the dry run; each agent edit still needs the person's yes, and its card still says agent-written.
 
 ### List
 
