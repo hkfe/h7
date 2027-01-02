@@ -46,6 +46,7 @@ mod serve;
 mod services;
 mod stop;
 mod systems;
+mod team_packs;
 mod thread_calls;
 mod threads;
 mod wiredump;

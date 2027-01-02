@@ -55,7 +55,7 @@ use crate::backends::Shipped;
 use crate::books::{Books, PluginNotices};
 use crate::catalog;
 use crate::consent::Scope;
-use crate::folders::{self, PACK_WAIT};
+use crate::folders::{self, ItemKind, PACK_WAIT};
 use crate::grant_diff::Held;
 use crate::health::Failures;
 use crate::listing::{Listing, listing};
@@ -258,6 +258,9 @@ pub(crate) struct HostState {
     pub packs: Packs,
     /// The folder setting problems already shown, so each shows once.
     pub folder_notes: Mutex<BTreeSet<String>>,
+    /// The team pack plugins installing now, by name: a thread opened
+    /// meanwhile does not start a second install.
+    pub pack_installs: Mutex<BTreeSet<String>>,
     /// `svc/plugins`' context once it started: first-use prompts open in
     /// its log (`first_use`).
     pub svc_ctx: Mutex<Option<Ctx>>,
@@ -759,6 +762,7 @@ impl PluginHost {
             asks: Arc::default(),
             packs: Arc::default(),
             folder_notes: Mutex::default(),
+            pack_installs: Mutex::default(),
             svc_ctx: Mutex::default(),
             waking: Mutex::default(),
             opening: Mutex::default(),
@@ -1262,6 +1266,8 @@ impl PluginHost {
             message,
             if line.starts_with("the thread sets") {
                 "set the chat's value again, or reset it"
+            } else if line.contains(".h7/plugins.lock") {
+                "ask the repo to fix .h7/plugins.lock, or install the plugin by hand"
             } else {
                 "fix the value in the folder's .h7/config.toml"
             },
@@ -1271,7 +1277,8 @@ impl PluginHost {
     /// Shows the refused values among `items`, never the value itself. A
     /// value for a plugin that is not installed is not a problem: it waits.
     fn note_refused(&self, root: &Path, items: &[folders::Item]) {
-        for it in items.iter().filter(|it| it.refused.is_some()) {
+        let settings = items.iter().filter(|it| it.kind == ItemKind::Setting);
+        for it in settings.filter(|it| it.refused.is_some()) {
             let installed = read(&self.0.shared.specs).contains_key(&it.plugin);
             let setting = self.setting_of(&it.plugin, &it.key);
             let Some(why) = folders::quiet_refusal(&it.id, &it.value, setting.as_ref()) else {
@@ -1283,6 +1290,26 @@ impl PluginHost {
             } else if !it.id.contains('/') {
                 self.note_folder(None, &format!("{}: {line}", root.display()));
             }
+        }
+        // A team pack's plugin or rule that is never used (spec 17.7). One
+        // already in place is not a problem.
+        let pack = items.iter().filter(|it| it.kind != ItemKind::Setting);
+        for it in pack.filter(|it| !it.in_place) {
+            let Some(why) = &it.refused else {
+                continue;
+            };
+            let line = if it.kind == ItemKind::Plugin {
+                format!(
+                    ".h7/plugins.lock names {}, which is not installed: {why}",
+                    it.key
+                )
+            } else {
+                format!(
+                    ".h7/config.toml has the rule {}, which is not used: {why}",
+                    folders::label_of(it)
+                )
+            };
+            self.note_folder(None, &format!("{}: {line}", root.display()));
         }
     }
 
@@ -1297,9 +1324,27 @@ impl PluginHost {
             .cloned()
     }
 
+    /// What is installed of a team pack's plugin `name` (spec 17.7), given
+    /// the lock `installed`.
+    fn have(&self, name: &str, installed: Option<&lockfile::Lock>) -> crate::packs::Have {
+        use crate::packs::Have;
+        if self
+            .spec(name)
+            .is_some_and(|spec| spec.origin == Origin::Dev)
+        {
+            return Have::Own;
+        }
+        match installed.and_then(|l| l.plugins.get(name)) {
+            Some(e) => Have::Registry(e.version.clone()),
+            None if lockfile::plugins_dir(&self.0.home).join(name).exists() => Have::Own,
+            None => Have::None,
+        }
+    }
+
     /// Opens the pack view for `folder` at `root` when its file proposes
-    /// values the person has not answered and one of them could apply.
-    /// Only the values that changed since the last answer are listed.
+    /// values the person has not answered and one of them could apply:
+    /// settings, and a team pack's plugins and rules (spec 17.7). Only the
+    /// values that changed since the last answer are listed.
     async fn ask_pack(&self, root: &Path, folder: &Folder, caller: Option<String>) {
         let s = &self.0;
         let p = &folder.proposal;
@@ -1310,7 +1355,37 @@ impl PluginHost {
             return;
         }
         let setting = |plugin: &str, key: &str| self.setting_of(plugin, key);
-        let items = folders::review(p, folder.answered.as_ref(), &setting);
+        let mut items = folders::review(p, folder.answered.as_ref(), &setting);
+        if !p.pack.is_empty() {
+            let home = s.home.clone();
+            let installed = tokio::task::spawn_blocking(move || lockfile::read(&home).ok())
+                .await
+                .ok()
+                .flatten();
+            let have = |name: &str| self.have(name, installed.as_ref());
+            let mut pack = crate::packs::review(p, folder.answered.as_ref(), &have);
+            for it in pack.iter_mut().filter(|it| it.kind == ItemKind::Plugin) {
+                self.with_card(it, installed.as_ref());
+            }
+            items.extend(pack);
+            // An accepted plugin not in place at the pack's version installs
+            // now, so one that did not install before is tried again.
+            let missing: Vec<crate::packs::PackPlugin> =
+                crate::packs::accepted_plugins(p, folder.answered.as_ref())
+                    .into_iter()
+                    .filter(|pp| match have(&pp.name) {
+                        crate::packs::Have::None => true,
+                        crate::packs::Have::Registry(v) => v != pp.version.to_string(),
+                        crate::packs::Have::Own => false,
+                    })
+                    .collect();
+            if !missing.is_empty() {
+                // Off this call: each install asks through a prompt this
+                // service answers.
+                let (host, root) = (self.clone(), root.to_path_buf());
+                tokio::spawn(async move { host.install_pack(&root, missing).await });
+            }
+        }
         if !folders::worth_asking(&items) {
             // Nothing the person could accept (a value went, or only
             // refused ones changed): show why, and note the new file. A
@@ -1341,13 +1416,22 @@ impl PluginHost {
         let Ok(addr) = s.svc.child("prompt", &id) else {
             return;
         };
+        let team = items.iter().any(|it| it.kind != ItemKind::Setting);
+        let question = if team {
+            format!(
+                "{} proposes a team pack. Accept the parts H7 should use; nothing installs or applies until you do.",
+                root.display()
+            )
+        } else {
+            format!(
+                "{} sets these for its folder. Accept the ones H7 should use.",
+                root.display()
+            )
+        };
         let ask = i::Ask {
             prompt: addr.to_string(),
             form: i::AskForm::Multi as i32,
-            question: format!(
-                "{} sets these for its folder. Accept the ones H7 should use.",
-                root.display()
-            ),
+            question,
             choices: items
                 .iter()
                 .map(|it| i::AskChoice {
@@ -1448,8 +1532,114 @@ impl PluginHost {
         if !matches!(saved, Ok(Ok(()))) {
             tracing::warn!(folder = %root.display(), "{} was not saved", folders::TRUST_FILE);
         }
+        // The folder read again starts the install of each pack plugin
+        // accepted now (spec 17.7), through the normal path.
         self.folder_changed(&root).await;
         true
+    }
+
+    /// Installs the team pack plugins the person accepted for the folder at
+    /// `root` (spec 17.7), one by one, through the normal install path with
+    /// its consent and trust card. A no at that consent is kept as declined,
+    /// so the plugin is not asked about again while the pack holds it so. A
+    /// plugin that does not install for another reason is shown once, with
+    /// why, and tried again the next time the folder is read.
+    async fn install_pack(&self, root: &Path, plugins: Vec<crate::packs::PackPlugin>) {
+        let s = &self.0;
+        let Some(consent) = crate::service::prompt_consent(s) else {
+            tracing::info!(folder = %root.display(), "the pack's plugins wait: the plugins service has not started");
+            return;
+        };
+        let plugins: Vec<crate::packs::PackPlugin> = {
+            let mut busy = lock(&s.pack_installs);
+            (plugins.into_iter())
+                .filter(|pp| busy.insert(pp.name.clone()))
+                .collect()
+        };
+        for pp in &plugins {
+            let done = s
+                .installer
+                .install_build(&pp.name, &pp.version, &pp.sha256, &consent)
+                .await;
+            match done {
+                Ok(done) => {
+                    let names: Vec<String> = done.into_iter().map(|(n, _)| n).collect();
+                    self.adopt(&names).await;
+                }
+                // The person said no at the install's own consent, or did
+                // not answer it.
+                Err(InstallError::Declined { .. }) => self.decline_pack(root, &pp.name).await,
+                Err(e) => {
+                    if let InstallError::Partial { installed, .. } = &e {
+                        self.adopt(installed).await;
+                    }
+                    let line = format!(
+                        "{}: the team pack's {} was not installed: {e}",
+                        root.display(),
+                        pp.name
+                    );
+                    self.note_pack(&line, e.code());
+                }
+            }
+        }
+        let mut busy = lock(&s.pack_installs);
+        for pp in &plugins {
+            busy.remove(&pp.name);
+        }
+    }
+
+    /// Keeps the team pack plugin `name` of the folder at `root` as
+    /// declined: the person said no at its install.
+    async fn decline_pack(&self, root: &Path, name: &str) {
+        let id = format!("{}{name}", crate::packs::PLUGIN_ID);
+        let (home, r) = (self.0.home.clone(), root.to_path_buf());
+        let saved = tokio::task::spawn_blocking(move || {
+            let mut trust = folders::Trust::load(&home);
+            trust.decline(&r, &id);
+            trust.save(&home)
+        })
+        .await;
+        if !matches!(saved, Ok(Ok(()))) {
+            tracing::warn!(folder = %root.display(), "{} was not saved", folders::TRUST_FILE);
+        }
+    }
+
+    /// Adds the trust card of the installed copy to a team pack plugin's
+    /// line (spec 17.7). A plugin not installed yet shows its card at its
+    /// install's consent, as any install does.
+    fn with_card(&self, it: &mut folders::Item, installed: Option<&lockfile::Lock>) {
+        let Some(spec) = self.spec(&it.key) else {
+            return;
+        };
+        if spec.origin == Origin::Dev {
+            return;
+        }
+        let lines: Vec<String> = (self.0.card(&spec, installed).lines().into_iter())
+            .map(|(title, words)| format!("{title}: {words}"))
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        let card = format!("Card of {}: {}", spec.manifest.version, lines.join(". "));
+        it.note = Some(match it.note.take() {
+            Some(note) => format!("{note}. {card}"),
+            None => card,
+        });
+    }
+
+    /// Shows a team pack plugin that did not install once, under the
+    /// install's code.
+    fn note_pack(&self, line: &str, code: Code) {
+        let s = &self.0;
+        if !lock(&s.folder_notes).insert(line.to_string()) {
+            return;
+        }
+        s.shared.notices.notice(Notice::new(
+            code.as_str(),
+            s.svc.clone(),
+            line.to_string(),
+            "install it by hand with h7 plugin install, or ask the repo to fix .h7/plugins.lock",
+        ));
     }
 
     /// `name`'s last log lines. A stopped plugin is revived (spec 7.4): a

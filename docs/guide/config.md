@@ -18,7 +18,7 @@ H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in `H7_HOME`:
 | `server.lock` | held by the running server |
 | `logs/server.log` | the server's log ([Debugging](debugging.md)) |
 | `plugins/` | your installed plugins and their `lock.json` |
-| `trusted-folders.toml` | what you accepted of each repo's `.h7/config.toml` `[settings]` ([Settings](settings.md)) |
+| `trusted-folders.toml` | what you accepted of each repo's `.h7/config.toml` `[settings]` ([Settings](settings.md)) and team pack ([Team packs](team-packs.md)) |
 
 Each H7 home has its own server, so a second home is a second, separate H7:
 
@@ -187,10 +187,14 @@ the repo:
 | `[git]` | `coauthor = false` turns the co-author line off | no |
 | `[keys]` | `[]` unbinds a key; nothing else | no |
 | `[settings]` | sets plugin settings for the folder | yes, once per change ([Settings](settings.md)) |
+| `[approvals]` | deny and ask rules for the folder | yes, once per change ([Team packs](team-packs.md)) |
+
+A repo's `.h7/plugins.lock` lists plugins for it at fixed versions; H7
+installs them only once you accept them ([Team packs](team-packs.md)).
 
 `[git]` and `[keys]` can only turn something off, so they apply at once.
-`[settings]` can change what a plugin does, so it applies only after you
-accept it.
+`[settings]` and `[approvals]` can change what a plugin or a chat does,
+so they apply only after you accept them.
 
 ## Experimental Codex sessions
 
