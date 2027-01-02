@@ -228,6 +228,15 @@ impl GateTool {
     }
 }
 
+/// The MCP endpoint writes `text` as an info notice in the thread's
+/// conversation: an H7 core tool's record, such as an agent-written
+/// plugin the person installed (plugin API v3 17.5). The thread answers
+/// `ThreadReply::Accepted`. Not a [`ThreadMsg`]: the server admits it only
+/// from its MCP endpoint.
+pub struct TellThread {
+    pub text: String,
+}
+
 /// The gate's decision on a [`GateTool`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gated {

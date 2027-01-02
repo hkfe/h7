@@ -69,6 +69,8 @@ fn a_new_resumed_or_forked_thread_gets_the_endpoint() {
     let want = json!({
         "mcp_servers.h7.url": "http://127.0.0.1:4000/mcp/k1",
         "mcp_servers.h7.bearer_token_env_var": MCP_TOKEN_ENV,
+        // An install request waits on the person far past Codex's 60 s.
+        "mcp_servers.h7.tool_timeout_sec": 1800,
     });
     let fresh = with_mcp();
     let mut resumed = with_mcp();

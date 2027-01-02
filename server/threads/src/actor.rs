@@ -43,7 +43,9 @@ use crate::facts::{RecordFacts, SchemaFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
 use crate::hooks::{HookChains, NoChains, Sending};
 use crate::kinds::thread as tk;
-use crate::msg::{CreateThread, ForkOf, GateTool, Gated, Say, ThreadKind, ThreadMsg, ThreadReply};
+use crate::msg::{
+    CreateThread, ForkOf, GateTool, Gated, Say, TellThread, ThreadKind, ThreadMsg, ThreadReply,
+};
 use crate::route::{NoFollower, Route, RouteFollower};
 use crate::seed;
 use crate::session::{
@@ -2214,6 +2216,12 @@ impl ThreadActor {
             }
             // The call ran: a later request is another call.
             EventBody::ToolResult { id, .. } => self.decided.end(&id),
+            // A backend that asks only about some calls still shows each
+            // one: the agent-written plugins it may change are marked
+            // (plugin API v3 17.5).
+            EventBody::ToolCall { name, input, .. } => {
+                self.deps.tools.will_run(&self.me, &name, &input);
+            }
             _ => {}
         }
         Ok(())
@@ -2393,6 +2401,20 @@ impl ThreadActor {
                 let reply = self.gate_tool(ctx, call).await?;
                 if letter.kind == Kind::Call
                     && let Err(e) = ctx.reply(&letter, Body::local(reply))
+                {
+                    tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
+                }
+                return Ok(());
+            }
+            Err(body) => body,
+        };
+        // The MCP endpoint's record of a core tool (an agent plugin the
+        // person installed): a notice in the conversation.
+        let body = match body.take::<TellThread>() {
+            Ok(TellThread { text }) => {
+                self.tell(ctx, text).await?;
+                if letter.kind == Kind::Call
+                    && let Err(e) = ctx.reply(&letter, Body::local(ThreadReply::Accepted))
                 {
                     tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
                 }

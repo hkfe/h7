@@ -422,6 +422,14 @@ impl ThreadActor {
         agent: Option<String>,
         body: EventBody,
     ) -> Result<(), ActorFault> {
+        // The call may change an agent-written plugin: it is marked
+        // before anything answers, a stopping session's pass too (plugin
+        // API v3 17.5).
+        if let EventBody::ApprovalNeeded { tool, input, .. }
+        | EventBody::ToolPrecheck { tool, input, .. } = &body
+        {
+            self.deps.tools.will_run(&self.me, tool, input);
+        }
         if self.cooling || self.summarizing {
             // The session is stopping: a prompt would only be cancelled a
             // moment later (and flash on every client), so answer now. A

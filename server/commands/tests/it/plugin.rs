@@ -13,9 +13,10 @@ use h7_services_api::pb::catalog::{Conflict, ConflictKind};
 use h7_services_api::pb::commands::{Action, RunRequest};
 use h7_services_api::pb::intents::{IntentKind, Outcome, ViewKind};
 use h7_services_api::pb::plugins::{
-    HealthItem, HealthReply, HealthRequest, InstallReply, InstallRequest, LogLine, LogReply,
-    LogRequest, PinReply, PinRequest, PluginInfo, Refusal, ReloadReply, ReloadRequest, RemoveReply,
-    RemoveRequest, RollbackReply, RollbackRequest, UnpinRequest, UpdateReply, UpdateRequest,
+    HealthItem, HealthReply, HealthRequest, InstallReply, InstallRequest, KeepRequest, LogLine,
+    LogReply, LogRequest, PinReply, PinRequest, PluginInfo, Refusal, ReloadReply, ReloadRequest,
+    RemoveReply, RemoveRequest, RollbackReply, RollbackRequest, UnpinRequest, UpdateReply,
+    UpdateRequest,
 };
 use h7_services_api::rt::{BoxFuture, ServiceError};
 use prost::Message;
@@ -211,6 +212,10 @@ fn words_parse() {
         parse_words(&["rollback", "git"]),
         Ok(PluginVerb::Rollback("git".into()))
     );
+    assert_eq!(
+        parse_words(&["keep", "notes"]),
+        Ok(PluginVerb::Keep("notes".into()))
+    );
     for bad in [
         &["reload"][..],
         &["install"],
@@ -219,6 +224,8 @@ fn words_parse() {
         &["unpin", "git", "1.2.0"],
         &["rollback"],
         &["rollback", "git", "1.0.0"],
+        &["keep"],
+        &["keep", "notes", "now"],
         &["log"],
         &["log", "m", "x"],
         &["log", "m", "0"],
@@ -424,6 +431,24 @@ async fn rollback_is_one_plugins_call() {
     assert_eq!(
         RollbackRequest::decode(calls[0].2.as_slice()).unwrap(),
         RollbackRequest { name: "git".into() }
+    );
+}
+
+/// `/plugin keep` ends an agent-written plugin's probation (plugin API
+/// v3 17.5): one plugins call.
+#[tokio::test]
+async fn keep_is_one_plugins_call() {
+    let s = Script::default();
+    let done = svc().run_line(req("/plugin keep notes"), &s).await.unwrap();
+    assert!(done.text.starts_with("notes kept"), "{}", done.text);
+    let calls = s.calls.lock().unwrap();
+    let methods: Vec<&str> = calls.iter().map(|(_, m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["keep"]);
+    assert_eq!(
+        KeepRequest::decode(calls[0].2.as_slice()).unwrap(),
+        KeepRequest {
+            name: "notes".into()
+        }
     );
 }
 

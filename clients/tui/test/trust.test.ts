@@ -56,3 +56,9 @@ test("a plugin's control characters are not drawn", () => {
   expect(text).not.toContain("\u001b")
   expect(text).toContain("Hooks           x (a[31mbc)")
 })
+
+test("a plugin the agent wrote says so in its heading and its labels", () => {
+  const lines = trustText({ ...CARD, labels: ["agent-written"] }).split("\n")
+  expect(lines[0]).toBe("Trust card: notes 1.0.0  agent-written")
+  expect(lines.at(-1)).toBe("Labels          agent-written")
+})

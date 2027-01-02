@@ -92,6 +92,9 @@ pub struct PluginSpec {
     /// What the person agreed to (contract spec 7.4), and whether they
     /// may be asked for the rest. Every plugin reads their workspaces.
     pub consents: Consents,
+    /// Set for a plugin the agent wrote and the person installed (plugin
+    /// API v3 17.5): the switches they turned on. It runs as a dev plugin.
+    pub agent: Option<crate::probation::Agent>,
 }
 
 /// What every plugin actor of a node shares: the plugin host's state.
@@ -510,6 +513,18 @@ impl PluginActor {
                 )));
             }
         };
+        // An agent-written plugin holds only what the person switched on
+        // (plugin API v3 17.5).
+        let uses = match &spec.agent {
+            Some(agent) => crate::probation::allowed(uses, &agent.on),
+            None => uses,
+        };
+        // A hook point joins its chain only when the grant holds its scope.
+        let held_points: BTreeSet<&'static str> = (m.hooks.keys())
+            .filter_map(|key| h7_services_api::registry::hook(key))
+            .filter(|point| uses.tools.contains(point.scope))
+            .map(|point| point.name)
+            .collect();
         let deps: BTreeSet<String> = {
             let specs = self
                 .shared
@@ -732,12 +747,11 @@ impl PluginActor {
             .started(&self.name, self.inc, ctx.clone(), values, m, &loaded);
         // A guard that holds a point and registered a handler joins its
         // chain now; one that did not, or no longer does, leaves it.
-        self.shared.hooks.started(
-            &self.name,
-            self.inc,
-            ctx.clone(),
-            crate::hooks::holders(m, &hooked),
-        );
+        let mut holders = crate::hooks::holders(m, &hooked);
+        holders.retain(|h| held_points.contains(h.point));
+        self.shared
+            .hooks
+            .started(&self.name, self.inc, ctx.clone(), holders);
         // Its tools take calls from now on (plugin API v3 14.1).
         self.shared.tools.started(
             &self.name,
@@ -759,7 +773,12 @@ impl PluginActor {
             name: self.name.clone(),
             version: m.version.to_string(),
             runs: m.runs.as_str().into(),
-            trust: crate::host::trust_of(spec.origin, spec.tier).map(|t| t as i32),
+            // An agent-written plugin says so (plugin API v3 17.5).
+            trust: if spec.agent.is_some() {
+                Some(h7_services_api::pb::plugins::Trust::Agent as i32)
+            } else {
+                crate::host::trust_of(spec.origin, spec.tier).map(|t| t as i32)
+            },
         };
         self.append(
             ctx,

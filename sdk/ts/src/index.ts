@@ -245,8 +245,25 @@ export {
   UNKNOWN_WINDOW,
 } from "./model/routes.js"
 export { type QueuedRow, QueueEdits, queueOf } from "./model/queue.js"
-export { type Pack, packAnswer, type PackGroup, type PackItem, type PackItemKind, packKind, packOf } from "./model/pack.js"
-export { SANDBOXED, type TrustCardLike, type TrustEntryLike, trustChecks, type TrustLine, trustLines } from "./model/trust.js"
+export {
+  type Pack,
+  packAnswer,
+  type PackGroup,
+  type PackItem,
+  type PackItemKind,
+  packKind,
+  packOf,
+} from "./model/pack.js"
+export {
+  AGENT_WRITTEN,
+  agentWritten,
+  SANDBOXED,
+  type TrustCardLike,
+  type TrustEntryLike,
+  trustChecks,
+  type TrustLine,
+  trustLines,
+} from "./model/trust.js"
 export {
   type LayerCatalog,
   layerValue,

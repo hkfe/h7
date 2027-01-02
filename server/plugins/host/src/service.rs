@@ -46,9 +46,9 @@ use h7_services_api::pb::common::{Call, Event, call::Target};
 use h7_services_api::pb::config::PluginSettingsSavedEvent;
 use h7_services_api::pb::plugins::{
     DevAddReply, DevAddRequest, DevRemoveReply, DevRemoveRequest, HealthReply, HealthRequest,
-    InstallReply, InstallRequest, ListReply, LogLine as PbLogLine, LogReply, LogRequest, PinReply,
-    PinRequest, ReadOnlyRequest, ReloadRequest, RemoveRequest, RollbackReply, RollbackRequest,
-    RunHookRequest, UnpinRequest, UpdateReply, UpdateRequest,
+    InstallReply, InstallRequest, KeepRequest, ListReply, LogLine as PbLogLine, LogReply,
+    LogRequest, PinReply, PinRequest, ReadOnlyRequest, ReloadRequest, RemoveRequest, RollbackReply,
+    RollbackRequest, RunHookRequest, UnpinRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::thread::{CreatedEvent, SessionStartedEvent};
@@ -634,7 +634,8 @@ impl PluginsServiceActor {
             ));
         }
         let mut req: ReplyRequest = decode(args)?;
-        if !is_desk(&self.state.node, from) {
+        let desk = is_desk(&self.state.node, from);
+        if !desk {
             req.by = Some(from.to_string());
         }
         // The desk sends the prompt node's address; a bare id works too.
@@ -649,6 +650,11 @@ impl PluginsServiceActor {
         let host = crate::host::PluginHost(Arc::clone(&self.state));
         let answer = (!req.timed_out).then_some(req.answer.as_deref().unwrap_or("[]"));
         if host.pack_answered(&key, answer).await {
+            return Ok(Vec::new());
+        }
+        // An agent install request (plugin API v3 17.5): the ids ticked.
+        // Only the prompt desk answers one, for a window: never an agent.
+        if desk && host.agent_answered(&key, answer) {
             return Ok(Vec::new());
         }
         let Some((yes_word, tx)) = lock(&self.state.asks).remove(&key) else {
@@ -730,7 +736,7 @@ impl PluginsServiceActor {
             "run_hook" => self.run_hook(ctx, &letter, &args).err().map(Err),
             "health" => self.health(ctx, &letter, &args).err().map(Err),
             "reload" | "install" | "update" | "remove" | "read_only" | "pin" | "unpin"
-            | "rollback" | "dev_add" | "dev_remove" => self
+            | "rollback" | "keep" | "dev_add" | "dev_remove" => self
                 .spawn_call(ctx, &letter, method.as_str(), args)
                 .err()
                 .map(Err),
@@ -792,7 +798,7 @@ impl PluginsServiceActor {
     }
 
     /// The manage calls (`reload`, `install`, `update`, `remove`,
-    /// `read_only`, `pin`, `unpin`, `rollback`, `dev_add`, `dev_remove`) on their own
+    /// `read_only`, `pin`, `unpin`, `rollback`, `keep`, `dev_add`, `dev_remove`) on their own
     /// task, at most [`MANAGE_SLOTS`] at once; one more is `h7/busy`. The
     /// host's `manage` lock orders what they change.
     fn spawn_call(
@@ -819,6 +825,7 @@ impl PluginsServiceActor {
                 "pin" => pin(&state, &args).await,
                 "unpin" => unpin(&state, &args).await,
                 "rollback" => rollback(&host, &args).await,
+                "keep" => keep(&host, &args).await,
                 "dev_add" => dev_add(&host, &args).await,
                 "dev_remove" => dev_remove(&host, &args).await,
                 _ => remove(&host, &args).await,
@@ -886,6 +893,13 @@ async fn rollback(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceErro
     Ok(RollbackReply { version: rolled.to }.encode_to_vec())
 }
 
+/// Ends an agent-written plugin's probation (plugin API v3 17.5).
+async fn keep(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+    let r: KeepRequest = decode(args)?;
+    host.keep(&r.name).await.map_err(|e| coded(&e))?;
+    Ok(Vec::new())
+}
+
 async fn dev_add(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
     let r: DevAddRequest = decode(args)?;
     let (name, added) = host
@@ -940,6 +954,10 @@ async fn install(
     args: &[u8],
 ) -> Result<Vec<u8>, ServiceError> {
     let r: InstallRequest = decode(args)?;
+    // One name, one plugin: an agent-written one keeps its name.
+    if host.agent_book().plugins.contains_key(&r.name) {
+        return Err(coded(&crate::host::HostError::AgentTaken(r.name)));
+    }
     let wanted = r.version.as_deref().unwrap_or("*");
     let req = VersionReq::parse(wanted).map_err(|e| {
         ServiceError::new(

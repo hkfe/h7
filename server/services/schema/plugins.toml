@@ -2,8 +2,8 @@
 [service]
 name = "Plugins"
 key = "plugins"
-version = "1.14.0"
-doc = "The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health and trust cards, and add dev folders."
+version = "1.15.0"
+doc = "The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health and trust cards, end an agent-written plugin's probation, and add dev folders."
 
 [types.PluginInfo]
 doc = "One plugin as the host sees it."
@@ -51,8 +51,8 @@ doc = "Where a plugin is: running, waiting to start (lazy), stopped, parked afte
 values = { running = 1, waiting = 2, stopped = 3, parked = 4, broken = 5 }
 
 [enums.Trust]
-doc = "Where a plugin comes from, read from its registry entry and install source: official, community or dev."
-values = { official = 1, community = 2, dev = 3 }
+doc = "Where a plugin comes from, read from its registry entry and install source: official, community, dev, or agent (written by the agent and installed on probation, plugin API v3 17.5)."
+values = { official = 1, community = 2, dev = 3, agent = 4 }
 
 [enums.PanelElementKind]
 doc = "The fixed kinds of a panel element (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client."
@@ -217,6 +217,13 @@ args = { name = { n = 1, type = "string" } }
 returns = { version = { n = 1, type = "string", doc = "The version it runs now." } }
 requires = { tool = "plugins:manage", isolation = "I1" }
 errors = ["h7/plugin_unknown", "h7/plugin_install"]
+
+[calls.keep]
+doc = "Ends an agent-written plugin's probation (plugin API v3 17.5): the person keeps it. Its later install requests may skip the dry run; each agent edit still needs the person's yes, and its card still says agent-written."
+args = { name = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown"]
 
 [calls.remove]
 doc = "Stops and removes an installed plugin."

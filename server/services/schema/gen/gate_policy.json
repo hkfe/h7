@@ -1409,6 +1409,18 @@
         }
       }
     },
+    "plugins.keep": {
+      "tool": "plugins:manage",
+      "stream": false,
+      "request": "h7.svc.plugins.KeepRequest",
+      "args": {
+        "name": {
+          "n": 1,
+          "type": "string",
+          "secret": false
+        }
+      }
+    },
     "plugins.list": {
       "tool": "plugins:read",
       "stream": false,

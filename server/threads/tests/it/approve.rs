@@ -880,6 +880,50 @@ async fn an_ask_read_while_cooling_is_denied_without_a_prompt() {
     panic!("every ask read by the cool opened a prompt");
 }
 
+/// A Warden that passes every call and counts what it is told will run.
+#[derive(Default)]
+struct Marks(AtomicUsize);
+
+impl ToolCheck for Marks {
+    fn check_tool(
+        &self,
+        _t: &Address,
+        _g: Option<&IssuedGrant>,
+        _tool: &str,
+        _i: &Value,
+        _now: u64,
+    ) -> Result<(), ToolRefusal> {
+        Ok(())
+    }
+
+    fn will_run(&self, _t: &Address, _tool: &str, _i: &Value) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn a_precheck_read_while_cooling_is_still_told_to_the_warden() {
+    // A stopping session passes a precheck without the gate. The call
+    // may still write an agent-written plugin, so the server hears of it
+    // first (plugin API v3 17.5). As above, the cool usually reads the
+    // precheck before the drain tick does; either way it is told.
+    for attempt in 0..10 {
+        let marks = Arc::new(Marks::default());
+        let m = marks.clone();
+        let mut r = rig_with(move |d| d.with_tools(m)).await;
+        let t = a(&format!("h7://you/laptop/thread/{}", 60 + attempt));
+        r.call(&t, create("x")).await;
+        r.call(&t, say("pre:Edit")).await;
+        r.call(&t, ThreadMsg::Cool).await;
+        r.until("the precheck", || {
+            !r.host.seen.prechecks.lock().unwrap().is_empty()
+        })
+        .await;
+        let told = marks.0.load(Ordering::SeqCst);
+        assert!(told >= 1, "attempt {attempt}: told {told} times");
+    }
+}
+
 /// A shield whose one login folder is `src` in the threads' folder, with
 /// `file` as the login in it. The fake CLI's asks name `src/a.rs`.
 fn login_in_src(file: &str) -> Arc<h7_accounts::Shield> {

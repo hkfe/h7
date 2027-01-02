@@ -3368,6 +3368,18 @@ version = 2
 name = "string"
 version = "string?"
 
+[messages."h7.svc.plugins.KeepReply".live]
+
+[messages."h7.svc.plugins.KeepReply".retired]
+
+[messages."h7.svc.plugins.KeepRequest".live]
+name = 1
+
+[messages."h7.svc.plugins.KeepRequest".retired]
+
+[messages."h7.svc.plugins.KeepRequest".types]
+name = "string"
+
 [messages."h7.svc.plugins.ListReply".live]
 plugins = 1
 
@@ -7570,6 +7582,7 @@ waiting = 2
 [enums."h7.svc.plugins.PluginState".retired]
 
 [enums."h7.svc.plugins.Trust".live]
+agent = 4
 community = 2
 dev = 3
 official = 1

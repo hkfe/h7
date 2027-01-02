@@ -66,6 +66,19 @@ pub fn scope_of(service: &str, method: &str) -> Option<Scope> {
     scope(registry::method(service, method)?.requires.tool)
 }
 
+/// Whether the switch for the grant tool `tool` starts off in an agent
+/// install request (plugin API v3 17.5): a sensitive scope (the three hook
+/// scopes are), one asked at install, a program (`exec:<program>`) or a
+/// host (`net:<host>`), which name no scope. Events (`<key>:subscribe`)
+/// come with their service and start on, as every other scope does.
+pub fn starts_off(tool: &str) -> bool {
+    if tool.ends_with(":subscribe") {
+        return false;
+    }
+    crate::catalog::scope_of_tool(tool)
+        .is_none_or(|s| s.sensitive || s.consent == rt::Consent::Install)
+}
+
 /// The scopes a plugin with these tools is asked to agree to, by tool.
 pub fn held(uses: &Uses) -> Vec<Scope> {
     uses.tools.iter().filter_map(|t| scope(t)).collect()
