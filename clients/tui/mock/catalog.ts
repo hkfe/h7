@@ -139,6 +139,11 @@ export class MockCatalog {
     this.writeSelection(thread, { provider: pick.provider ?? was.provider, model: pick.model ?? was.model, options })
   }
 
+  /** The server could not start `provider`: it is listed disabled, with `reason`. */
+  turnOff(provider: string, reason: string) {
+    this.write(`${CATALOG}/provider/${provider}`, "Provider", { enabled: false, reason })
+  }
+
   private refused(id: string) {
     const reason = this.refuse.get(id)
     if (reason !== undefined) throw Object.assign(new Error(reason), { code: "h7/catalog_disabled" })
