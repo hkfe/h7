@@ -19,8 +19,6 @@ local History = h7:GetService("History")
 local Usage = h7:GetService("Usage")
 local Report = require("./report")
 
-type Group = Report.Group
-
 local PANEL = "usage"
 local DAY_MS = 86400000
 local DEFAULT_DAYS = 30
@@ -49,23 +47,15 @@ local function plural(n: number, one: string): string
 	return string.format("%d %s%s", n, one, if n == 1 then "" else "s")
 end
 
-local function groupRows(groups: { Group }, withCount: string?): { { string } }
-	local rows: { { string } } = {}
-	for i, g in groups do
-		if i > MAX_ROWS then
-			break
-		end
-		local row = { g.name, Report.short(g.tokens), Report.money(g) }
-		if withCount then
-			table.insert(row, 2, tostring(g.count))
-		end
-		table.insert(rows, row)
-	end
-	return rows
-end
+-- Days the panel lists one by one; the rest are summed in the totals.
+local DAY_ROWS = 14
 
 local function button(id: string, label: string, args: string): any
 	return { Id = id, Kind = "button", Label = label, Command = "usage", Args = args }
+end
+
+local function utcDay(ms: number): string
+	return os.date("!%Y-%m-%d", ms // 1000) :: string
 end
 
 local function draw()
@@ -74,65 +64,104 @@ local function draw()
 		table.insert(elements, e)
 	end
 	local title = string.format("Usage, last %s", plural(view.days, "day"))
-	if view.reading then
-		add({ Id = "reading", Kind = "text", Text = "Reading…", Tone = "dim" })
-	elseif view.stored == nil and view.storedError == nil then
-		-- Reading the agents' files takes a while, so it waits to be asked.
-		add({ Id = "unread", Kind = "text", Text = "Not read yet: pick the days below, or run /usage [days]." })
-	end
 	if view.note then
 		add({ Id = "note", Kind = "text", Text = view.note, Tone = "warn" })
 	end
+	if view.reading then
+		add({ Id = "reading", Kind = "text", Text = "Reading your chats…", Tone = "dim" })
+	elseif view.stored == nil and view.storedError == nil then
+		-- Reading the agents' files takes a while, so it waits to be asked.
+		add({ Id = "unread", Kind = "text", Text = "Nothing read yet. Pick a period below, or run /usage 7." })
+	end
 
-	add({
-		Id = "stored-head",
-		Kind = "text",
-		Text = "From your stored chats (the agents' own files), by UTC day. Costs are list-price estimates: "
-			.. "\"est.\" an estimate, \"?\" a model with no price, \"+\" a sum that misses some.",
-		Tone = "dim",
-	})
+	-- At a glance: today, this week, the period, from the stored chats.
 	if view.storedError then
 		add({ Id = "stored-error", Kind = "text", Text = view.storedError, Tone = "error" })
 	elseif view.stored then
-		local byDay = Report.rollup(view.stored, "day")
-		local byModel = Report.rollup(view.stored, "model")
-		local tokens, cost = Report.sum(byDay)
-		add({
-			Id = "stored-total",
-			Kind = "text",
-			Text = if #byDay == 0
-				then "No tokens in these days."
-				else string.format(
-					"%s tokens, %s, on %s",
-					Report.short(tokens),
-					Report.money(cost),
-					plural(#byDay, "day")
-				),
-		})
-		if #byDay > 0 then
-			add({ Id = "by-day", Kind = "table", Columns = { "Day", "Tokens", "Cost" }, Rows = groupRows(byDay) })
-			add({ Id = "by-model", Kind = "table", Columns = { "Model", "Tokens", "Cost" }, Rows = groupRows(byModel) })
+		local stored = view.stored
+		local now = Tasks:Now()
+		local today = utcDay(now)
+		local yesterday = utcDay(now - DAY_MS)
+		local byDay = Report.rollup(stored, "day")
+		local byModel = Report.rollup(stored, "model")
+		local total, totalCost = Report.sum(byDay)
+		if #byDay == 0 then
+			add({ Id = "stored-total", Kind = "text", Text = "No use in these days." })
+		else
+			local summary: { { string } } = {}
+			local dayTokens, dayCost = Report.since(stored, today)
+			table.insert(summary, { "Today", Report.short(dayTokens), Report.price(dayCost) })
+			if view.days > 7 then
+				local weekTokens, weekCost = Report.since(stored, utcDay(now - 6 * DAY_MS))
+				table.insert(summary, { "Last 7 days", Report.short(weekTokens), Report.price(weekCost) })
+			end
+			table.insert(summary, { "Last " .. plural(view.days, "day"), Report.short(total), Report.price(totalCost) })
+			add({ Id = "summary", Kind = "table", Columns = { "Period", "Tokens", "Cost" }, Rows = summary })
+			local note = "From your stored chats. Costs are estimates at API list prices: on a subscription "
+				.. "such as Claude Pro or Max you pay the plan instead, and the status line shows its limits "
+				.. "once they get close."
+			if totalCost.partial then
+				note ..= " \"+\" means some models have no price."
+			end
+			add({ Id = "stored-head", Kind = "text", Text = note, Tone = "dim" })
+
+			local models: { { string } } = {}
+			for i, g in byModel do
+				if i > MAX_ROWS then
+					break
+				end
+				table.insert(models, { g.name, Report.short(g.tokens), Report.share(g.tokens, total), Report.price(g) })
+			end
+			add({ Id = "by-model", Kind = "table", Columns = { "Model", "Tokens", "Share", "Cost" }, Rows = models })
+
+			local days: { { string } } = {}
+			for i, g in byDay do
+				if i > DAY_ROWS then
+					break
+				end
+				table.insert(days, { Report.dayLabel(g.name, today, yesterday), Report.short(g.tokens), Report.price(g) })
+			end
+			add({ Id = "by-day", Kind = "table", Columns = { "Day (UTC)", "Tokens", "Cost" }, Rows = days })
+			local more = #byDay - DAY_ROWS
+			add({
+				Id = "stored-total",
+				Kind = "text",
+				Text = if more > 0
+					then string.format(
+						"%s with use; %s before these are in the totals above.",
+						plural(#byDay, "day"),
+						plural(more, "more day")
+					)
+					else string.format("%s with use.", plural(#byDay, "day")),
+				Tone = "dim",
+			})
 		end
 	end
 
-	add({
-		Id = "reported-head",
-		Kind = "text",
-		Text = "In H7's threads, as each agent reported its turns.",
-		Tone = "dim",
-	})
+	-- What H7's own threads ran, as the agents reported it.
 	if view.reportedError then
 		add({ Id = "reported-error", Kind = "text", Text = view.reportedError, Tone = "error" })
 	elseif view.reported then
 		local byModel = Report.reported(view.reported)
-		if #byModel == 0 then
-			add({ Id = "reported-none", Kind = "text", Text = "No turns in these days." })
-		else
+		if #byModel > 0 then
+			local rows: { { string } } = {}
+			for i, g in byModel do
+				if i > MAX_ROWS then
+					break
+				end
+				table.insert(rows, { g.name, tostring(g.count), Report.short(g.tokens), Report.money(g) })
+			end
 			add({
 				Id = "reported",
 				Kind = "table",
-				Columns = { "Model", "Turns", "Tokens", "Cost" },
-				Rows = groupRows(byModel, "turns"),
+				Columns = { "In H7's threads", "Turns", "Tokens", "Cost" },
+				Rows = rows,
+			})
+			add({
+				Id = "reported-head",
+				Kind = "text",
+				Text = "Turns run in H7's threads, with the cost each agent reported for them.",
+				Tone = "dim",
 			})
 		end
 	end
@@ -140,7 +169,7 @@ local function draw()
 	add(button("days-7", "7 days", "7"))
 	add(button("days-30", "30 days", "30"))
 	add(button("days-90", "90 days", "90"))
-	add(button("again", "Read again", tostring(view.days)))
+	add(button("again", "Refresh", tostring(view.days)))
 	UI:SetPanel(PANEL, { Title = title, Elements = elements })
 end
 

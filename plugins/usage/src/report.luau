@@ -65,6 +65,12 @@ function M.money(c: Cost): string
 	return text
 end
 
+--- A cost as the panel lists it under a note that says it is an estimate:
+--- "$1.50", "$1.50+" with prices missing, "?" with none.
+function M.price(c: Cost): string
+	return M.money({ cost = c.cost, estimated = false, partial = c.partial })
+end
+
 local function group(groups: { Group }, by: { [string]: Group }, name: string): Group
 	local found = by[name]
 	if found == nil then
@@ -129,6 +135,63 @@ function M.sum(groups: { Group }): (number, Cost)
 		all.partial = all.partial or g.partial
 	end
 	return tokens, all
+end
+
+--- Tokens and cost of the rows from day `from` (a UTC "YYYY-MM-DD") on.
+function M.since(rows: { HistoryUsageRow }, from: string): (number, Cost)
+	local tokens = 0
+	local all: Cost = { cost = nil, estimated = false, partial = false }
+	local any = false
+	for _, row in rows do
+		if row.Day >= from then
+			any = true
+			tokens += M.total(row)
+			M.addCost(all, Prices.cost(row), true)
+		end
+	end
+	if not any then
+		-- Nothing on those days costs nothing, not "?".
+		all.cost = 0
+	end
+	return tokens, all
+end
+
+--- `part` of `whole` as a share: "72%", "<1%" for a sliver, "" with no whole.
+function M.share(part: number, whole: number): string
+	if whole <= 0 then
+		return ""
+	end
+	local pct = part * 100 / whole
+	if pct > 0 and pct < 1 then
+		return "<1%"
+	end
+	return string.format("%d%%", math.floor(pct + 0.5))
+end
+
+local WEEKDAYS = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }
+local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
+
+--- A UTC day as people say it: "today", "yesterday", else "Mon 28 Dec".
+--- `today` and `yesterday` are UTC "YYYY-MM-DD" days.
+function M.dayLabel(day: string, today: string, yesterday: string): string
+	if day == today then
+		return "today"
+	elseif day == yesterday then
+		return "yesterday"
+	end
+	local ys, ms, ds = string.match(day, "^(%d+)-(%d+)-(%d+)$")
+	local y, m, d = tonumber(ys), tonumber(ms), tonumber(ds)
+	if y == nil or m == nil or d == nil then
+		return day
+	end
+	if m < 1 or m > 12 then
+		return day
+	end
+	-- The weekday by Sakamoto's method: no clock or time zone needed.
+	local t = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 }
+	local yy = if m < 3 then y - 1 else y
+	local w = (yy + yy // 4 - yy // 100 + yy // 400 + t[m] + d) % 7
+	return string.format("%s %02d %s", WEEKDAYS[w + 1], d, MONTHS[m])
 end
 
 return M

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0
+
+- The panel leads with what you used today, in the last 7 days and in the period, then one line on what the cost means: an estimate at API list prices, which a subscription does not bill.
+- Models show their share of the tokens; days read "today", "yesterday", "Mon 28 Dec", with the latest 14 listed.
+- Costs no longer repeat "est." in every cell, and "Read again" is "Refresh".
+
 ## 0.9.1
 
 - A read that fails also shows what to do about it, from the error's next step.

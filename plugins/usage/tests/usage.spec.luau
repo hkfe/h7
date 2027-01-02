@@ -36,6 +36,25 @@ describe("report", function()
 		expect(Report.money({ cost = nil, estimated = false, partial = true })):toBe("?")
 	end)
 
+	it("sums the days from one on, and says nothing used costs nothing", function()
+		local rows = { row("2026-12-30", "claude-sonnet-4-1", 1e6, 0), row("2026-12-31", "claude-sonnet-4-1", 1e6, 1e6) }
+		local tokens, cost = Report.since(rows, "2026-12-31")
+		expect(tokens):toBe(2e6)
+		expect(Report.price(cost)):toBe("$18.00")
+		local none, free = Report.since(rows, "2027-01-01")
+		expect(none):toBe(0)
+		expect(Report.price(free)):toBe("$0.00")
+	end)
+
+	it("writes a share and a day as people read them", function()
+		expect(Report.share(72, 100)):toBe("72%")
+		expect(Report.share(1, 1000)):toBe("<1%")
+		expect(Report.share(1, 0)):toBe("")
+		expect(Report.dayLabel("2027-01-02", "2027-01-02", "2027-01-01")):toBe("today")
+		expect(Report.dayLabel("2027-01-01", "2027-01-02", "2027-01-01")):toBe("yesterday")
+		expect(Report.dayLabel("2026-12-28", "2027-01-02", "2027-01-01")):toBe("Mon 28 Dec")
+	end)
+
 	it("sums H7's reported turns by model, most tokens first, at the agents' own cost", function()
 		local function day(model: string, tokens: number, turns: number, cost: number): UsageDayUsage
 			return {
@@ -70,6 +89,34 @@ describe("/usage on H7", function()
 		expect(#h:Calls("History")):toBe(1)
 		expect(#h:Calls("Usage")):toBe(1)
 		expect(h:Panel("usage")).never:toBeNil()
+	end)
+
+	it("leads with today, the last 7 days and the period, then models with their share", function()
+		local h = H7Test.new()
+		local today = os.date("!%Y-%m-%d", h:Now() // 1000) :: string
+		h:Stub("History", "Usage", {
+			row(today, "claude-sonnet-4-1", 1e6, 0),
+			row("2000-01-01", "claude-sonnet-4-1", 3e6, 0),
+		})
+		h:Stub("Usage", "Days", {})
+		h:Start()
+		h:Command("usage", "30")
+		h:Advance(0)
+		local panel = h:Panel("usage")
+		assert(panel, "no panel")
+		local byId: { [string]: any } = {}
+		for _, e in panel.Elements do
+			byId[e.Id] = e
+		end
+		local summary = byId.summary
+		assert(summary, "no summary")
+		expect(summary.Rows[1].Cells[1]):toBe("Today")
+		expect(summary.Rows[1].Cells[2]):toBe("1.0M")
+		expect(summary.Rows[2].Cells[1]):toBe("Last 7 days")
+		expect(summary.Rows[3].Cells[1]):toBe("Last 30 days")
+		expect(summary.Rows[3].Cells[2]):toBe("4.0M")
+		expect(byId["by-model"].Rows[1].Cells[3]):toBe("100%")
+		expect(byId["by-day"].Rows[1].Cells[1]):toBe("today")
 	end)
 
 	it("opens the Usage panel in the window that ran it", function()
