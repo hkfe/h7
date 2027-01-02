@@ -932,6 +932,14 @@ fn consent(ctx: &Ctx, state: &HostState) -> PromptConsent {
     }
 }
 
+/// The install consent of `svc/plugins`, for an install the host starts
+/// itself (a team pack's, plugin API v3 17.7). `None` before the service
+/// started.
+pub(crate) fn prompt_consent(state: &HostState) -> Option<PromptConsent> {
+    let ctx = lock(&state.svc_ctx).clone()?;
+    Some(consent(&ctx, state))
+}
+
 /// The installed names an install error leaves behind (a partial one).
 async fn adopt_partial(host: &PluginHost, e: &InstallError) {
     if let InstallError::Partial { installed, .. } = e {

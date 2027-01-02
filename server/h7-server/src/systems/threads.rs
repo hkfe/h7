@@ -11,7 +11,7 @@
 //! made a fresh start, one per folder, at most `process_pool` in all, each
 //! stopped after 10 idle minutes, and all of them when the server stops.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -740,11 +740,13 @@ impl System for ThreadsSystem {
                 deps
             };
             // G8: the gate applies the approvals service's deny and ask
-            // rules, then plugins' `tool.check` (plugin API v3 8.6).
+            // rules with the accepted team pack rules of the thread's repo
+            // (plugin API v3 17.7), then plugins' `tool.check` (8.6).
             let rules: Arc<dyn ApprovalHooks> = match service_address(&core.node, "approvals") {
                 Ok(log) => Arc::new(ApprovalRules::new(Arc::new(ServiceRules {
                     store: core.store.clone(),
                     log,
+                    home: core.home.clone(),
                 }))),
                 Err(e) => {
                     tracing::warn!(error = %e, "the gate reads no approvals rules");
@@ -985,22 +987,34 @@ impl Installs for ServerInstalls {
     }
 }
 
-/// The approvals service's rules, read from its log for the gate (G8).
+/// The approvals service's rules, read from its log for the gate (G8),
+/// and the team pack rules the person accepted for the folder's repo
+/// (plugin API v3 17.7): deny and ask only, tried with the others.
 struct ServiceRules {
     store: Arc<Store>,
     log: Address,
+    home: PathBuf,
 }
 
 impl RulesSource for ServiceRules {
     fn rules_for(&self, folder: &Path) -> BoxFuture<'static, Option<Vec<Rule>>> {
         let (store, log, folder) = (self.store.clone(), self.log.clone(), folder.to_path_buf());
+        let home = self.home.clone();
         Box::pin(async move {
-            h7_svc_approvals::rules_in(&store, &log, &folder)
+            let mut rules = h7_svc_approvals::rules_in(&store, &log, &folder)
                 .await
                 .inspect_err(|e| {
                     tracing::warn!(code = %e.code, "the approvals rules could not be read: asking")
                 })
-                .ok()
+                .ok()?;
+            // Rules that could not be read ask, as the service's do.
+            let pack = tokio::task::spawn_blocking(move || {
+                h7_plugins_host::packs::rules_for(&home, &folder)
+            })
+            .await
+            .ok()?;
+            rules.extend(pack);
+            Some(rules)
         })
     }
 }

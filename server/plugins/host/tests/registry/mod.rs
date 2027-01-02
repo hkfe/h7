@@ -71,6 +71,14 @@ impl Registry {
         self
     }
 
+    /// The sha256 of the build of `name` at `version`.
+    pub fn sha(&self, name: &str, version: &str) -> String {
+        self.plugins[name]["versions"][version]["sha256"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
     /// Marks `name` as not starting from H7 `from` on, with `reason`, as
     /// the registry's `incompatible` and `reason` do.
     pub fn incompatible(mut self, name: &str, from: &str, reason: &str) -> Registry {

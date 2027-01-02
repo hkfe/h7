@@ -3,10 +3,11 @@
 //! A repo's `.h7/config.toml` may set plugin settings for its folder in a
 //! `[settings]` table, by namespaced id (`"autotitle/model" = "sonnet"`,
 //! or `model = "sonnet"` under `[settings.autotitle]`). The file came with
-//! a clone, so it is untrusted: its gated tables (`[settings]`; the team
-//! pack tables join them in 17.7) apply only once the person accepts
-//! them. `[git]` and unbind-only `[keys]` keep their documented rules and
-//! never ask. H7 never writes the folder file.
+//! a clone, so it is untrusted: its gated tables (`[settings]`, and the
+//! team pack's `[approvals]` rules with `.h7/plugins.lock`, spec 17.7 and
+//! [`crate::packs`]) apply only once the person accepts them. `[git]` and
+//! unbind-only `[keys]` keep their documented rules and never ask. H7
+//! never writes the folder file.
 //!
 //! What the person answered is kept in `<home>/trusted-folders.toml`, by
 //! repo root: the hash of the gated tables in canonical form (keys
@@ -31,6 +32,7 @@ use tokio::task::JoinHandle;
 use crate::host::{HostState, PluginHost};
 use crate::manifest::{Setting, validate_value};
 use crate::packages::keys::to_hex;
+use crate::packs::{self, Pack};
 use crate::settings::MAX_SETTINGS;
 
 /// The folder file, under the repo root.
@@ -39,9 +41,10 @@ pub const FOLDER_FILE: [&str; 2] = [".h7", "config.toml"];
 pub const PACK_LOCK: [&str; 2] = [".h7", "plugins.lock"];
 /// What the person answered, under the H7 home.
 pub const TRUST_FILE: &str = "trusted-folders.toml";
-/// The tables of the folder file that apply only once accepted. The team
-/// pack tables join them with spec 17.7.
-pub const GATED: [&str; 1] = ["settings"];
+/// The tables of the folder file that apply only once accepted: the
+/// settings and the team pack's rules (spec 17.7). The pack's lock is
+/// gated too, by its own hash.
+pub const GATED: [&str; 2] = ["settings", crate::packs::RULES_TABLE];
 /// How often the watcher looks at each folder file.
 pub const POLL: Duration = Duration::from_millis(250);
 /// How long a pack view waits for the person. Unanswered, nothing is
@@ -66,8 +69,11 @@ pub fn repo_root(dir: &Path) -> Option<PathBuf> {
 pub struct Proposal {
     /// `[settings]`, by namespaced id.
     pub settings: BTreeMap<String, toml::Value>,
+    /// The team pack: `.h7/plugins.lock`'s plugins and `[approvals]`.
+    pub pack: Pack,
     /// The hash of the gated tables and `.h7/plugins.lock`; `None` when
-    /// the file sets no gated table, so there is nothing to accept.
+    /// the file sets no gated table and there is no lock, so there is
+    /// nothing to accept.
     pub hash: Option<String>,
     /// Why the file could not be read; it then proposes nothing.
     pub problem: Option<String>,
@@ -79,6 +85,8 @@ pub struct Proposal {
 pub fn read(root: &Path) -> Proposal {
     let text = match read_capped(&under(root, FOLDER_FILE)) {
         Ok(Some(t)) => t,
+        // A pack may be a lock alone.
+        Ok(None) if under(root, PACK_LOCK).exists() => String::new(),
         Ok(None) => return Proposal::default(),
         Err(why) => {
             return Proposal {
@@ -87,8 +95,16 @@ pub fn read(root: &Path) -> Proposal {
             };
         }
     };
-    let lock = std::fs::read(under(root, PACK_LOCK)).ok();
-    parse(&text, lock.as_deref())
+    let lock = match read_capped(&under(root, PACK_LOCK)) {
+        Ok(lock) => lock,
+        Err(why) => {
+            return Proposal {
+                problem: Some(format!(".h7/plugins.lock {why}")),
+                ..Proposal::default()
+            };
+        }
+    };
+    parse(&text, lock.as_deref().map(str::as_bytes))
 }
 
 /// Why a folder file could not be read.
@@ -159,11 +175,26 @@ pub fn parse(text: &str, lock: Option<&[u8]>) -> Proposal {
         }
         Some(_) => problem = Some(".h7/config.toml: settings must be a table".to_string()),
     }
+    let mut pack = Pack {
+        rules: packs::rules_of(&table),
+        ..Pack::default()
+    };
+    if let Some(bytes) = lock {
+        match packs::parse_lock(bytes) {
+            Ok(plugins) => pack.plugins = plugins,
+            Err(why) => {
+                problem = Some(match problem {
+                    Some(p) => format!("{p}; {why}"),
+                    None => why.to_string(),
+                });
+            }
+        }
+    }
     let gated: Vec<(&str, &toml::Value)> = GATED
         .iter()
         .filter_map(|g| table.get(*g).map(|v| (*g, v)))
         .collect();
-    let hash = (!gated.is_empty()).then(|| {
+    let hash = (!gated.is_empty() || lock.is_some()).then(|| {
         let mut h = Sha256::new();
         for (name, v) in &gated {
             h.update(name.as_bytes());
@@ -179,6 +210,7 @@ pub fn parse(text: &str, lock: Option<&[u8]>) -> Proposal {
     });
     Proposal {
         settings,
+        pack,
         hash,
         problem,
     }
@@ -288,6 +320,18 @@ impl Trust {
         }
     }
 
+    /// Moves `id` of the folder at `root` from accepted to declined, as it
+    /// was accepted: a pack plugin the person said no to at its own
+    /// install. It is not asked again while the pack holds it so.
+    pub fn decline(&mut self, root: &Path, id: &str) {
+        let Some(a) = self.folders.get_mut(&key_of(root)) else {
+            return;
+        };
+        if let Some(v) = a.accepted.remove(id) {
+            a.declined.insert(id.to_string(), v);
+        }
+    }
+
     /// Notes that the folder at `root` now has `p` and nothing to ask: a
     /// value went, or only refused values changed. Those stay unanswered.
     pub fn seen(&mut self, root: &Path, p: &Proposal) {
@@ -296,18 +340,41 @@ impl Trust {
     }
 }
 
+/// What a pack view item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    /// A `[settings]` value.
+    Setting,
+    /// A plugin of `.h7/plugins.lock` to install.
+    Plugin,
+    /// A deny or ask rule of `[approvals]`.
+    Rule,
+}
+
 /// One value a folder proposes, as the pack view lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
-    /// The namespaced id: `<plugin>/<key>`.
+    /// A setting's namespaced id (`<plugin>/<key>`), a pack plugin's
+    /// `plugin:<name>`, a rule's `<decision>:<rule>`.
     pub id: String,
+    pub kind: ItemKind,
+    /// The heading it is listed under: a setting's plugin, or the pack's
+    /// plugins or rules.
     pub plugin: String,
+    /// A setting's key, a pack plugin's name, a rule as written.
     pub key: String,
     pub value: toml::Value,
     /// What the person answered for this id before; `None` when new.
     pub was: Option<toml::Value>,
     /// Why it is never applied (shown greyed); `None` when it may be.
     pub refused: Option<String>,
+    /// Refused only because it is already in place (a pack plugin
+    /// installed at the pack's version): nothing to warn about.
+    pub in_place: bool,
+    /// The line the view shows, when not `key = value`.
+    pub label: Option<String>,
+    /// The detail the view shows, when not the setting's.
+    pub note: Option<String>,
 }
 
 /// Why the folder may not set `id` to `value`, given the setting a plugin
@@ -369,11 +436,15 @@ pub fn review(
         let declared = setting(plugin, key);
         out.push(Item {
             id: id.clone(),
+            kind: ItemKind::Setting,
             plugin: plugin.to_string(),
             key: key.to_string(),
             value: value.clone(),
             was: was.cloned(),
             refused: refusal(id, value, declared.as_ref()),
+            in_place: false,
+            label: None,
+            note: None,
         });
     }
     out
@@ -408,12 +479,18 @@ pub fn accepted_for(
 
 /// The pack view's line for `item`: `key = value`, with what it was.
 pub fn label_of(item: &Item) -> String {
-    format!("{} = {}", item.key, item.value)
+    match &item.label {
+        Some(label) => label.clone(),
+        None => format!("{} = {}", item.key, item.value),
+    }
 }
 
 /// The pack view's detail for `item`: why it is refused, else what it
 /// was, else that it is new.
 pub fn detail_of(item: &Item) -> String {
+    if let Some(note) = &item.note {
+        return note.clone();
+    }
     match (&item.refused, &item.was) {
         (Some(why), _) => format!("not applied: {why}"),
         (None, Some(was)) => format!("was {was}"),

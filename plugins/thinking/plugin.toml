@@ -1,6 +1,6 @@
 schema = 3
 name = "thinking"
-version = "0.5.1"
+version = "0.5.2"
 description = "A few words about each finished thinking block"
 authors = ["h7"]
 license = "MIT"
@@ -17,8 +17,9 @@ model = { version = "^2.0", why = "with summary = \"model\", asks a small model 
 settings = "^2.0"
 tasks = "^2.0"
 
+# It hears every finished thinking block from the start.
 [load]
-on = ["event:Sessions.ThinkingFinished", "row:thinking"]
+eager = true
 
 [settings.summary]
 type = "enum"

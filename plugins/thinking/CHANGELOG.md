@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- Loads at start instead of on `event:Sessions.ThinkingFinished`, which H7 0.6 no longer accepts as a load trigger. On H7 0.5 it works as before.
+- Specs: only the pure cases are kept; the 0.5 harness cases cannot run on the 0.6 harness.
+
 ## 0.5.1
 
 - No longer a default plugin: H7 0.6 draws the first words of each finished thinking block itself (the `summary` setting, visible or off). On H7 0.5 it still works when installed.

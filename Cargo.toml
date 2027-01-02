@@ -61,7 +61,7 @@ exclude = ["clients/desktop/src-tauri", "devtools/bench", "devtools/fuzz"]
 resolver = "3"
 
 [workspace.package]
-version = "0.6.0-dev"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 # The oldest Rust H7 builds with (README, CONTRIBUTING); .cargo/clippy.toml's
