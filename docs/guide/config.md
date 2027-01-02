@@ -41,7 +41,7 @@ effort = "high"
 
 [plugins]
 # plugins to leave off
-disabled = ["saver"]
+disabled = ["usage"]
 
 [motion]
 # no movement
@@ -175,7 +175,7 @@ is bound to that key.
 
 Idle keys, such as the screensaver's, are not actions: `[keys]` cannot move
 or unbind them. To turn the screensaver off, leave its plugin off with
-`[plugins] disabled = ["saver"]`.
+`[plugins] disabled = ["saver"]` or remove it (`h7 plugin remove saver`).
 
 ## A repo's .h7/config.toml
 

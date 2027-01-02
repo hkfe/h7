@@ -1052,7 +1052,9 @@ class RepoTest(unittest.TestCase):
         # cards, catalog Options and backend swap built in.
         # telemetry (the opt-in token count, owner decision 28 Dec) is new
         # on 0.6, and a default. status is on the plugin API 3 again
-        # (plan V1.19), and a default.
+        # (plan V1.19), and a default. dispatch (a maintainer tool), saver
+        # (a toy) and motion (a demo screen) are in the library, not
+        # defaults (#2098).
         kept = {
             "agents", "approvals", "autotitle", "backend", "chats", "discord", "dispatch",
             "fork", "git", "groups", "manager", "models", "motion",
@@ -1066,7 +1068,7 @@ class RepoTest(unittest.TestCase):
         # None left: every kept plugin is on the plugin API v2.
         unported: set[str] = set()
         defaults = {name for name, entry in entries.items() if entry.get("default")}
-        self.assertEqual(defaults, kept - {"discord", "groups", "thinking", "agents", "models", "backend"} - unported)
+        self.assertEqual(defaults, kept - {"discord", "groups", "thinking", "agents", "models", "backend", "dispatch", "saver", "motion"} - unported)
         # The five not defaults are built on H7 0.5 services and do not
         # start on 0.6: the registry says so, so 0.6 does not install them.
         for_05 = {name for name, entry in entries.items() if entry.get("h7") == "<0.6.0"}

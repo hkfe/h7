@@ -1,12 +1,11 @@
 schema = 4
 name = "dispatch"
-version = "0.9.3"
+version = "0.9.4"
 description = "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a note when done"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
 categories = ["git", "workflow"]
-default = true
 
 [h7]
 min = "0.6.0"
