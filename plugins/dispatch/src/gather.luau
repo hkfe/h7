@@ -86,8 +86,9 @@ end
 --- and the agent).
 export type Base = { branch: string, line: string }
 
-local function default(repo: string): Base
-	local branch = Shared.out(Shared.gh({ "api", "repos/" .. repo, "--jq", ".default_branch" }))
+local function default(repo: string, folder: string?): Base
+	local at = if folder and folder ~= "" then { cwd = folder } else nil
+	local branch = Shared.out(Shared.gh({ "api", "repos/" .. repo, "--jq", ".default_branch" }, at))
 	if branch and not string.find(branch, "%s") then
 		return { branch = branch, line = "`" .. branch .. "`, the repo's default branch" }
 	end
@@ -109,11 +110,11 @@ function M.base(repo: string, folder: string?): Base
 		return { branch = configured, line = "`" .. configured .. "`, from dispatch.base" }
 	end
 	if not folder or folder == "" then
-		return default(repo)
+		return default(repo, folder)
 	end
 	local remote = Shared.out(Shared.git(folder, { "remote", "get-url", "origin" }))
 	if not Prompt.same_repo(remote, repo) then
-		return default(repo)
+		return default(repo, folder)
 	end
 	-- Detached, or no upstream, or one on another remote.
 	local upstream =
@@ -121,10 +122,10 @@ function M.base(repo: string, folder: string?): Base
 	local branch = string.match(upstream or "", "^origin/(%S+)$")
 	-- A frozen or release branch is never the base.
 	if not branch or not Prompt.can_base(repo, branch) then
-		return default(repo)
+		return default(repo, folder)
 	end
-	if not Shared.ok(Shared.gh({ "api", "repos/" .. repo .. "/branches/" .. branch, "--jq", ".name" })) then
-		return default(repo)
+	if not Shared.ok(Shared.gh({ "api", "repos/" .. repo .. "/branches/" .. branch, "--jq", ".name" }, { cwd = folder })) then
+		return default(repo, folder)
 	end
 	local status = Git:Status(folder):Await()
 	local head = Shared.out(Shared.git(folder, { "rev-parse", "HEAD" })) or "?"
