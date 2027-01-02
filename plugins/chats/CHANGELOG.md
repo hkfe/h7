@@ -1,5 +1,9 @@
 # chats
 
+## 0.8.1
+
+- Deprecated: H7 0.6.2 has `/rename`, `/pin` and `/unpin` built in, so this plugin is no longer a default and H7 0.6.2 or newer does not install it. A copy you already have is hidden behind the built-ins (its commands still run as `/chats:rename` and the like); `h7 plugin remove chats` removes it.
+
 ## 0.8.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).
