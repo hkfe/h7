@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod clock;
 pub mod codes;
 pub mod consent;
+pub mod context;
 pub mod derive;
 pub mod dry;
 pub mod events;

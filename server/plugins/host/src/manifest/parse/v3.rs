@@ -23,8 +23,8 @@ use super::{blank, check_name};
 use crate::manifest::hosts::{normalize_host, parse_size};
 use crate::manifest::problem::{ErrorDoc, valid_local_code};
 use crate::manifest::{
-    Exports, HookDecl, KeyDecl, Manifest, Runs, ScheduleDecl, Service, Storage, Store, StoreType,
-    ToolDecl,
+    ContextDecl, Exports, HookDecl, KeyDecl, Manifest, Runs, ScheduleDecl, Service, Storage, Store,
+    StoreType, ToolDecl,
 };
 
 const TOP: &[&str] = &[
@@ -50,6 +50,7 @@ const TOP: &[&str] = &[
     "tools",
     "hooks",
     "schedule",
+    "context",
     "provides",
     "uses",
     "settings",
@@ -148,7 +149,7 @@ const WHY_MAX: usize = 200;
 const PRIORITY_MAX: i64 = 100;
 const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
 const TRIGGERS: &[&str] = &[
-    "command", "key", "event", "file", "folder", "row", "tool", "schedule",
+    "command", "key", "event", "file", "folder", "row", "tool", "schedule", "context",
 ];
 /// Jobs one plugin may declare: the schedule service keeps at most 16
 /// per plugin (plugin API v3 23.5).
@@ -266,8 +267,10 @@ pub(super) fn v3(ck: &mut Ck<'_>, api3: bool) -> Option<Manifest> {
     tools(ck, t, &mut m);
     hooks(ck, t, &mut m, api3);
     schedule(ck, t, &mut m, api3);
+    context(ck, t, &mut m, api3);
     interfaces(ck, t, &mut m, api3);
     services_table(ck, t, &mut m, api3);
+    provide_listed(ck, &m);
     load(ck, t, &mut m);
     let network = (m.services.get("net"))
         .and_then(|s| s.params.get("hosts"))
@@ -659,6 +662,152 @@ fn schedule(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
         }
         let why = why(ck, d, &p, true).unwrap_or_default();
         m.schedule.insert(job.clone(), ScheduleDecl { why });
+    }
+}
+
+/// The `[services]` key of the context service, and the scope a
+/// `[context.<source>]` grants.
+const CONTEXT_KEY: &str = "context";
+const PROVIDE: &str = "provide";
+/// Sources one plugin may declare.
+const MAX_SOURCES: usize = 16;
+/// The longest source `doc`, in characters.
+const SOURCE_DOC_MAX: usize = 200;
+
+/// `[context.<source>]`: a context source the plugin provides, with `doc`,
+/// `model_doc` and `kinds` (plugin API v3 23.3). Declaring one grants
+/// `context:provide`, and the source is a trigger that wakes a lazy
+/// plugin. Kind `skill` is kept for later (18.1). Plugin API 3 only.
+fn context(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, api3: bool) {
+    let Some(sources) = ck.table(t, &[], CONTEXT_KEY) else {
+        return;
+    };
+    if !api3 {
+        ck.bad(
+            path![CONTEXT_KEY],
+            "[context] is plugin API 3: write schema = 4 (h7-server plugin migrate rewrites it)",
+        );
+        return;
+    }
+    // `x-` keys are free and declare nothing.
+    let sources: Vec<_> = (sources.iter())
+        .filter(|(k, _)| !k.starts_with("x-"))
+        .collect();
+    if sources.len() > MAX_SOURCES {
+        ck.bad(
+            path![CONTEXT_KEY],
+            format!("a plugin declares at most {MAX_SOURCES} context sources"),
+        );
+    }
+    for (name, v) in sources {
+        let p = path![CONTEXT_KEY, name];
+        if !setting_key(name) {
+            ck.bad(
+                p.clone(),
+                format!("{name:?} is not a source name: lowercase letters, digits and _, starting with a letter"),
+            );
+        }
+        let Some(d) = v.as_table() else {
+            ck.bad(
+                p,
+                "a source is a table: [context.<name>] doc = \"...\", model_doc = \"...\", kinds = [\"text\"]",
+            );
+            continue;
+        };
+        ck.only(d, &p, &["doc", "model_doc", "kinds"]);
+        let doc = ck.required_string(d, &p, "doc").unwrap_or_default();
+        if doc.trim().is_empty() && d.contains_key("doc") {
+            ck.bad(
+                path_of(&p, "doc"),
+                "doc is empty: say what the source holds",
+            );
+        } else if doc.chars().count() > SOURCE_DOC_MAX {
+            ck.bad(
+                path_of(&p, "doc"),
+                format!("doc is at most {SOURCE_DOC_MAX} characters"),
+            );
+        }
+        let model_doc = ck.required_string(d, &p, "model_doc").unwrap_or_default();
+        if model_doc.trim().is_empty() && d.contains_key("model_doc") {
+            ck.bad(
+                path_of(&p, "model_doc"),
+                "model_doc is empty: tell the agent when to search this source",
+            );
+        } else if model_doc.len() > TOOL_DOC_MAX {
+            ck.bad(
+                path_of(&p, "model_doc"),
+                format!("model_doc is at most {TOOL_DOC_MAX} bytes"),
+            );
+        }
+        let kinds = source_kinds(ck, d, &p);
+        m.context.insert(
+            name.clone(),
+            ContextDecl {
+                doc,
+                model_doc,
+                kinds,
+            },
+        );
+    }
+}
+
+/// A source's `kinds`: one or more of `text`, `diff` and `log`, each once.
+fn source_kinds(ck: &mut Ck<'_>, d: &Table, p: &[String]) -> Vec<String> {
+    let allowed = h7_svc_context::KINDS;
+    let at = path_of(p, "kinds");
+    if !d.contains_key("kinds") {
+        ck.bad(
+            at,
+            format!("kinds is required: one or more of {}", allowed.join(", ")),
+        );
+        return Vec::new();
+    }
+    let kinds = ck.strings(d, p, "kinds", false).unwrap_or_default();
+    if kinds.is_empty() {
+        ck.bad(
+            at.clone(),
+            format!(
+                "kinds lists nothing: give one or more of {}",
+                allowed.join(", ")
+            ),
+        );
+    }
+    let mut out: Vec<String> = Vec::new();
+    for kind in kinds {
+        if kind == h7_svc_context::RESERVED_KIND {
+            ck.refuse(
+                codes::MANIFEST_RESERVED,
+                at.clone(),
+                format!(
+                    "kind {kind:?} is not in this H7: it is kept for a later H7; use {}",
+                    allowed.join(", ")
+                ),
+            );
+        } else if !allowed.contains(&kind.as_str()) {
+            ck.bad(
+                at.clone(),
+                format!("{kind:?} is not a kind: use {}", allowed.join(", ")),
+            );
+        } else if out.contains(&kind) {
+            ck.bad(at.clone(), format!("{kind} is listed twice"));
+        } else {
+            out.push(kind);
+        }
+    }
+    out
+}
+
+/// `context:provide` comes from `[context.<source>]` tables only: one way
+/// to say it. A plugin lists `context` under `[services]` only to read.
+fn provide_listed(ck: &mut Ck<'_>, m: &Manifest) {
+    let listed =
+        (m.services.get(CONTEXT_KEY)).is_some_and(|s| s.scopes.iter().any(|x| x == PROVIDE));
+    if listed {
+        ck.bad(
+            path!["services", CONTEXT_KEY],
+            "provide is not listed under [services]: declare each source you provide as \
+             [context.<name>] with doc, model_doc and kinds, which grants context:provide",
+        );
     }
 }
 
@@ -1479,6 +1628,9 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
         "schedule" if m.schedule.contains_key(value) => Ok(()),
         // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         "schedule" => Err(format!("{value:?} is not declared in [schedule]")),
+        "context" if m.context.contains_key(value) => Ok(()),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
+        "context" => Err(format!("{value:?} is not declared in [context]")),
         // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         _ => Err(format!(
             "{kind:?} is not a trigger kind: {}",

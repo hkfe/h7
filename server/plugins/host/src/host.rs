@@ -729,6 +729,7 @@ impl PluginHost {
             tools: Arc::default(),
             health: Arc::default(),
             jobs: Arc::default(),
+            context: Arc::default(),
             threads: crate::events::Threads::default(),
         });
         // It finishes a swap a crash interrupted: file work, off the workers.
@@ -789,6 +790,9 @@ impl PluginHost {
         }
         // A call to a lazy plugin's tool wakes it through the host.
         shared.tools.attach(Arc::downgrade(&state));
+        // So does a search of a lazy plugin's context source, and the
+        // sources are listed from the host's specs.
+        shared.context.attach(Arc::downgrade(&state));
         // A problem the first `Settings:For` read of a folder finds is
         // shown as a folder change's is.
         let weak = Arc::downgrade(&state);
@@ -853,6 +857,25 @@ impl PluginHost {
     /// through it (plugin API v3 23.5).
     pub fn jobs(&self) -> Arc<crate::schedule::JobRegistry> {
         Arc::clone(&self.0.shared.jobs)
+    }
+
+    /// The plugins that provide context sources: the context service
+    /// lists, searches and fetches them through it (plugin API v3 23.3).
+    pub fn context(&self) -> Arc<crate::context::ContextRegistry> {
+        Arc::clone(&self.0.shared.context)
+    }
+
+    /// Every context source of every plugin the host can start, lazy ones
+    /// too, by plugin. A plugin whose last incarnation stopped is left
+    /// out until it starts again, as its tools are.
+    pub fn context_sources(&self) -> Vec<h7_services_api::pb::context::ContextSource> {
+        let down = self.0.shared.tools.down();
+        let down = down.borrow();
+        read(&self.0.shared.specs)
+            .values()
+            .filter(|spec| !down.contains(&spec.name))
+            .flat_map(|spec| crate::context::listed(&spec.manifest))
+            .collect()
     }
 
     /// Whether `name`'s jobs may fire now: it is known and running, or a
@@ -1754,6 +1777,21 @@ impl PluginHost {
     /// while another wakes it waits for the same start. False when no
     /// trigger matches, the plugin is eager, or it is held after a stop.
     pub(crate) async fn tool_called(&self, plugin: &str, tool: &str) -> bool {
+        self.woken(plugin, &Happening::Tool { plugin, tool }).await
+    }
+
+    /// A client or the agent searched or fetched `plugin`'s context
+    /// `source` and `plugin` has not taken it: wakes it as
+    /// [`PluginHost::tool_called`] does, by its `context:` trigger (plugin
+    /// API v3 23.3).
+    pub(crate) async fn source_called(&self, plugin: &str, source: &str) -> bool {
+        self.woken(plugin, &Happening::Context { plugin, source })
+            .await
+    }
+
+    /// Wakes a lazy `plugin` for `called` when one of its triggers
+    /// matches, writes the trigger to its log, and waits for its start.
+    async fn woken(&self, plugin: &str, called: &Happening<'_>) -> bool {
         let s = &self.0;
         if s.is_eager(plugin) {
             return false;
@@ -1764,8 +1802,7 @@ impl PluginHost {
         let Ok(Load::Lazy(triggers)) = load_of(&spec) else {
             return false;
         };
-        let called = Happening::Tool { plugin, tool };
-        let Some(hit) = triggers.into_iter().find(|t| t.matches(plugin, &called)) else {
+        let Some(hit) = triggers.into_iter().find(|t| t.matches(plugin, called)) else {
             return false;
         };
         // Parked: it never ran. Live: it is starting (or runs, and the
@@ -1786,7 +1823,7 @@ impl PluginHost {
         match self.ensure_plugin(plugin).await {
             Ok(()) => true,
             Err(e) => {
-                tracing::warn!(plugin = %plugin, error = %e, "waking a lazy plugin for its tool failed");
+                tracing::warn!(plugin = %plugin, error = %e, "waking a lazy plugin for a call failed");
                 false
             }
         }
@@ -2837,15 +2874,18 @@ fn renamed(name: &str, spec: PluginSpec) -> Result<PluginSpec, Box<Broken>> {
 /// When `spec` loads, from `[load]` alone (`catalog::uses` is not asked:
 /// a forced plugin is eager whatever it says). With no `[load] on`, its
 /// triggers come from its commands, keys and tools (plugin API v3 12).
-/// Each job it declares is a trigger either way (plugin API v3 23.5): a
-/// job that fires must wake it.
+/// Each job and context source it declares is a trigger either way
+/// (plugin API v3 23.5, 23.3): a job that fires, or a source that is
+/// searched, must wake it.
 // h7-lint: allow(plain-error) rt::lazy::plan's message, which plugins.list shows
 fn load_of(spec: &PluginSpec) -> Result<Load, String> {
     let m = &spec.manifest;
     let jobs = m.schedule.keys().map(|j| format!("schedule:{j}"));
+    let sources = m.context.keys().map(|s| format!("context:{s}"));
     let mut on: Vec<String> = m.load.on.clone();
     if !on.is_empty() {
         on.extend(jobs);
+        on.extend(sources);
         let on: Vec<&str> = on.iter().map(String::as_str).collect();
         // h7-lint: allow(plain-error) the same message, shown in plugins.list
         return plan(&spec.name, &on, m.load.eager, None).map_err(|e| e.to_string());
@@ -2856,6 +2896,7 @@ fn load_of(spec: &PluginSpec) -> Result<Load, String> {
         m.keys.keys().map(String::as_str),
         m.tools.keys().map(String::as_str),
         m.schedule.keys().map(String::as_str),
+        m.context.keys().map(String::as_str),
     );
     let on: Vec<&str> = on.iter().map(String::as_str).collect();
     // h7-lint: allow(plain-error) the same message, shown in plugins.list

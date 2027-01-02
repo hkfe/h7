@@ -160,6 +160,25 @@ fn the_tool_driver_gives_what_the_model_reads() {
     );
 }
 
+/// `h:Search` and `h:Fetch` ask the plugin's context sources through the
+/// host's registry, as the context service does (plugin API v3 23.3).
+#[test]
+fn the_context_drivers_search_and_fetch_a_source() {
+    let report = run(&fixture("shelf"), None).unwrap();
+    assert_eq!(report.failed, 0, "{}", report.text());
+    assert_eq!(
+        names(&report),
+        [
+            "shelf > context > wakes a lazy provider on the first search and gives at most 50 choices",
+            "shelf > context > fetches an item with the first kind and the id as its title",
+            "shelf > context > cuts an item at 64 KB and says it is truncated",
+            "shelf > context > gives no results when the provider fails, and logs why",
+            "shelf > context > times out a search at 1 s and a fetch at 5 s",
+            "shelf > context > fails for a source the plugin does not declare",
+        ]
+    );
+}
+
 /// Scheduled jobs fire on the spec's clock through the real schedule
 /// service: a due job wakes a lazy plugin, and a run is refused what needs
 /// a person and stops at its deadline (plugin API v3 23.5).

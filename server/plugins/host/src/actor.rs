@@ -139,6 +139,9 @@ pub struct Shared {
     pub health: Arc<crate::health::HealthRegistry>,
     /// The running plugins that declare jobs (plugin API v3 23.5).
     pub jobs: Arc<crate::schedule::JobRegistry>,
+    /// The running plugins that provide context sources (plugin API v3
+    /// 23.3).
+    pub context: Arc<crate::context::ContextRegistry>,
     /// Where typed thread events read their entries and the Thread
     /// node (plugin API v3 8.5): none until the server sets one.
     pub threads: crate::events::Threads,
@@ -206,6 +209,12 @@ pub enum Wake {
     Job(u64),
     /// Job run `.0` passed its deadline: stop its handler.
     JobExpired(u64),
+    /// Run the context search or fetch the registry numbered so (plugin
+    /// API v3 23.3).
+    Context(u64),
+    /// The context call numbered so ran past its deadline: stop its
+    /// handler.
+    ContextStop(u64),
 }
 
 /// Wakes incarnation `inc`, whose context is `ctx`, to fire
@@ -603,6 +612,10 @@ impl PluginActor {
                 "Schedule",
                 h7_plugins_runtime::schedule::schedule_local(m.schedule.keys().cloned().collect()),
             ),
+            (
+                "Context",
+                h7_plugins_runtime::context::context_local(crate::context::sources_of(m)),
+            ),
         ];
         // Its codes, for `h7 explain` and for the plugins it hands errors.
         crate::codes::fill(&m.name, &m.errors);
@@ -755,6 +768,13 @@ impl PluginActor {
         if !m.schedule.is_empty() {
             self.shared.jobs.started(&self.name, self.inc, ctx.clone());
         }
+        // Its context sources take calls from now on (plugin API v3 23.3).
+        self.shared.context.started(
+            &self.name,
+            self.inc,
+            ctx.clone(),
+            crate::context::sources_of(m),
+        );
         let started = StartedEvent {
             name: self.name.clone(),
             version: m.version.to_string(),
@@ -992,6 +1012,37 @@ impl PluginActor {
                 Wake::ToolStop(id) => {
                     self.job(faults, Entry::Call, move |lua| {
                         tools::stop(lua, id).map(|_| ())
+                    })
+                    .await;
+                }
+                Wake::Context(id) => {
+                    if let Some(call) = self.shared.context.take(id, &self.name, self.inc) {
+                        // Its id words a failure; `source` finds the handlers.
+                        let named = format!("{}.{}", self.name, call.source);
+                        let reply = call.reply;
+                        // A job that never runs drops `reply`: the caller
+                        // hears the plugin stopped.
+                        self.job(faults, Entry::Call, move |lua| {
+                            let reply: h7_plugins_runtime::context::Reply =
+                                Box::new(move |outcome| {
+                                    let _ = reply.send(outcome);
+                                });
+                            let asked = h7_plugins_runtime::context::Asked {
+                                call: id,
+                                named: &named,
+                                source: &call.source,
+                                kinds: &call.kinds,
+                                ask: &call.ask,
+                                thread: &call.thread,
+                            };
+                            h7_plugins_runtime::context::serve(lua, asked, reply)
+                        })
+                        .await;
+                    }
+                }
+                Wake::ContextStop(id) => {
+                    self.job(faults, Entry::Call, move |lua| {
+                        h7_plugins_runtime::context::stop(lua, id).map(|_| ())
                     })
                     .await;
                 }
@@ -1845,6 +1896,7 @@ impl PluginActor {
         self.shared.tools.stopped(&self.name, self.inc);
         self.shared.health.stopped(&self.name, self.inc);
         self.shared.jobs.stopped(&self.name, self.inc);
+        self.shared.context.stopped(&self.name, self.inc);
         let ctx = live.ctx.clone();
         // The pump stops first. An open it is sending right now is not in
         // the list below; it sees `stopped` and cancels that one itself.

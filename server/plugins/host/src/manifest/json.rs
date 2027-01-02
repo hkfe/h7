@@ -285,6 +285,12 @@ pub fn to_json(m: &Manifest) -> J {
     let schedule: Map<String, J> = (m.schedule.iter())
         .map(|(k, j)| (k.clone(), json!({"why": j.why})))
         .collect();
+    let context: Map<String, J> = (m.context.iter())
+        .map(|(k, c)| {
+            let v = json!({"doc": c.doc, "model_doc": c.model_doc, "kinds": c.kinds});
+            (k.clone(), v)
+        })
+        .collect();
     let provides: Map<String, J> = (m.provides.iter())
         .map(|(k, v)| (k.clone(), J::from(format!("{}.{}", v.major, v.minor))))
         .collect();
@@ -327,6 +333,10 @@ pub fn to_json(m: &Manifest) -> J {
         (
             "schedule",
             (!schedule.is_empty()).then_some(J::Object(schedule)),
+        ),
+        (
+            "context",
+            (!context.is_empty()).then_some(J::Object(context)),
         ),
         (
             "provides",

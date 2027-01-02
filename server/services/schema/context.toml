@@ -1,0 +1,96 @@
+#:schema ./schema.json
+# Pull-based context (plugin API v3 23.3). A plugin provides sources, each
+# declared as [context.<source>] in its manifest (which grants
+# context:provide) and served by Context:Provide in its code. A client or
+# the agent lists the sources, searches one and fetches an item from it.
+# Many providers coexist: a source is named <plugin>.<source>.
+[service]
+name = "Context"
+key = "context"
+version = "1.0.0"
+doc = "Sources of context that plugins provide, searched and fetched by clients and the agent."
+
+[types.ContextSource]
+doc = "One source a plugin provides."
+fields = { id = { n = 1, type = "string", doc = "<plugin>.<name>: what search and fetch take." }, plugin = { n = 2, type = "string" }, name = { n = 3, type = "string", doc = "Its name in the plugin's [context]: what @ completes." }, doc = { n = 4, type = "string", doc = "What the person reads." }, model_doc = { n = 5, type = "string", doc = "What the agent reads: when to search it and what a fetch gives." }, kinds = { n = 6, type = "list<string>", doc = "The kinds of item it gives: text, diff or log." } }
+
+[types.ContextItem]
+doc = "One item fetched from a source."
+fields = { source = { n = 1, type = "string", doc = "The source's id." }, id = { n = 2, type = "string" }, kind = { n = 3, type = "string", doc = "One of the source's kinds." }, title = { n = 4, type = "string" }, text = { n = 5, type = "string", doc = "At most 64 KB." }, truncated = { n = 6, type = "bool", doc = "The text was cut at 64 KB." } }
+
+[calls.sources]
+doc = "Every source the plugins provide, by id. A lazy plugin's sources are listed before it loads; a stopped plugin's are not."
+args = { thread = { n = 1, type = "address" } }
+returns = { sources = { n = 1, type = "list<ContextSource>" } }
+requires = { tool = "context:read" }
+
+[calls.search]
+doc = "Searches one source: its provider's Search runs with the query, within 1 s. A provider that fails gives no results."
+args = { thread = { n = 1, type = "address" }, source = { n = 2, type = "string", doc = "A source's id, or its name when one plugin alone provides it." }, query = { n = 3, type = "string", doc = "Empty for what the source offers first." }, limit = { n = 4, type = "u32?", doc = "At most 50, the default." } }
+returns = { choices = { n = 1, type = "list<intents.AskChoice>" } }
+requires = { tool = "context:read" }
+errors = ["h7/context_unknown_source", "h7/context_timeout"]
+
+[calls.fetch]
+doc = "Fetches one item from a source: its provider's Fetch runs with the id, within 5 s. The text is cut at 64 KB."
+args = { thread = { n = 1, type = "address" }, source = { n = 2, type = "string", doc = "A source's id, or its name when one plugin alone provides it." }, id = { n = 3, type = "string", doc = "An id a search gave." } }
+returns = { item = { n = 1, type = "ContextItem" } }
+requires = { tool = "context:read" }
+errors = ["h7/context_unknown_source", "h7/context_timeout", "h7/context_failed"]
+
+[errors.context_unknown_source]
+title = "No such context source"
+doc = "No running plugin provides that source, or its name is provided by more than one plugin."
+message = "{name} is not a context source{why}"
+next = "list the sources with context.sources and use one of their ids"
+fields = { name = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+class = "input"
+severity = "error"
+fixer = "person"
+retry = "no"
+caller_fault = true
+
+[errors.context_timeout]
+title = "A context source took too long"
+doc = "A provider must answer a search within 1 s and a fetch within 5 s."
+message = "{name} took longer than {ms} ms"
+next = "try again; if it keeps happening, tell the plugin's author: /plugin log shows what it did"
+fix = "make the source's Search answer within 1 s and its Fetch within 5 s"
+fields = { name = { n = 1, type = "string" }, ms = { n = 2, type = "u64" } }
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "yes"
+
+[errors.context_failed]
+title = "A context source failed"
+doc = "The provider raised an error, returned what is not an item, or is not running."
+message = "{name} failed: {why}"
+next = "update the plugin that provides it, or tell its author: /plugin log shows what it did"
+fix = "make the source's Fetch return { Title, Text, Kind? }, or raise a coded error"
+fields = { name = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+class = "plugin"
+severity = "error"
+fixer = "author"
+retry = "no"
+
+[errors.context_turn_cap]
+title = "Too much context in one turn"
+doc = "The agent fetches at most 16 items and 256 KB of context per turn (the setting context/max_per_turn)."
+message = "this turn has fetched {what} (the limit is {max})"
+next = "ask for less, or raise context/max_per_turn"
+fields = { what = { n = 1, type = "string" }, max = { n = 2, type = "u64" } }
+class = "limit"
+severity = "error"
+fixer = "person"
+retry = "no"
+
+[scopes.provide]
+doc = "Give the agent and you context from the sources it declares. The agent reads what it returns."
+sensitive = true
+consent = "install"
+
+[scopes.read]
+doc = "Search and read every plugin's context sources."
+sensitive = true
+consent = "install"

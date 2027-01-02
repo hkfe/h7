@@ -38,6 +38,7 @@ declare extern type H7 with
 	function GetService(self, name: "Catalog"): Catalog
 	function GetService(self, name: "Commands"): Commands
 	function GetService(self, name: "Config"): Config
+	function GetService(self, name: "Context"): Context
 	function GetService(self, name: "Debug"): Debug
 	function GetService(self, name: "Exec"): Exec
 	function GetService(self, name: "Files"): Files

@@ -63,6 +63,8 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("commands", "run", Listed),
     ("config", "read", Basic),
     ("config", "write", Sensitive),
+    ("context", "provide", Sensitive),
+    ("context", "read", Sensitive),
     ("debug", "tap", NotGrantable),
     ("diagnostics", "report", NotGrantable),
     ("exec", "run", Sensitive),

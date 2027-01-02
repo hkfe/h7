@@ -36,6 +36,7 @@ members = [
     "server/services/impl/approvals",
     "server/services/impl/backends",
     "server/services/impl/config",
+    "server/services/impl/context",
     "server/services/impl/notify",
     "server/services/impl/problems",
     "server/services/impl/exec",

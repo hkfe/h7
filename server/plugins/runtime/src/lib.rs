@@ -3,6 +3,7 @@
 //! answers by posting jobs to the VM (`rt::VmHandle::post`).
 
 pub mod bridge;
+pub mod context;
 pub mod entry_tap;
 pub mod error;
 pub mod errors;
