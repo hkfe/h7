@@ -381,7 +381,7 @@ targets (x86_64 Linux and Windows); pushes, the nightly, the `build` and
 
 On a pull request, `rust` runs on Linux only, as three jobs side by side:
 `rust (ubuntu-latest, lint)` (fmt and clippy) and `rust (ubuntu-latest,
-tests 1/2)` and `tests 2/2`, nextest shards (`--partition hash:N/2`)
+tests 1/2)` and `tests 2/2`, nextest shards (`--partition count:N/2`)
 that each build the tests and run half of them; together they run every
 test the single job ran. Windows (18 to 25 minutes) never runs on an
 ordinary pull request by itself. macOS runs on one only when the change

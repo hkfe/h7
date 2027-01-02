@@ -240,7 +240,7 @@ jobs:
       fail-fast: false
       matrix:
         # Linux always, as three jobs: `lint` (fmt and clippy) and the
-        # tests in two nextest shards (`--partition hash:N/2`: every test
+        # tests in two nextest shards (`--partition count:N/2`: every test
         # in exactly one). Each shard builds the tests itself (about two
         # minutes from the cache) and runs half of them; one job ran
         # clippy, the build and every test one after the other (6 to 7
@@ -323,12 +323,14 @@ jobs:
           fi
           echo "NEXTEST_PACKAGES=$args" >> "$GITHUB_ENV"
           echo "Testing: $args"
-      # A Linux shard runs its half of each tier's tests. The shards hash
-      # each test's name, so a test stays in its shard from run to run.
+      # A Linux shard runs its half of each tier's tests: every other test
+      # of each test binary (count), which splits a binary of slow tests
+      # between the shards. Hashing test names left one shard twice the
+      # other's integration time (120 s against 59 s).
       - name: Shard
         if: matrix.shard == '1' || matrix.shard == '2'
         shell: bash
-        run: echo "NEXTEST_PACKAGES=$NEXTEST_PACKAGES --partition hash:$SHARD/2" >> "$GITHUB_ENV"
+        run: echo "NEXTEST_PACKAGES=$NEXTEST_PACKAGES --partition count:$SHARD/2" >> "$GITHUB_ENV"
       # The session tests of h7-backend-claude and h7-backend-codex
       # (tests/session.rs) start fake-claude. A test build of the workspace
       # makes it (its crate has tests/); a build of some packages may not.
