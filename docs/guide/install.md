@@ -118,11 +118,11 @@ Each agent's own site has other ways to install it. What H7 can do with each one
 
 ### Claude Code
 
-On with no settings, and the backend new threads use unless `default_backend` in `config.toml` says otherwise. H7 was checked against Claude Code 2.1.356 and needs 2.1.346 or newer. Some features need it for now, whichever agent your threads use: plugin sessions and background agents run on Claude Code, and only Claude Code threads can be forked.
+On with no settings, and the backend new threads use unless `default_backend` in `config.toml` says otherwise. H7 was checked against Claude Code 2.1.356 and needs 2.1.346 or newer: `claude update` updates it. Some features need it for now, whichever agent your threads use: plugin sessions and background agents run on Claude Code, and only Claude Code threads can be forked.
 
 ### Codex (experimental)
 
-Off until you turn it on. H7 talks to it through `codex app-server`, so it needs a Codex CLI that has that command: `codex app-server --help` should answer. H7 was built and tested against Codex CLI 0.178.0.
+Off until you turn it on. H7 talks to it through `codex app-server` and needs Codex CLI 0.178.0 or newer (`codex --version`); it was built and tested against 0.178.0. An older one shows as off in `/backend`, with the version it found: update it with `npm install -g @openai/codex@latest`.
 
 1. Install the Codex CLI and sign in with `codex login` (with ChatGPT, or an OpenAI API key). Run `codex` on its own once in the folder you will use, to check it works.
 2. Turn it on in `config.toml` with `[backends.codex] enabled = true`. Add `default_backend = "codex"` to start new threads on it, or open one with `/backend codex --new`: see [Configuration](config.md#experimental-codex-sessions).
