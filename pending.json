@@ -1,1 +1,8 @@
-[]
+[
+  {
+    "name": "telemetry",
+    "version": "0.5.0",
+    "tier": "official",
+    "sha256": "d0e5c3772348635cc0f9ed87b3a1c02ce065f48d33a2a301b52038a0ce8295e6"
+  }
+]
