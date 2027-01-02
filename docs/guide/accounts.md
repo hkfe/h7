@@ -4,6 +4,8 @@ order: 5
 description: Stay signed in to any number of accounts of one provider, and move a thread between them by hand with /account.
 ---
 
+**You do not need this to start.** H7 uses the login your agent CLI already has: sign in to Claude Code once by running `claude` in a terminal, and every thread runs on that login, called **Main**. Nothing here has to be set up first. Read on only if you want a second login.
+
 Say you have a personal and a work login for Claude Code. H7 can stay signed in to both, and to as many more as you have, and each thread runs on the one you choose. Your usual login is called **Main**. Every other account gets a name you pick, such as Work.
 
 Only you move a thread to another account. H7 never does it by itself, also not at a usage limit, and at a limit it does not propose another account.

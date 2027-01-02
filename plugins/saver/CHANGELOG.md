@@ -1,5 +1,9 @@
 # saver
 
+## 0.7.1
+
+- No longer a default plugin: a new H7 does not install it. `h7 plugin install saver` adds the screensaver; a copy you already have stays installed.
+
 ## 0.7.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).

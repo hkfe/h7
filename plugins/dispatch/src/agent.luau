@@ -31,18 +31,34 @@ local runs: { [string]: { run: Run.Run, cursor: Log.Cursor? } } = {}
 --- dispatch's worktrees go.
 export type Clone = { folder: string, main: string }
 
--- The clone `folder` is in, when it is a clone of `repo`.
-local function clone_at(folder: string, repo: string): Clone?
-	local remote = Shared.out(Shared.git(folder, { "remote", "get-url", "origin" }))
-	if not Prompt.same_repo(remote, repo) then
-		return nil
+-- The clone `folder` is in, when it is a clone of `repo`; else nil and,
+-- when H7 would not run git there, why.
+local function clone_at(folder: string, repo: string): (Clone?, string?)
+	local ran = Shared.git(folder, { "remote", "get-url", "origin" })
+	if ran.err then
+		local e: any = ran.err
+		local next = if type(e) == "table" and type(e.next) == "string" and e.next ~= "" then " (" .. e.next .. ")" else ""
+		return nil, "H7 could not run git in " .. Shared.scrub(folder) .. ": " .. Shared.because(e) .. next
 	end
-	local trees = Git:Worktrees(folder):Await()
+	if not Prompt.same_repo(Shared.out(ran), repo) then
+		return nil, nil
+	end
+	local trees, err = Git:Worktrees(folder):Await()
+	if err then
+		return nil, "H7 could not read the worktrees of " .. Shared.scrub(folder) .. ": " .. Shared.because(err)
+	end
 	if not trees or #trees == 0 then
-		return nil
+		return nil, nil
 	end
+	-- gh runs there too, from now on.
+	Shared.folder = Shared.folder or folder
 	-- git lists the main worktree first.
-	return { folder = folder, main = trees[1].Path }
+	return { folder = folder, main = trees[1].Path }, nil
+end
+
+--- The clone `folder` is in, when it is a clone of `repo`.
+function M.at(folder: string, repo: string): Clone?
+	return (clone_at(folder, repo))
 end
 
 --- The clone setting's folder when it is a clone of `repo`, else nil: a
@@ -53,9 +69,9 @@ function M.configured(repo: string): (Clone?, string?)
 	if not configured then
 		return nil, nil
 	end
-	local clone = clone_at(configured, repo)
+	local clone, why = clone_at(configured, repo)
 	if not clone then
-		return nil, "dispatch's clone setting is not a clone of " .. repo .. " that H7 can run git in"
+		return nil, why or ("dispatch's clone setting is not a clone of " .. repo)
 	end
 	return clone, nil
 end
@@ -67,9 +83,15 @@ function M.clone(thread: string?, repo: string): (Clone?, string?)
 		return M.configured(repo)
 	end
 	local folder = if thread then Log.created(thread).cwd else ""
-	local clone = if folder ~= "" then clone_at(folder, repo) else nil
+	local clone, why = nil, nil
+	if folder ~= "" then
+		clone, why = clone_at(folder, repo)
+	end
 	if clone then
 		return clone, nil
+	end
+	if why then
+		return nil, why
 	end
 	return nil, "run it in a thread inside a clone of " .. repo .. ", or set dispatch's clone setting"
 end
@@ -203,26 +225,28 @@ end
 local function fill(thread: string, run: Run.Run): string?
 	local repo = Shared.repo()
 	local branch = Prompt.branch(run.number)
+	local folder = Log.created(thread).cwd
+	local at: Shared.RunOpts = { cwd = if folder ~= "" then folder else nil }
 	local found = Shared.dispatch_prs(
 		repo,
 		branch,
 		"number,baseRefName,url",
-		" | .[0] | \"\\(.number) \\(.baseRefName) \\(.url)\""
+		" | .[0] | \"\\(.number) \\(.baseRefName) \\(.url)\"",
+		at.cwd
 	)
 	local number, base, url = string.match(Shared.out(found) or "", "^(%d+) (%S+) (%S+)")
 	if not number then
 		return nil
 	end
-	local viewed = Shared.gh({ "pr", "view", number :: string, "--repo", repo, "--json", "body", "--jq", ".body" })
+	local viewed = Shared.gh({ "pr", "view", number :: string, "--repo", repo, "--json", "body", "--jq", ".body" }, at)
 	if not Shared.ok(viewed) then
 		return url
 	end
 	local about = Gather.about()
-	local folder = Log.created(thread).cwd
 	local head = if folder ~= "" then Shared.out(Shared.git(folder, { "rev-parse", "HEAD" })) else nil
 	-- The base cross-check of the reporter's checkout, from the issue.
 	local filed =
-		Shared.gh({ "issue", "view", tostring(run.number), "--repo", repo, "--json", "body", "--jq", ".body" })
+		Shared.gh({ "issue", "view", tostring(run.number), "--repo", repo, "--json", "body", "--jq", ".body" }, at)
 	local line = string.match("\n" .. (Shared.out(filed) or ""), "\n%- Base: ([^\n]+)")
 	local info = Run.info(run, {
 		version = about.version,
@@ -237,7 +261,7 @@ local function fill(thread: string, run: Run.Run): string?
 		ended = Shared.now() // 1000,
 	})
 	local body = Prompt.with_run((viewed.result :: Shared.Result).Stdout, Prompt.run(info))
-	Shared.gh({ "pr", "edit", number :: string, "--repo", repo, "--body-file", "-" }, { input = body })
+	Shared.gh({ "pr", "edit", number :: string, "--repo", repo, "--body-file", "-" }, { input = body, cwd = at.cwd })
 	return url
 end
 
@@ -313,7 +337,13 @@ end
 function M.settle()
 	for _, record in Shared.records() do
 		if record.state == "running" then
-			local found = Shared.dispatch_prs(record.repo, Prompt.branch(record.number), "url", " | .[0].url // \"\"")
+			local found = Shared.dispatch_prs(
+				record.repo,
+				Prompt.branch(record.number),
+				"url",
+				" | .[0].url // \"\"",
+				record.folder
+			)
 			local url = string.match(Shared.out(found) or "", "https://%S+")
 			if url then
 				finish(record.number, url, nil)

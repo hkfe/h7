@@ -11,6 +11,8 @@ import {
   ChoiceList,
   type DecodedOption,
   isActionId,
+  type ModelEntry,
+  OptionKind,
   type LayerCatalog,
   type MountView,
   patternProblem,
@@ -72,6 +74,7 @@ import { keyName } from "./keys"
 import { type ListView, move as moveList } from "./list"
 import { exactAt, exactOnly, parseCommand, query } from "./menu"
 import { type OptionStep, OptionPicker, type RouteMarks, type SaveCatalog, SettingsForm } from "./options"
+import { agentTrouble } from "./providers"
 import { type BrowserStep, UiBrowser } from "./browser"
 import { type AccentPicks, type AccentStore, accentKey } from "./accent_store"
 import { IDLE_SCREEN_MS, MountFocus, SLOT_NAMES, stopsOf, TOAST_SHOW_MS, type UiStep } from "./plugin_ui"
@@ -1309,7 +1312,7 @@ export class App {
     const list = this.agentList()
     const at = list.findIndex((a) => a.id === this.viewing)
     const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
-    // A key a script bound, which the view does not use (ctrl+b, ctrl+t), or a chord's last key.
+    // A key a script bound, which the view does not use (ctrl+b), or a chord's last key.
     const chord = ctrlC ? undefined : this.chordStep(key, pending, now)
     if (chord === null) return
     if (chord !== undefined) {
@@ -2874,12 +2877,30 @@ export class App {
   /**
    * The thread's model and each of its choice options as the server labels
    * them (`Catalog.selectionLabels`): nothing when the server has no name for
-   * what the thread has.
+   * what the thread has. A thread nobody picked for has no selection node
+   * (the server writes one on the first pick), so then it is its route's:
+   * the model the route names, or the provider's default model, with each
+   * option's default (`routeLabels`).
    */
   selectionLabels(): SelectionLabels {
     const catalog = this.server.catalog
     const thread = this.thread()
-    return catalog && thread !== undefined ? catalog.selectionLabels(thread) : { options: {} }
+    if (!catalog || thread === undefined) return { options: {} }
+    if (catalog.selection(thread)) return catalog.selectionLabels(thread)
+    return routeLabels(catalog.models({ thread }), this.server.threadRow?.(thread)?.route)
+  }
+
+  /**
+   * Why the shown thread's coding agent cannot start, in the server's
+   * words (`state/providers`): nothing when it can, or before the server
+   * has listed its providers.
+   */
+  agentTrouble(): string | undefined {
+    const catalog = this.server.catalog
+    if (!catalog) return undefined
+    const thread = this.thread()
+    const selected = thread === undefined ? undefined : catalog.selection(thread)?.provider
+    return agentTrouble(catalog.providers(thread), selected || undefined)
   }
 
   /**
@@ -2911,7 +2932,14 @@ export class App {
     const target = thread === undefined ? undefined : pickTargetFor(action, thread)
     if (!catalog || !target) return
     const picker = OptionPicker.open(catalog, target)
-    if (!picker) return
+    if (!picker) {
+      // No models: say why, not nothing. Usually the agent cannot start.
+      if (target.kind === "model") {
+        const why = this.agentTrouble()
+        this.notice(why ?? "No models to choose from yet: the coding agent has not listed any. Try again in a moment.", why ? "warn" : "info")
+      }
+      return
+    }
     const state: OptionPick = { kind: "option", option: picker, ...(target.kind === "model" ? { routes: () => this.routeMarks(target.thread) } : {}) }
     this.showPicker(state)
     // Under the models, the backends that are off, dimmed, with how to turn each on (0.5 showed them so).
@@ -5611,4 +5639,23 @@ function sameView(a: IntentView, b: IntentView): boolean {
   if (a.kind === "thread" && b.kind === "thread") return a.thread === b.thread
   if (a.kind === "log" && b.kind === "log") return a.plugin === b.plugin
   return true
+}
+
+/**
+ * What a thread runs on before anyone picked for it, as the catalog labels
+ * it: the model its route names, else the provider's default model, and for
+ * each choice option of that model the label of its default value. Nothing
+ * when the catalog does not list the model.
+ */
+export function routeLabels(models: readonly ModelEntry[], route: RouteRef | undefined): SelectionLabels {
+  if (!route) return { options: {} }
+  const model = models.find((m) => m.provider === route.backend && (route.model === undefined ? m.default : m.id === route.model))
+  if (!model) return { options: {} }
+  const options: Record<string, string> = {}
+  for (const o of model.options) {
+    if (o.kind !== OptionKind.CHOICE) continue
+    const label = o.choices.find((c) => c.value === o.default)?.label
+    if (label !== undefined) options[o.id] = label
+  }
+  return { ...(model.label ? { model: model.label } : {}), options }
 }

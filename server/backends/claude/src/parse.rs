@@ -759,9 +759,20 @@ fn user_line(value: &Value) -> Vec<Event> {
         _ => None,
     };
     if let Some(output) = text.and_then(local_command_output) {
+        // The CLI's answer to H7's own `set_model`: the thread's route row
+        // says the switch already, in the catalog's words.
+        if model_echo(&output) {
+            return Vec::new();
+        }
         return vec![Event::notice(output)];
     }
     tool_results(value)
+}
+
+/// `Set model to haiku (claude-haiku-5-5)`, with or without the CLI's
+/// bold: what the CLI prints when its model is changed.
+fn model_echo(output: &str) -> bool {
+    output.starts_with("Set model to ")
 }
 
 /// The text inside `<local-command-stdout>` or `<local-command-stderr>`,

@@ -4,6 +4,8 @@ order: 2
 description: Start H7, talk to your agent, answer approvals, and come back to a chat later.
 ---
 
+First sign in to your agent CLI once, in its own terminal: for Claude Code, run `claude` and follow its sign-in. H7 uses that login; there are no H7 accounts to make first ([Several accounts](accounts.md) is only for a second login).
+
 In the folder you want to work in:
 
 ```commands
@@ -15,6 +17,8 @@ h7 stop            stop the server
 ```
 
 ![The H7 window after one turn. The top bar shows the chat's title, Refuse tokens at exp, and the git branch fix/token-expiry. Claude searches for payload.exp, reads src/auth/token.ts, changes the check from greater-than to greater-or-equal, adds a test, and runs bun test test/auth: 14 tests pass. At the bottom, the input box and the status line: accept edits, opus 5.5, 25% context, $0.38](../images/guide/chat.png "A chat after one turn: each tool call is one line with its result on the right, and every edit shows its diff.")
+
+If the agent cannot start (its CLI is not installed, is too old, or is turned off), the start screen says so, with the server's reason and what to do, before you type; `/model` says the same when there are no models to choose. [Troubleshooting](troubleshooting.md) has each message.
 
 ## One server, many windows
 
@@ -47,6 +51,6 @@ Questions use the same box: the options by number, `Other` to type your own answ
 
 ## Every thread
 
-`ctrl+b` lists every thread on the server: this window's, other windows', dormant ones and background ones. This window's thread comes first, then the ones waiting for an answer that no window shows, the longest wait first, then the rest by last activity; dormant ones come last, dimmed. Each thread's subagents sit under it, with what they ask or are doing. Enter opens a thread, or a subagent's transcript; Esc comes back. When threads no window shows wait for you, the status line says `◆ 2 need you` and `ctrl+n` opens the one that has waited longest. `ctrl+t` shows the plan.
+`ctrl+b` lists every thread on the server: this window's, other windows', dormant ones and background ones. This window's thread comes first, then the ones waiting for an answer that no window shows, the longest wait first, then the rest by last activity; dormant ones come last, dimmed. Each thread's subagents sit under it, with what they ask or are doing. Enter opens a thread, or a subagent's transcript; Esc comes back. When threads no window shows wait for you, the status line says `◆ 2 need you` and `ctrl+n` opens the one that has waited longest.
 
 ![The threads list. The chat Refuse tokens at exp, open here, asks to run Bash bun test. Under it, its subagents: audit sessions asks for the same command, audit webhooks is reading src/webhooks.ts, and 1 done](../images/guide/threads.png "The threads list: this window's chat is first, with its subagents under it.")

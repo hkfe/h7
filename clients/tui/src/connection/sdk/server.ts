@@ -53,7 +53,7 @@ import { type Problem as PbProblem, ProblemSchema } from "@h7/client/pb/h7/svc/p
 
 import { boundActions, linkCaps } from "../../input/actions"
 import { filesIn } from "../../input/attach"
-import type { Agent, AgentState, Chat, Chip, Event, IntentOp, KeyBinding, Level, UiPiece, QueueGetResult, QueueOp, SessionInfo, SessionResult, Todo } from "../../model"
+import type { Agent, AgentState, Chat, Chip, Event, IntentOp, KeyBinding, Level, UiPiece, QueueGetResult, QueueOp, SessionInfo, SessionResult } from "../../model"
 import { entrySeqs } from "../../view/transcript"
 import type {
   Account,
@@ -103,8 +103,7 @@ export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plug
  */
 export const CATALOG_PATTERN = "**"
 export const OPEN_TIMEOUT_MS = 10_000
-export const WAITING_UI = "h7:waiting"
-/** The ui id of the window's key bindings (`keys`): the threads list, the plan and the plugins' actions. */
+/** The ui id of the window's key bindings (`keys`): the threads list and the plugins' actions. */
 export const PLUGIN_KEYS_UI = "h7:plugin-keys"
 /** The ui id of the notes (`notes`), the SDK's ToastQueue whole. */
 export const NOTES_UI = "h7:notes"
@@ -203,10 +202,8 @@ export class SdkServer implements LinkedServer {
   /** The open backend lists, by ui id: the thread and the provider of each row. */
   private readonly backendPicks = new Map<string, { thread: string; providers: string[] }>()
   /** Agent nodes seen, by address: their number in their thread, and when this window first saw them run and end. */
-  private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number; todo?: string }>()
-  /** Each followed thread's todos, as its last TodoWrite call left them. */
-  private readonly todos = new Map<string, Todo[]>()
-  /** The threads list (ctrl+b) and the plan (ctrl+t): 0.5's agents plugin, built in. */
+  private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number }>()
+  /** The threads list (ctrl+b): 0.5's agents plugin, built in. */
   private readonly agentsLists: AgentsLists
   private readonly stops: (() => void)[] = []
   /** connect() resolved, so the link is up when this is made. */
@@ -214,8 +211,8 @@ export class SdkServer implements LinkedServer {
   private wasDown = false
   /** This window asked `server.stop`: the next loss is a stop. */
   private stopping = false
-  /** The waiting count last shown; 0 when none is. */
-  private waitingShown = 0
+  /** Calls this window's link holds back for a rate limit or a busy server. */
+  private linkWaits = 0
   /** What waits on the server's limits, as last sent to the App. */
   private serverWaits = 0
   /** The ready update, as last sent to the App. */
@@ -268,7 +265,6 @@ export class SdkServer implements LinkedServer {
           .filter((n) => threadOf(n.address) === thread)
           .map((n) => this.agentOf(n))
           .sort((a, b) => a.n - b.n),
-      todos: (thread) => this.todos.get(thread) ?? [],
       shown: () => this.shown,
       backends: () => this.ports.backends(),
       ui: (m) => this.ui(m),
@@ -837,11 +833,7 @@ export class SdkServer implements LinkedServer {
       for (const e of b.entries) {
         entry.seq = Number(e.seq)
         const events = routes.add(e, this.decoders.decode(toRecord(thread, e)))
-        for (const event of events) {
-          entrySeqs.set(event, entry.seq)
-          const todos = todosOf(event)
-          if (todos) this.todosChanged(thread, todos)
-        }
+        for (const event of events) entrySeqs.set(event, entry.seq)
         const moved = movedTo(events)
         if (moved !== undefined) entry.movedTo = moved
         if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
@@ -1143,9 +1135,7 @@ export class SdkServer implements LinkedServer {
     let seen = this.agentsSeen.get(node.address)
     if (!seen) {
       const n = [...this.agentsSeen.keys()].filter((a) => threadOf(a) === thread).length + 1
-      // The todo it took: the one in progress when this window first saw it.
-      const todo = this.todos.get(thread)?.find((t) => t.status === "in_progress")?.content
-      seen = { n, started: Date.now(), ...(todo ? { todo } : {}) }
+      seen = { n, started: Date.now() }
       this.agentsSeen.set(node.address, seen)
     }
     const agent = agentInfo(node, seen.n)
@@ -1155,7 +1145,6 @@ export class SdkServer implements LinkedServer {
     const parent = node.address.slice(0, node.address.lastIndexOf("/agent/"))
     if (parent !== thread) agent.parent = parent.slice(`${thread}/agent/`.length)
     if (agent.state === "done" || agent.state === "failed") agent.ended_at = seen.ended ??= Date.now()
-    if (seen.todo) agent.todo = seen.todo
     return agent
   }
 
@@ -1180,12 +1169,6 @@ export class SdkServer implements LinkedServer {
           windows: this.attachedTo(n.address),
         }
       })
-  }
-
-  /** A thread's todos changed (a TodoWrite call): an open plan shows them. */
-  private todosChanged(thread: string, todos: Todo[]): void {
-    this.todos.set(thread, todos)
-    this.agentsLists.changed()
   }
 
   /**
@@ -1348,23 +1331,18 @@ export class SdkServer implements LinkedServer {
   }
 
   /**
-   * Spec 10.1 "3 waiting". The App adds each notice to the transcript, so
-   * a notice goes only when the count rises past the one shown (never on a
-   * fall), and an `answered` piece closes it at 0.
+   * Spec 10.1 "3 waiting": calls the link holds back count in the status
+   * line's `N waiting on limits`, with the Limits nodes' waits. Never a
+   * line in the chat: it comes and goes with the server's load.
    */
   private waitingChanged(n: number): void {
-    if (n > this.waitingShown) {
-      this.waitingShown = n
-      this.ui({ type: "ui", ui_id: WAITING_UI, piece: { kind: "notice", text: `${n} waiting (a rate limit or a busy server; nothing was refused)`, level: "info" } })
-    } else if (n === 0 && this.waitingShown > 0) {
-      this.waitingShown = 0
-      this.ui({ type: "ui", ui_id: WAITING_UI, piece: { kind: "answered", ui_id: WAITING_UI } })
-    }
+    this.linkWaits = n
+    this.limitsChanged()
   }
 
-  /** The Limits nodes' waits, summed over every node this window follows: sent when the sum changes. */
+  /** The Limits nodes' waits, summed over every node this window follows, and the link's own: sent when the sum changes. */
   private limitsChanged(): void {
-    const count = this.ofType("Limits").reduce((n, node) => n + limitsWaiting(node), 0)
+    const count = this.ofType("Limits").reduce((n, node) => n + limitsWaiting(node), this.linkWaits)
     if (count === this.serverWaits) return
     this.serverWaits = count
     for (const fn of this.limitsFns) fn(count)
@@ -1436,8 +1414,8 @@ export class SdkServer implements LinkedServer {
   }
 
   /**
-   * The key bindings the App runs through `ui.key`: the threads list and
-   * the plan (the TUI's own actions, contract spec 5.7), then the plugins'
+   * The key bindings the App runs through `ui.key`: the threads list (the
+   * TUI's own action, contract spec 5.7), then the plugins'
    * key actions (catalog/main.actions, source plugin:<name>). All go
    * through `keymap` after the TUI's other keys: a plugin key one of those
    * has loses it (a key_conflict warning), even one the person bound in
@@ -1561,18 +1539,6 @@ function askChoices(node: ReplicaNode): { id: string; label: string; detail: str
     const c = details.find((d) => d.id === id)
     const label = c?.label || (id === "yes" ? "Yes" : id === "no" ? "No" : id)
     return [{ id, label, detail: c?.detail ?? "" }]
-  })
-}
-
-/** The todos a TodoWrite call sets (Claude's `{ todos: [{ content, status, activeForm }] }`); none for any other event. */
-export function todosOf(event: Event): Todo[] | undefined {
-  if (event.kind !== "tool_call" || event.name !== "TodoWrite") return undefined
-  const list = (event.input as { todos?: unknown } | null)?.todos
-  if (!Array.isArray(list)) return undefined
-  return list.flatMap((t): Todo[] => {
-    const o = t as { content?: unknown; status?: unknown; activeForm?: unknown }
-    if (typeof o?.content !== "string") return []
-    return [{ content: o.content, status: typeof o.status === "string" ? o.status : "pending", ...(typeof o.activeForm === "string" ? { active_form: o.activeForm } : {}) }]
   })
 }
 

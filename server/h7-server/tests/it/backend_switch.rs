@@ -1,8 +1,10 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-//! `[backends.<id>] enabled`, as in 0.5: Claude Code always on, every
-//! other backend off until its table says `enabled = true`; an off backend
-//! is offered disabled and never started. Fake engines only.
+//! `[backends.<id>] enabled`: every shipped backend is on without any
+//! setting (its probe says whether the CLI is installed), `enabled = false`
+//! turns one off, Claude Code is always on and the generic ACP backend is
+//! on once config names its program. An off backend is offered disabled
+//! and never started. Fake engines only.
 
 use crate::support;
 
@@ -11,56 +13,64 @@ use std::sync::atomic::Ordering;
 
 use h7_backend_contract::{EventBody, ProviderModel};
 use h7_backend_runtime::SessionEvent;
+use h7_backend_runtime::launch::{DetectError, SpawnError};
 use h7_server::backend_switch::Switches;
-use h7_server::offers::offer_switched;
+use h7_server::offers::{not_ready_reason, offer_switched};
 use h7_server::systems::services::backend_manifests;
 use h7_services_api::pb::catalog as c;
 use h7_services_host::own_log::read_all;
 use h7_services_host::testing::TestEnv;
 use h7_svc_catalog::{Builtins, Catalog, TomlSettings};
-use h7_threads::host::EngineFactory;
+use h7_threads::host::{CliNotReady, EngineFactory};
 use prost::Message;
 use support::engines::{Script, fake_engine_factory};
 
 const SHIPPED: [&str; 5] = ["claude", "codex", "acp", "gemini", "opencode"];
 
 #[test]
-fn only_claude_is_on_without_config() {
+fn every_installed_cli_is_on_without_config() {
     let none = Switches::parse("");
     for id in SHIPPED {
-        assert_eq!(none.enabled(id), id == "claude", "{id}");
+        assert_eq!(none.enabled(id), id != "acp", "{id}");
     }
     assert_eq!(
         Switches::parse("not [ toml"),
         none,
-        "a bad file turns nothing on"
+        "a bad file sets nothing"
+    );
+    assert_eq!(
+        none.why_off("acp").as_deref(),
+        Some("no agent named: set program under [backends.acp] in config.toml")
     );
 }
 
 #[test]
-fn a_backend_is_on_only_with_enabled_true() {
+fn enabled_false_turns_a_backend_off() {
     let s = Switches::parse(
-        "[backends.codex]\nenabled = true\n\
-         [backends.gemini]\nenabled = false\n\
+        "[backends.codex]\nenabled = false\n\
+         [backends.gemini]\nenabled = true\n\
          [backends.opencode]\nenabled = \"yes\"\n\
          [backends.acp]\nprogram = \"agent\"\n\
          [backends.claude]\nenabled = false\n",
     );
-    assert!(s.enabled("codex"));
-    assert!(!s.enabled("gemini") && !s.enabled("opencode") && !s.enabled("acp"));
+    assert!(!s.enabled("codex"));
+    assert!(s.enabled("gemini") && s.enabled("opencode") && s.enabled("acp"));
     assert!(s.enabled("claude"), "Claude Code cannot be turned off");
     assert_eq!(
-        Switches::off_reason("codex"),
-        "experimental: set enabled = true under [backends.codex] in config.toml"
+        s.why_off("codex").as_deref(),
+        Some("turned off: enabled = false under [backends.codex] in config.toml")
     );
+    assert_eq!(s.why_off("gemini"), None);
+    let acp = Switches::parse("[backends.acp]\nprogram = \"agent\"\nenabled = false\n");
+    assert!(!acp.enabled("acp"), "enabled = false wins over a program");
 }
 
 #[test]
-fn the_backend_list_says_which_are_on_and_how_to_turn_on_the_rest() {
+fn the_backend_list_says_which_are_on_and_why_the_rest_are_off() {
     let mut list = h7_backend_services::catalog(&backend_manifests().unwrap())
         .0
         .0;
-    let s = Switches::parse("[backends.codex]\nenabled = true\n");
+    let s = Switches::parse("[backends.gemini]\nenabled = false\n");
     for info in &mut list {
         s.mark(info);
     }
@@ -84,7 +94,37 @@ fn the_backend_list_says_which_are_on_and_how_to_turn_on_the_rest() {
     );
     assert_eq!(
         gemini.why.as_deref(),
-        Some("experimental: set enabled = true under [backends.gemini] in config.toml")
+        Some("turned off: enabled = false under [backends.gemini] in config.toml")
+    );
+}
+
+#[test]
+fn a_missing_or_old_cli_says_what_to_install() {
+    let hint = "Install the Codex CLI: npm install -g @openai/codex".to_owned();
+    let missing = CliNotReady {
+        hint: hint.clone(),
+        cause: DetectError::Spawn(SpawnError::NotFound {
+            program: "codex".into(),
+            hint: None,
+        }),
+    };
+    assert_eq!(
+        not_ready_reason("Codex", &missing),
+        "Codex is not installed. Install the Codex CLI: npm install -g @openai/codex"
+    );
+    let old = CliNotReady {
+        hint,
+        cause: DetectError::TooOld {
+            program: "codex".into(),
+            found: "0.177.4".into(),
+            min: "0.178.0".into(),
+            hint: String::new(),
+        },
+    };
+    assert_eq!(
+        not_ready_reason("Codex", &old),
+        "Codex 0.177.4 is too old: H7 needs 0.178.0 or newer. \
+         Update it: npm install -g @openai/codex"
     );
 }
 
@@ -127,7 +167,7 @@ async fn an_off_backend_is_offered_disabled_and_never_started() {
     let claude = fake_engine_factory("claude", up());
     let codex = fake_engine_factory("codex", up());
     let gemini = fake_engine_factory("gemini", up());
-    let switches = Switches::parse("[backends.gemini]\nenabled = true\n");
+    let switches = Switches::parse("[backends.codex]\nenabled = false\n");
     let tasks = offer_switched(
         catalog.clone(),
         vec![
@@ -136,7 +176,7 @@ async fn an_off_backend_is_offered_disabled_and_never_started() {
             gemini.clone(),
         ],
         env.home(),
-        Some(switches),
+        Some(switches.clone()),
     );
     for t in tasks {
         t.await.unwrap();
@@ -167,7 +207,7 @@ async fn an_off_backend_is_offered_disabled_and_never_started() {
     );
     assert_eq!(
         sets[1].reason.as_deref(),
-        Some(Switches::off_reason("codex").as_str())
+        switches.why_off("codex").as_deref()
     );
     assert!(
         claude.stopped.load(Ordering::SeqCst) && gemini.stopped.load(Ordering::SeqCst),

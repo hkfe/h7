@@ -42,19 +42,19 @@ end
 
 -- Files the issue: its number and URL, or why not. Only collaborators may
 -- label, so a refused label files it again without.
-local function create(issue: Agent.Issue): (number?, string?, string?)
+local function create(issue: Agent.Issue, folder: string): (number?, string?, string?)
 	local args =
 		{ "issue", "create", "--repo", issue.repo, "--title", Prompt.issue_title(issue.title), "--body-file", "-" }
 	local labelled = table.clone(args)
 	table.insert(labelled, "--label")
 	table.insert(labelled, "dispatch")
-	local ran = Shared.gh(labelled, { input = issue.body, timeout = 120 })
+	local ran = Shared.gh(labelled, { input = issue.body, timeout = 120, cwd = folder })
 	if not Shared.ok(ran) then
 		local text = string.lower(if ran.result then ran.result.Stderr else "")
 		if not string.find(text, "label", 1, true) then
 			return nil, nil, "gh issue create: " .. Shared.why(ran)
 		end
-		ran = Shared.gh(args, { input = issue.body, timeout = 120 })
+		ran = Shared.gh(args, { input = issue.body, timeout = 120, cwd = folder })
 		if not Shared.ok(ran) then
 			return nil, nil, "gh issue create: " .. Shared.why(ran)
 		end
@@ -77,7 +77,7 @@ type Pending = { filing: Filing, thread: string, issue: Agent.Issue, clone: Agen
 -- Files, then starts the agent: "Dispatched #n", or what failed.
 local function post(p: Pending)
 	local f, issue = p.filing, p.issue
-	local n, url, err = create(issue)
+	local n, url, err = create(issue, p.clone.folder)
 	if not n then
 		drop(f)
 		Shared.note("Dispatch failed: " .. (err :: string), "error")
@@ -90,6 +90,7 @@ local function post(p: Pending)
 		url = url,
 		state = "running",
 		origin = p.thread,
+		folder = p.clone.folder,
 		at = Shared.now(),
 	}
 	local thread, why = Agent.start(record, issue, p.clone, p.thread)
@@ -103,7 +104,7 @@ local function post(p: Pending)
 		local note = "H7 could not start the local agent for this issue ("
 			.. Shared.scrub(why)
 			.. "), so no fix is being worked on from this dispatch."
-		Shared.gh({ "issue", "comment", tostring(n), "--repo", issue.repo, "--body-file", "-" }, { input = note })
+		Shared.gh({ "issue", "comment", tostring(n), "--repo", issue.repo, "--body-file", "-" }, { input = note, cwd = p.clone.folder })
 		return
 	end
 	record.session = thread

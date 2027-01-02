@@ -50,7 +50,6 @@ tier = "official"
 
 [plugins.dispatch]
 tier = "official"
-default = true
 
 [plugins.fork]
 tier = "official"
@@ -78,7 +77,6 @@ reason = "replaced by the /model built-in"
 
 [plugins.motion]
 tier = "official"
-default = true
 
 [plugins.notifications]
 tier = "official"
@@ -86,7 +84,6 @@ default = true
 
 [plugins.saver]
 tier = "official"
-default = true
 
 [plugins.status]
 tier = "official"

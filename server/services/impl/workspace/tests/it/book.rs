@@ -420,3 +420,42 @@ fn an_io_error_says_what_to_do() {
     assert!(text.contains("boom"), "{text}");
     assert!(text.contains("check that"), "{text}");
 }
+
+#[test]
+fn adopt_names_a_folder_no_workspace_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let proj = folder(&home, "proj");
+    let other = folder(dir.path(), "else/proj");
+    let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
+
+    let h = book.adopt(&proj, Some(&home)).unwrap().unwrap();
+    assert_eq!(h, handle("ws://you/laptop/proj"));
+    assert_eq!(book.handle_for(&proj), Some(h.clone()));
+    // Kept on disk, so the next server has it.
+    let again = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
+    assert_eq!(again.handle_for(&proj), Some(h));
+
+    // A folder a workspace holds, itself or below it, is left alone.
+    assert_eq!(book.adopt(&proj, Some(&home)).unwrap(), None);
+    let sub = folder(&proj, "src");
+    assert_eq!(book.adopt(&sub, Some(&home)).unwrap(), None);
+
+    // Another folder of the same name gets the next free one.
+    let h2 = book.adopt(&other, Some(&home)).unwrap().unwrap();
+    assert_eq!(h2, handle("ws://you/laptop/proj-2"));
+    assert_eq!(book.entries().len(), 2);
+}
+
+#[test]
+fn adopt_never_names_the_home_folder_or_a_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = folder(dir.path(), "home");
+    let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
+    assert_eq!(book.adopt(&home, Some(&home)).unwrap(), None);
+    let root: PathBuf = home.ancestors().last().unwrap().to_path_buf();
+    assert_eq!(book.adopt(&root, None).unwrap(), None);
+    assert_eq!(book.adopt(Path::new("relative"), None).unwrap(), None);
+    assert!(book.entries().is_empty());
+    assert!(!dir.path().join("workspaces.toml").exists());
+}

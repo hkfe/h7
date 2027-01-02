@@ -828,6 +828,12 @@ else
     [ -z "$hint" ] || note "This terminal: $hint"
 fi
 
+# H7 runs an agent CLI it does not install: say which are there, or how to get one.
+agents=
+for a in claude codex gemini opencode; do
+    command -v "$a" >/dev/null 2>&1 && agents="${agents:+$agents, }$a"
+done
+
 title="H7 $version is installed"
 [ "$check_ok" = 1 ] || title="H7 $version is installed, with a warning above"
 {
@@ -835,6 +841,11 @@ title="H7 $version is installed"
     printf 'version\t%s\n' "$version, $channel"
     printf 'PATH\t%s\n' "$path_state"
     [ -z "$hint" ] || printf 'terminals\t%s\n' "$hint"
+    if [ -n "$agents" ]; then
+        printf 'agents\t%s (sign in to one once in its own terminal)\n' "$agents"
+    else
+        printf 'agents\tnone found. Install Claude Code: npm install -g @anthropic-ai/claude-code, then run claude once to sign in\n'
+    fi
     printf '\n'
     if [ "$no_path" = 1 ] || { [ "$add_path" = 0 ] && [ "$path_there" = 0 ]; }; then
         printf 'start\t%s/h7 (it needs an agent CLI such as Claude Code, signed in)\n' "$(shown "$bin")"
