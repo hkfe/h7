@@ -22,6 +22,22 @@
 -- What one send holds (Count.body): schema, install_id, tokens, version.
 -- A failed send waits 5 minutes, then twice as long each time, up to a
 -- day; the tokens wait with it (at most Count.MAX_TOKENS per send).
+--
+-- Plugin reports (plugin API v3 17.6) are separate, for plugin authors:
+--
+--   plugin_reports off (the default)  nothing is counted or sent.
+--   plugin_reports on                 H7 counts what registry plugins do
+--                                     wrong. Once a day this plugin reads
+--                                     the batch (Plugins:Reports; H7 asks
+--                                     the person the first time) and sends
+--                                     it to /api/plugin-reports with its
+--                                     own random id, never the token id.
+--   plugin_reports off again          the id and anything unsent are
+--                                     forgotten, and H7 drops its counts.
+--
+-- What one batch holds (Reports.body): counts, error codes, plugin file
+-- lines, function names, tools and hook points. No text, paths, settings
+-- or threads.
 
 local Input = h7:GetService("Input")
 local UI = h7:GetService("UI")
@@ -30,10 +46,14 @@ local Settings = h7:GetService("Settings")
 local Storage = h7:GetService("Storage")
 local Usage = h7:GetService("Usage")
 local Net = h7:GetService("Net")
+local Plugins = h7:GetService("Plugins")
 local Count = require("./count")
+local Reports = require("./reports")
 
 local share = Settings:Bool("share_tokens")
 local endpoint = Settings:String("endpoint")
+local shareReports = Settings:Bool("plugin_reports")
+local reportsEndpoint = Settings:String("reports_endpoint")
 
 local QUESTION = "Share an anonymous count of tokens H7 processes? Only a random install id, "
 	.. "the token count and the H7 version are sent. Nothing about your work."
@@ -45,6 +65,7 @@ local K_CONSENT = "consent" -- "yes" or "no"
 local K_ID = "install_id"
 local K_SENT = "sent" -- the total at the last send (or at the yes)
 local K_ASKED = "asked_ms" -- when the question last went up
+local K_REPORTS_ID = "reports_id" -- the plugin reports' own id
 
 type State = {
 	loaded: boolean,
@@ -64,6 +85,29 @@ local state: State = {
 	loaded = false,
 	failures = 0,
 	nextAt = 0,
+	busy = false,
+	epoch = 0,
+}
+
+-- Plugin reports, in memory apart from the id.
+type ReportsState = {
+	id: string?,
+	-- A batch read and not sent yet: it is sent again after a failure.
+	body: string?,
+	failures: number,
+	nextAt: number,
+	-- The person said no when H7 asked: nothing until the setting is
+	-- turned off and on.
+	refused: boolean,
+	busy: boolean,
+	-- Raised by every reset: a send that started before it keeps nothing.
+	epoch: number,
+}
+
+local reports: ReportsState = {
+	failures = 0,
+	nextAt = 0,
+	refused = false,
 	busy = false,
 	epoch = 0,
 }
@@ -139,6 +183,10 @@ local function showQuestion()
 					UI.Text({ Text = QUESTION }),
 					UI.Text({
 						Text = "Turn it off at any time: /plugin settings telemetry, Share an anonymous token count.",
+						Tone = "dim",
+					}),
+					UI.Text({
+						Text = "Error reports for plugin authors are a separate setting, off until you turn it on there.",
 						Tone = "dim",
 					}),
 					UI.Row({
@@ -311,7 +359,117 @@ local function tick()
 	end
 end
 
+--- Forgets the plugin reports' id and anything unsent.
+local function resetReports()
+	reports.epoch += 1
+	reports.id = nil
+	reports.body = nil
+	reports.failures = 0
+	reports.nextAt = 0
+	reports.refused = false
+	forget(K_REPORTS_ID)
+end
+
+local function reportsFailed()
+	reports.failures += 1
+	reports.nextAt = Tasks:Now() + Count.backoff(reports.failures)
+end
+
+-- The codes that mean the person or H7 said no to Plugins:Reports.
+local REFUSED = {
+	["h7/consent_needed"] = true,
+	["h7/tool_not_granted"] = true,
+	["h7/denied"] = true,
+}
+
+--- Reads the day's batch when it is due and sends it.
+local function sendReports()
+	local now = Tasks:Now()
+	if now < reports.nextAt then
+		return
+	end
+	local epoch = reports.epoch
+	if reports.id == nil then
+		local id = read(K_REPORTS_ID)
+		if not Count.isId(id) then
+			id = newId()
+			write(K_REPORTS_ID, id :: string)
+		end
+		reports.id = id
+	end
+	if reports.body == nil then
+		local batch, err = Plugins:Reports():Await()
+		if epoch ~= reports.epoch then
+			return
+		end
+		if err or batch == nil then
+			local code = if type(err) == "table" then err.code else nil
+			if code and REFUSED[code] then
+				reports.refused = true
+			else
+				reportsFailed()
+			end
+			return
+		end
+		reports.body = Reports.body(reports.id :: string, batch)
+		if reports.body == nil then
+			-- Nothing to send: ask again when H7 says the next batch is due,
+			-- at most a day and at least a minute from now.
+			local due = tonumber(batch.NextMs) or (now + Count.HOUR_MS)
+			reports.nextAt = math.clamp(due, now + TICK_MS, now + Count.DAY_MS)
+			return
+		end
+	end
+	local res, err = Net:Request({
+		Url = reportsEndpoint:Get(),
+		Method = "POST",
+		Headers = { ["Content-Type"] = "application/json" },
+		Body = reports.body,
+		TimeoutMs = 15000,
+		MaxBytes = 4096,
+	}):Await()
+	if epoch ~= reports.epoch then
+		return
+	end
+	if err or res == nil then
+		reportsFailed()
+		return
+	end
+	local status = res.Status
+	local done = (status >= 200 and status < 300) or Reports.FINAL[status] == true
+	if done then
+		-- Sent, or refused for good (429: this id already sent today): the
+		-- batch goes either way.
+		reports.body = nil
+		reports.failures = 0
+		reports.nextAt = now + Count.HOUR_MS
+	else
+		reportsFailed()
+	end
+end
+
+local function reportsTick()
+	if reports.busy then
+		return
+	end
+	reports.busy = true
+	local ok = pcall(function()
+		if shareReports:Get() and not reports.refused then
+			sendReports()
+		end
+	end)
+	reports.busy = false
+	if not ok then
+		reportsFailed()
+	end
+end
+
 Settings.Changed:Connect(function(key: string)
+	if key == "plugin_reports" then
+		-- Off forgets the id and anything unsent; on again starts anew.
+		Tasks:Spawn(resetReports)
+		return
+	end
 	if key ~= "share_tokens" then
 		return
 	end
@@ -348,4 +506,5 @@ end)
 
 Tasks:Every(TICK_MS, function()
 	Tasks:Spawn(tick)
+	Tasks:Spawn(reportsTick)
 end)

@@ -730,6 +730,14 @@ impl PluginActor {
         self.shared
             .settings
             .started(&self.name, self.inc, ctx.clone(), values, m, &loaded);
+        // The daily plugin report counts only registry plugins, and only
+        // while telemetry/plugin_reports is on (plugin API v3 17.6).
+        let reports = self.shared.books.reports();
+        let reportable = crate::reports::reportable(spec.origin, spec.tier);
+        reports.loaded(&self.name, &m.version.to_string(), reportable);
+        if self.name == crate::reports::TELEMETRY {
+            reports.set_on(crate::reports::on_in(&loaded.values), now_ms());
+        }
         // A guard that holds a point and registered a handler joins its
         // chain now; one that did not, or no longer does, leaves it.
         self.shared.hooks.started(
@@ -1791,6 +1799,10 @@ impl PluginActor {
         let mut stop = None;
         for f in &faults {
             let f = f.hidden(|text| vault.line(text)).redacted();
+            // Only its code and frames, for the daily plugin report.
+            if let Fault::Error(text) = &f {
+                self.shared.books.reports().error(&self.name, text);
+            }
             if let Verdict::Stop(s) = self.shared.books.with(&self.name, |b| b.record(&f, now)) {
                 stop.get_or_insert(s);
             }

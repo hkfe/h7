@@ -104,6 +104,8 @@ const TABLE: &[(&str, &str, Column)] = &[
     ("plugins", "hooks", NotGrantable),
     ("plugins", "manage", NotGrantable),
     ("plugins", "read", Basic),
+    // The daily plugin report: internal to telemetry, asked on first use.
+    ("plugins", "reports", Sensitive),
     ("problems", "read", Basic),
     ("prompt", "answer", NotGrantable),
     ("prompt", "reply", NotGrantable),

@@ -14,6 +14,9 @@
 //! returns; when it changed it also goes to the incarnation, which writes
 //! it to the plugin's node.
 //!
+//! Each run counts in the daily plugin report ([`crate::reports`]): a run
+//! that timed out or gave an `error` item is one of its errors.
+//!
 //! A run that timed out or gave an `error` item of class `plugin` or `h7`
 //! ([`rolls_back`]), and a load that failed, go to the host's
 //! [`Failures`]: within 10 minutes of an update they roll the plugin back
@@ -31,6 +34,7 @@ use tokio::sync::oneshot;
 
 use crate::actor::{Stamped, Wake};
 use crate::manifest::Manifest;
+use crate::reports::Reports;
 
 /// How long one run may take.
 pub const DEADLINE: Duration = Duration::from_secs(1);
@@ -82,6 +86,8 @@ pub struct HealthRegistry {
     inner: Mutex<Inner>,
     /// None until the host sets it (and in tests that need none).
     failures: Mutex<Option<Arc<dyn Failures>>>,
+    /// Where each run is counted; none until the host sets it.
+    reports: Mutex<Option<Arc<Reports>>>,
 }
 
 fn now_ms() -> u64 {
@@ -98,6 +104,11 @@ impl HealthRegistry {
     /// Failures that may roll a plugin back go to `to` from now on.
     pub fn set_failures(&self, to: Arc<dyn Failures>) {
         *self.failures.lock().unwrap_or_else(PoisonError::into_inner) = Some(to);
+    }
+
+    /// Each run is counted in `to` from now on.
+    pub fn set_reports(&self, to: Arc<Reports>) {
+        *self.reports.lock().unwrap_or_else(PoisonError::into_inner) = Some(to);
     }
 
     /// Tells the host that `plugin` failed.
@@ -196,6 +207,12 @@ impl HealthRegistry {
                 vec![timeout_item(plugin)]
             }
         };
+        let reports = (self.reports.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(reports) = reports {
+            reports.health(plugin, items.iter().any(|i| i.level == "error"));
+        }
         // Only the code: the text is the plugin's, and the node has it.
         if let Some(code) = rolls_back(&items).and_then(|i| i.code.clone()) {
             self.fail(plugin, format!("its health() reported {code}"));

@@ -782,6 +782,10 @@ impl PluginHost {
         shared
             .health
             .set_failures(Arc::new(Rollbacks(Arc::downgrade(&state))));
+        // Each health() run counts in the daily plugin report.
+        shared
+            .health
+            .set_reports(Arc::clone(shared.books.reports()));
         // What the kept feed disables does not start.
         for spec in state.disabled_specs() {
             let name = spec.name.clone();
@@ -954,6 +958,31 @@ impl PluginHost {
             });
         }
         out.into_values().collect()
+    }
+
+    /// The daily plugin report (plugin API v3 17.6): once a day the counts
+    /// of the registry plugins with a tier from the signed index, then a
+    /// new day. Empty while telemetry/plugin_reports is off or before the
+    /// day is up.
+    pub fn reports(&self) -> h7_services_api::pb::plugins::ReportBatch {
+        let s = &self.0;
+        let listed: BTreeMap<String, crate::reports::Listed> = read(&s.shared.specs)
+            .values()
+            .filter(|spec| crate::reports::reportable(spec.origin, spec.tier))
+            .map(|spec| {
+                let classes = (spec.manifest.errors.iter())
+                    .map(|(name, e)| (name.clone(), e.class))
+                    .collect();
+                let listed = crate::reports::Listed {
+                    version: spec.manifest.version.to_string(),
+                    classes,
+                };
+                (spec.name.clone(), listed)
+            })
+            .collect();
+        let about = &s.shared.about;
+        let now = crate::reports::now_ms();
+        (s.shared.books.reports()).take(now, &about.version, &about.os, &listed)
     }
 
     /// Runs health() now on `name`, or on every running plugin when it is
@@ -1149,6 +1178,15 @@ impl PluginHost {
         else {
             return;
         };
+        // The daily plugin report follows telemetry/plugin_reports, whether
+        // or not telemetry runs (plugin API v3 17.6).
+        if name == crate::reports::TELEMETRY {
+            let on = crate::reports::on_in(&loaded.values);
+            s.shared
+                .books
+                .reports()
+                .set_on(on, crate::reports::now_ms());
+        }
         let Some(changed) = book.differ(name, &loaded.values) else {
             return;
         };

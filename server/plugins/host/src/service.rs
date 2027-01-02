@@ -12,7 +12,10 @@
 //! `PluginHost::opened` wakes the plugins whose trigger matches (plugin
 //! API v3 12).
 //!
-//! `list`, `log`, `reply` and subscriptions answer inside `handle`.
+//! `reports` (plugin API v3 17.6) hands the daily plugin report to the
+//! `telemetry` plugin, the only plugin its level lets call it.
+//!
+//! `list`, `log`, `reply`, `reports` and subscriptions answer inside `handle`.
 //! `reload`, `install`, `update`, `remove`, `dev_add` and `dev_remove`
 //! wait on a park, a start or a person, so they run on their own tasks and answer with `follow`:
 //! `svc/plugins` keeps taking letters meanwhile (the `reply` an install
@@ -47,8 +50,8 @@ use h7_services_api::pb::config::PluginSettingsSavedEvent;
 use h7_services_api::pb::plugins::{
     DevAddReply, DevAddRequest, DevRemoveReply, DevRemoveRequest, HealthReply, HealthRequest,
     InstallReply, InstallRequest, ListReply, LogLine as PbLogLine, LogReply, LogRequest, PinReply,
-    PinRequest, ReadOnlyRequest, ReloadRequest, RemoveRequest, RollbackReply, RollbackRequest,
-    RunHookRequest, UnpinRequest, UpdateReply, UpdateRequest,
+    PinRequest, ReadOnlyRequest, ReloadRequest, RemoveRequest, ReportsReply, RollbackReply,
+    RollbackRequest, RunHookRequest, UnpinRequest, UpdateReply, UpdateRequest,
 };
 use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::thread::{CreatedEvent, SessionStartedEvent};
@@ -727,6 +730,10 @@ impl PluginsServiceActor {
                     .map_err(|e| coded(&e))
             })),
             "reply" => Some(self.on_reply(ctx, &letter.from, &args).await),
+            "reports" => Some(Ok(ReportsReply {
+                batch: Some(self.host().reports()),
+            }
+            .encode_to_vec())),
             "run_hook" => self.run_hook(ctx, &letter, &args).err().map(Err),
             "health" => self.health(ctx, &letter, &args).err().map(Err),
             "reload" | "install" | "update" | "remove" | "read_only" | "pin" | "unpin"
