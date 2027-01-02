@@ -85,6 +85,13 @@ fn check_refuses_kind_skill_and_each_bad_declaration() {
     assert!(err.contains("not a kind"), "{err}");
     let err = manifest(&source("doc = \"d\"\nmodel_doc = \"m\"\nkinds = []\n")).unwrap_err();
     assert!(err.contains("kinds lists nothing"), "{err}");
+    // Not a list: one problem, not two.
+    let err = manifest(&source(
+        "doc = \"d\"\nmodel_doc = \"m\"\nkinds = \"text\"\n",
+    ))
+    .unwrap_err();
+    assert!(err.contains("kinds must be a list of text"), "{err}");
+    assert!(!err.contains("kinds lists nothing"), "{err}");
     let err = manifest(&source("doc = \"d\"\nmodel_doc = \"m\"\n")).unwrap_err();
     assert!(err.contains("kinds is required"), "{err}");
     let err = manifest(&source("model_doc = \"m\"\nkinds = [\"text\"]\n")).unwrap_err();
@@ -332,13 +339,26 @@ async fn a_fault_gives_no_results_and_goes_to_the_log_as_the_authors() {
         .await
         .unwrap();
     assert!(found.is_empty());
-    let lines = log(&h, "jira");
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("h7/context_failed: jira.tickets failed")
-                && l.contains("no index")),
-        "{lines:?}"
+    // Counted as the author's: the second fault is not written again.
+    let found = context
+        .search("jira", "tickets", "oops", 5, THREAD)
+        .await
+        .unwrap();
+    assert!(found.is_empty());
+    let lines: Vec<String> = (log(&h, "jira").into_iter())
+        .filter(|l| l.starts_with("h7/context_failed: jira.tickets failed"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("no index"), "{lines:?}");
+    let faults = context.faults("jira");
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert_eq!(
+        (
+            faults[0].point.as_str(),
+            faults[0].code.as_str(),
+            faults[0].count
+        ),
+        ("tickets", "h7/context_failed", 2)
     );
     // A fetch that fails says so, with the plugin's words.
     let err = context
@@ -352,6 +372,40 @@ async fn a_fault_gives_no_results_and_goes_to_the_log_as_the_authors() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_source_a_lazy_plugin_does_not_declare_is_unknown_and_wakes_nothing() {
+    let plugins = tempfile::tempdir().unwrap();
+    let dir = provider(plugins.path(), "jira", "");
+    let h = start_host_dirs(
+        tempfile::tempdir().unwrap(),
+        vec![dir],
+        RestartPolicy::plugin(),
+    )
+    .await;
+    support::until("jira to wait", || {
+        (status(&h, "jira").as_deref() == Some("waiting")).then_some(())
+    })
+    .await;
+    let context = h.host.context();
+    let err = context
+        .search("jira", "ghost", "", 5, THREAD)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ContextError::ContextUnknownSource { .. }),
+        "{err:?}"
+    );
+    let err = context
+        .fetch("jira", "ghost", "T-1", THREAD)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ContextError::ContextUnknownSource { .. }),
+        "{err:?}"
+    );
+    assert_eq!(status(&h, "jira").as_deref(), Some("waiting"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

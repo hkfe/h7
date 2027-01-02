@@ -2,7 +2,8 @@
 //! actor on restart, the book stays. `PluginNotices` turns the kernel's
 //! stop notice for a plugin into the one coded notice the person sees.
 //! Hook faults are counted here too, per plugin and point, loud once per
-//! plugin version (plugin API v3 8.3).
+//! plugin version (plugin API v3 8.3), and so are context provider faults,
+//! per plugin and source (23.3).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -44,19 +45,26 @@ pub struct Books {
     /// Each plugin's hook faults: the version they are of, and a row per
     /// point.
     hook_faults: Arc<Mutex<BTreeMap<String, PluginHookFaults>>>,
+    /// Each plugin's context provider faults: the version they are of,
+    /// and a row per source.
+    context_faults: Arc<Mutex<BTreeMap<String, PluginHookFaults>>>,
 }
 
-/// One plugin's hook faults: the version they are of, and a row per point.
+/// One plugin's faults: the version they are of, and a row per point (or
+/// per source).
 type PluginHookFaults = (String, BTreeMap<String, HookFaults>);
 
 /// The faults of one plugin version's hook at one point (plugin API v3
-/// 8.3). Each counts as the plugin's `fail` choice.
+/// 8.3). Each counts as the plugin's `fail` choice. A context source's
+/// faults have the same row (23.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookFaults {
-    /// The point's dotted name.
+    /// The point's dotted name, or the context source's name.
     pub point: String,
     /// The last fault's code: `h7/plugin_hook_fault`,
-    /// `h7/plugin_hook_timeout` or `h7/plugin_hook_bad_verdict`.
+    /// `h7/plugin_hook_timeout` or `h7/plugin_hook_bad_verdict`; for a
+    /// source `h7/context_failed`, `h7/context_timeout` or what its
+    /// provider raised.
     pub code: String,
     pub count: u64,
     /// Wall-clock milliseconds of the first and the last fault.
@@ -159,37 +167,14 @@ impl Books {
         why: &str,
         now_ms: u64,
     ) -> bool {
-        let first = {
-            let mut map = self
-                .hook_faults
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let (of, rows) = map.entry(plugin.to_string()).or_default();
-            // Another version's faults are another version's.
-            if of != version {
-                *of = version.to_string();
-                rows.clear();
-            }
-            match rows.get_mut(point) {
-                Some(row) => {
-                    row.count += 1;
-                    row.code = code.as_str().to_string();
-                    row.last_ms = row.last_ms.max(now_ms);
-                    false
-                }
-                None => {
-                    let row = HookFaults {
-                        point: point.to_string(),
-                        code: code.as_str().to_string(),
-                        count: 1,
-                        first_ms: now_ms,
-                        last_ms: now_ms,
-                    };
-                    rows.insert(point.to_string(), row);
-                    true
-                }
-            }
-        };
+        let first = count(
+            &self.hook_faults,
+            plugin,
+            version,
+            point,
+            code.as_str(),
+            now_ms,
+        );
         if first {
             let line = format!("{code} on {point}: {why}");
             self.with(plugin, |b| b.write_error(Level::Error, &line));
@@ -199,13 +184,34 @@ impl Books {
 
     /// `plugin`'s hook faults, a row per point.
     pub fn hook_faults(&self, plugin: &str) -> Vec<HookFaults> {
-        let map = self
-            .hook_faults
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        (map.get(plugin).into_iter())
-            .flat_map(|(_, rows)| rows.values().cloned())
-            .collect()
+        rows(&self.hook_faults, plugin)
+    }
+
+    /// Counts a fault of `plugin`'s context `source` at `now_ms`, with
+    /// `code` the provider's or the host's (plugin API v3 23.3). True for
+    /// the first of its plugin version and source: its full text, `why`
+    /// (which names the source), goes to the plugin's log. `why` must be
+    /// redacted already.
+    pub fn context_fault(
+        &self,
+        plugin: &str,
+        version: &str,
+        source: &str,
+        code: &str,
+        why: &str,
+        now_ms: u64,
+    ) -> bool {
+        let first = count(&self.context_faults, plugin, version, source, code, now_ms);
+        if first {
+            let line = format!("{code}: {why}");
+            self.with(plugin, |b| b.write_error(Level::Error, &line));
+        }
+        first
+    }
+
+    /// `plugin`'s context provider faults, a row per source.
+    pub fn context_faults(&self, plugin: &str) -> Vec<HookFaults> {
+        rows(&self.context_faults, plugin)
     }
 
     pub fn log(&self, name: &str) -> Vec<LogLine> {
@@ -226,6 +232,52 @@ impl Books {
             books.with(&name, |b| b.write_plugin(level, &text));
         })
     }
+}
+
+/// Counts a fault of `plugin` at `key` in `map`, with `code`, at `now_ms`.
+/// True for the first of its plugin version and key. Another version's
+/// rows are dropped first.
+fn count(
+    map: &Mutex<BTreeMap<String, PluginHookFaults>>,
+    plugin: &str,
+    version: &str,
+    key: &str,
+    code: &str,
+    now_ms: u64,
+) -> bool {
+    let mut map = map.lock().unwrap_or_else(PoisonError::into_inner);
+    let (of, rows) = map.entry(plugin.to_string()).or_default();
+    if of != version {
+        *of = version.to_string();
+        rows.clear();
+    }
+    match rows.get_mut(key) {
+        Some(row) => {
+            row.count += 1;
+            row.code = code.to_string();
+            row.last_ms = row.last_ms.max(now_ms);
+            false
+        }
+        None => {
+            let row = HookFaults {
+                point: key.to_string(),
+                code: code.to_string(),
+                count: 1,
+                first_ms: now_ms,
+                last_ms: now_ms,
+            };
+            rows.insert(key.to_string(), row);
+            true
+        }
+    }
+}
+
+/// `plugin`'s rows in `map`.
+fn rows(map: &Mutex<BTreeMap<String, PluginHookFaults>>, plugin: &str) -> Vec<HookFaults> {
+    let map = map.lock().unwrap_or_else(PoisonError::into_inner);
+    (map.get(plugin).into_iter())
+        .flat_map(|(_, rows)| rows.values().cloned())
+        .collect()
 }
 
 /// Whether plugin `name` is in `row`: by its source `plugin:<name>`, or for
@@ -465,6 +517,35 @@ mod tests {
         assert!(books.hook_fault("guard", "1.1.0", "tool.check", fault, "x", 500));
         assert_eq!(books.hook_faults("guard").len(), 1);
         assert!(books.hook_faults("other").is_empty());
+    }
+
+    #[test]
+    fn a_context_fault_is_loud_once_per_version_and_source() {
+        let books = Books::default();
+        let failed = codes::CONTEXT_FAILED.as_str();
+        let why = "notes.tickets failed: boom";
+        assert!(books.context_fault("notes", "1.0.0", "tickets", failed, why, 10));
+        for at in 11..21 {
+            assert!(!books.context_fault("notes", "1.0.0", "tickets", failed, why, at));
+        }
+        assert_eq!(
+            books.context_faults("notes"),
+            [HookFaults {
+                point: "tickets".into(),
+                code: failed.into(),
+                count: 11,
+                first_ms: 10,
+                last_ms: 20,
+            }]
+        );
+        let lines: Vec<String> = (books.log("notes").into_iter())
+            .map(|l| l.text)
+            .filter(|t| t.contains("notes.tickets"))
+            .collect();
+        assert_eq!(lines, ["h7/context_failed: notes.tickets failed: boom"]);
+        // Hook rows are apart; a new version is loud again.
+        assert!(books.hook_faults("notes").is_empty());
+        assert!(books.context_fault("notes", "1.1.0", "tickets", failed, why, 30));
     }
 
     #[test]

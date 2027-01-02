@@ -762,7 +762,10 @@ fn source_kinds(ck: &mut Ck<'_>, d: &Table, p: &[String]) -> Vec<String> {
         );
         return Vec::new();
     }
-    let kinds = ck.strings(d, p, "kinds", false).unwrap_or_default();
+    // Not a list of text: that one problem is enough.
+    let Some(kinds) = ck.strings(d, p, "kinds", false) else {
+        return Vec::new();
+    };
     if kinds.is_empty() {
         ck.bad(
             at.clone(),

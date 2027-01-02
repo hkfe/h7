@@ -17,18 +17,20 @@
 //! ([`h7_plugins_runtime::context::stop`]).
 //!
 //! A provider that fails (an error, an answer of the wrong shape, no
-//! provider for a declared source) is its author's fault: the line goes
-//! to its log, a search gives no results, and a fetch fails
-//! `h7/context_failed`. An item's text is cut at [`MAX_TEXT`].
+//! provider for a declared source, a timeout) is its author's fault. It
+//! is counted in the books per plugin version and source, and the first
+//! goes to its log ([`crate::books::Books::context_fault`]). A search
+//! gives no results, and a fetch fails `h7/context_failed`. An item's
+//! text is cut at [`MAX_TEXT`].
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_kernel::{Body, Ctx};
 use h7_plugins_runtime::context::{Ask, Outcome};
-use h7_plugins_runtime::faults::Level;
 use h7_plugins_runtime::future::Failure;
+use h7_plugins_runtime::scrub::redact;
 use h7_services_api::errors::ContextError;
 use h7_services_api::pb::context as c;
 use h7_services_api::pb::intents::AskChoice;
@@ -37,8 +39,10 @@ pub use h7_svc_context::{FETCH_MS, MAX_RESULTS, MAX_TEXT, SEARCH_MS, cut};
 use tokio::sync::oneshot;
 
 use crate::actor::{Stamped, Wake};
+use crate::books::HookFaults;
 use crate::host::{HostState, PluginHost};
 use crate::manifest::Manifest;
+use crate::redact::LogRedact;
 
 /// What running one search or fetch gave.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,7 +53,7 @@ pub enum Ran {
     TimedOut(u64),
     /// The plugin is not running.
     NotRunning,
-    /// The running plugin declares no such source.
+    /// The plugin declares no such source.
     Unknown,
 }
 
@@ -154,11 +158,17 @@ impl ContextRegistry {
     }
 
     /// Runs `plugin`'s handler of `source` for `ask` and `thread`, within
-    /// its deadline. A lazy plugin that has not loaded is woken first; the
-    /// deadline starts once it runs.
+    /// its deadline. A lazy plugin that has not loaded is woken first, if
+    /// its manifest declares `source`; the deadline starts once it runs.
     pub async fn run(&self, plugin: &str, source: &str, ask: Ask, thread: String) -> Ran {
         let running = self.lock().live.contains_key(plugin);
         if !running && let Some(host) = self.host() {
+            // No trigger matches an undeclared source, so it would not wake.
+            let declared =
+                (host.spec(plugin)).is_some_and(|spec| spec.manifest.context.contains_key(source));
+            if !declared {
+                return Ran::Unknown;
+            }
             host.source_called(plugin, source).await;
         }
         let ms = match ask {
@@ -228,8 +238,8 @@ impl ContextRegistry {
     }
 
     /// Searches `plugin`'s `source` for `query`, giving at most `limit`
-    /// choices. A provider that fails gives none, and the fault goes to
-    /// its log.
+    /// choices. A provider that fails gives none, and the fault is
+    /// counted as its author's.
     pub async fn search(
         &self,
         plugin: &str,
@@ -250,19 +260,19 @@ impl ContextRegistry {
                 Ok(choices)
             }
             Ran::Outcome(Outcome::Item(_)) => {
-                self.fault(plugin, &named, "Search answered as a Fetch");
+                self.fault(plugin, source, "Search answered as a Fetch");
                 Ok(Vec::new())
             }
             Ran::Outcome(Outcome::Failed(f)) => {
-                self.failed(plugin, &f);
+                self.failed(plugin, source, &f);
                 Ok(Vec::new())
             }
             Ran::Outcome(Outcome::NoProvider) => {
-                self.fault(plugin, &named, &no_provider(plugin, source));
+                self.fault(plugin, source, &no_provider(plugin, source));
                 Ok(Vec::new())
             }
             Ran::NotRunning => Ok(Vec::new()),
-            Ran::TimedOut(ms) => Err(self.timed_out(plugin, &named, ms)),
+            Ran::TimedOut(ms) => Err(self.timed_out(plugin, source, ms)),
             Ran::Unknown => Err(unknown(&named)),
         }
     }
@@ -292,11 +302,11 @@ impl ContextRegistry {
             }
             Ran::Outcome(Outcome::Choices(_)) => {
                 let why = "Fetch answered as a Search".to_string();
-                self.fault(plugin, &named, &why);
+                self.fault(plugin, source, &why);
                 why
             }
             Ran::Outcome(Outcome::Failed(f)) => {
-                self.failed(plugin, &f);
+                self.failed(plugin, source, &f);
                 return Err(ContextError::ContextFailed {
                     name: named,
                     why: f.message,
@@ -304,41 +314,65 @@ impl ContextRegistry {
             }
             Ran::Outcome(Outcome::NoProvider) => {
                 let why = no_provider(plugin, source);
-                self.fault(plugin, &named, &why);
+                self.fault(plugin, source, &why);
                 why
             }
             Ran::NotRunning => format!("{plugin} is not running"),
-            Ran::TimedOut(ms) => return Err(self.timed_out(plugin, &named, ms)),
+            Ran::TimedOut(ms) => return Err(self.timed_out(plugin, source, ms)),
             Ran::Unknown => return Err(unknown(&named)),
         };
         Err(ContextError::ContextFailed { name: named, why })
     }
 
-    /// Writes a provider's fault to its log, as `h7/context_failed`.
-    fn fault(&self, plugin: &str, named: &str, why: &str) {
+    /// Counts a provider's fault, as `h7/context_failed`.
+    fn fault(&self, plugin: &str, source: &str, why: &str) {
         let code = h7_errors::codes::CONTEXT_FAILED;
-        self.note(plugin, &format!("{code}: {named} failed: {why}"));
+        let why = format!("{plugin}.{source} failed: {why}");
+        self.book(plugin, source, code.as_str(), &why);
     }
 
-    /// Writes what a provider raised to its log, with its code.
-    fn failed(&self, plugin: &str, f: &Failure) {
-        self.note(plugin, &format!("{}: {}", f.code, f.message));
+    /// Counts what a provider raised, with its code.
+    fn failed(&self, plugin: &str, source: &str, f: &Failure) {
+        self.book(plugin, source, &f.code, &f.message);
     }
 
-    fn timed_out(&self, plugin: &str, named: &str, ms: u64) -> ContextError {
+    fn timed_out(&self, plugin: &str, source: &str, ms: u64) -> ContextError {
         let code = h7_errors::codes::CONTEXT_TIMEOUT;
-        self.note(plugin, &format!("{code}: {named} took longer than {ms} ms"));
-        ContextError::ContextTimeout {
-            name: named.to_string(),
-            ms,
-        }
+        let named = format!("{plugin}.{source}");
+        let why = format!("{named} took longer than {ms} ms");
+        self.book(plugin, source, code.as_str(), &why);
+        ContextError::ContextTimeout { name: named, ms }
     }
 
-    fn note(&self, plugin: &str, line: &str) {
-        if let Some(host) = self.host() {
-            host.note(plugin, Level::Error, line);
-        }
+    /// Counts a fault of `plugin`'s `source` in the books as its author's
+    /// (plugin API v3 23.3): the first of its version and source goes to
+    /// its log.
+    fn book(&self, plugin: &str, source: &str, code: &str, why: &str) {
+        let Some(host) = self.host() else {
+            return;
+        };
+        let shared = &host.0.shared;
+        // Vault values first, then the scrubber: an error can quote a
+        // secret.
+        let why = redact(&LogRedact::new(shared.secrets_file.clone()).line(why));
+        let version = (host.spec(plugin))
+            .map(|s| s.manifest.version.to_string())
+            .unwrap_or_default();
+        (shared.books).context_fault(plugin, &version, source, code, &why, now_ms());
     }
+
+    /// `plugin`'s provider faults, a row per source.
+    pub fn faults(&self, plugin: &str) -> Vec<HookFaults> {
+        (self.host())
+            .map(|h| h.0.shared.books.context_faults(plugin))
+            .unwrap_or_default()
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Why a declared source answered nothing.
