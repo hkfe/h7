@@ -2,9 +2,9 @@
 
 # Plugins
 
-The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health and trust cards, and add dev folders.
+The plugin host (spec 12): list, log, reload, install, update, pin, roll back and remove plugins, read their health and trust cards, add dev folders, and build the daily plugin report.
 
-Version 1.14.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.14"`, then get it with `local Plugins = h7:GetService("Plugins")`.
+Version 1.15.0. Declare it under `[services]` in `plugin.toml` as `plugins = "^1.15"`, then get it with `local Plugins = h7:GetService("Plugins")`.
 
 Its types are in `devtools/docs/types/services/Plugins.d.luau` in the repo.
 
@@ -18,6 +18,7 @@ A plugin that declares this service gets its basic scopes, and any other it list
 | `plugins:hooks` | Run plugins' hook chains. Only the thread actor holds it. | never | none | - | `plugins.run_hook` |
 | `plugins:manage` | Reload, install, update and remove plugins. Only your own windows hold it. | never | none | - | `plugins.install`, `plugins.pin`, `plugins.read_only`, `plugins.reload`, `plugins.remove`, `plugins.rollback`, `plugins.unpin`, `plugins.update` |
 | `plugins:read` | See the plugins and their logs. | basic | none | - | `plugins.health`, `plugins.list`, `plugins.log` |
+| `plugins:reports` | Read a daily report of what registry plugins did wrong, for their authors: error codes, plugin file lines, refusals, health and hook faults. No messages, paths, settings or threads. | when listed | on first use; asked again when an update adds calls | - | `plugins.reports` |
 
 ## Calls
 
@@ -36,6 +37,7 @@ Each returns a `Future` (a `Stream` for a stream call): `:Await()` (a Stream: `:
 | `Reload(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown` |
 | `Remove(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown` |
 | `Reply(prompt: string, answer: string?, by: string?, timed_out: boolean)` | `Future<nil>` | `prompt:reply`, isolation up to I0 | - |
+| `Reports()` | `Future<PluginsReportBatch>` | `plugins:reports` | - |
 | `Rollback(name: string)` | `Future<string>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown`, `h7/plugin_install` |
 | `RunHook(point: string, input: buffer, deadline_ms: number)` | `Future<PluginsRunHookReply>` | `plugins:hooks`, isolation up to I0 | - |
 | `Unpin(name: string)` | `Future<nil>` | `plugins:manage`, isolation up to I1 | `h7/plugin_unknown`, `h7/plugin_install` |
@@ -84,6 +86,12 @@ Stops and removes an installed plugin.
 ### Reply
 
 The prompt desk's answer to an install prompt (prompt.reply): the first answer settles it.
+
+### Reports
+
+The daily plugin report (plugin API v3 17.6), for the telemetry plugin to send to /api/plugin-reports. While telemetry/plugin_reports is on, the host counts what registry plugins do wrong; this call hands over the counts since the last call and starts again. The telemetry plugin calls it once a day.
+
+Internal: only for `telemetry`.
 
 ### Rollback
 

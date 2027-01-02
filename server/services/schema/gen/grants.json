@@ -749,7 +749,7 @@
       "params": {}
     },
     "plugins": {
-      "version": "1.14.0",
+      "version": "1.15.0",
       "local": false,
       "scopes": {
         "dev": {
@@ -795,6 +795,17 @@
           "eager": false,
           "tiers": [],
           "methods": ["plugins.health", "plugins.list", "plugins.log"]
+        },
+        "reports": {
+          "doc": "Read a daily report of what registry plugins did wrong, for their authors: error codes, plugin file lines, refusals, health and hook faults. No messages, paths, settings or threads.",
+          "basic": false,
+          "implies": [],
+          "grantable": true,
+          "sensitive": true,
+          "consent": "first_use",
+          "eager": false,
+          "tiers": [],
+          "methods": ["plugins.reports"]
         }
       },
       "params": {}
@@ -1790,6 +1801,14 @@
       "workspace": "none",
       "isolation": "I0",
       "status": "served"
+    },
+    "plugins.reports": {
+      "tool": "plugins:reports",
+      "workspace": "none",
+      "isolation": "I4",
+      "status": "served",
+      "level": "internal",
+      "internal_for": ["telemetry"]
     },
     "plugins.rollback": {
       "tool": "plugins:manage",
