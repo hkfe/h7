@@ -3,7 +3,8 @@
 //! stop notice for a plugin into the one coded notice the person sees.
 //! Hook faults are counted here too, per plugin and point, loud once per
 //! plugin version (plugin API v3 8.3), and so are context provider faults,
-//! per plugin and source (23.3).
+//! per plugin and source (23.3). So are the counts of the daily plugin
+//! report (plugin API v3 17.6, [`crate::reports`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -18,6 +19,7 @@ use h7_plugins_runtime::rt::Print;
 use h7_services_api::pb::catalog::{Conflict, ConflictKind};
 
 use crate::redact::LogRedact;
+use crate::reports::Reports;
 
 /// `Notice::next` is `&'static str`; the exact next step is in the detail.
 pub const NOTICE_NEXT: &str = "it restarts by itself, or /plugin reload · /plugin log";
@@ -48,6 +50,8 @@ pub struct Books {
     /// Each plugin's context provider faults: the version they are of,
     /// and a row per source.
     context_faults: Arc<Mutex<BTreeMap<String, PluginHookFaults>>>,
+    /// The counts of the daily plugin report (plugin API v3 17.6).
+    reports: Arc<Reports>,
 }
 
 /// One plugin's faults: the version they are of, and a row per point (or
@@ -88,6 +92,11 @@ impl Books {
         f(map
             .entry(name.to_string())
             .or_insert_with(|| FaultBook::new(name)))
+    }
+
+    /// The counts of the daily plugin report.
+    pub fn reports(&self) -> &Arc<Reports> {
+        &self.reports
     }
 
     /// Keeps what `name`'s load found. True when it is new: no earlier
@@ -167,6 +176,8 @@ impl Books {
         why: &str,
         now_ms: u64,
     ) -> bool {
+        let timeout = code.as_str() == codes::PLUGIN_HOOK_TIMEOUT.as_str();
+        self.reports.hook(plugin, point, timeout);
         let first = count(
             &self.hook_faults,
             plugin,

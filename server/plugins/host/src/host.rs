@@ -783,6 +783,10 @@ impl PluginHost {
         shared
             .health
             .set_failures(Arc::new(Rollbacks(Arc::downgrade(&state))));
+        // Each health() run counts in the daily plugin report.
+        shared
+            .health
+            .set_reports(Arc::clone(shared.books.reports()));
         // What the kept feed disables does not start.
         for spec in state.disabled_specs() {
             let name = spec.name.clone();
@@ -979,6 +983,21 @@ impl PluginHost {
         out.into_values().collect()
     }
 
+    /// The daily plugin report (plugin API v3 17.6): the counts of the
+    /// registry plugins with a tier from the signed index since the last
+    /// call, then a new count. The `telemetry` plugin calls it once a day.
+    /// Empty while telemetry/plugin_reports is off.
+    pub fn reports(&self) -> h7_services_api::pb::plugins::ReportBatch {
+        let s = &self.0;
+        let reportable: BTreeSet<String> = read(&s.shared.specs)
+            .values()
+            .filter(|spec| crate::reports::reportable(spec.origin, spec.tier))
+            .map(|spec| spec.name.clone())
+            .collect();
+        let about = &s.shared.about;
+        (s.shared.books.reports()).take(&about.version, &about.os, &reportable)
+    }
+
     /// Runs health() now on `name`, or on every running plugin when it is
     /// None, each with its deadline (plugin API v3 16.3), then lists them
     /// as [`PluginHost::list`] does: only `name` when it is set. A plugin
@@ -1172,6 +1191,12 @@ impl PluginHost {
         else {
             return;
         };
+        // The daily plugin report follows telemetry/plugin_reports, whether
+        // or not telemetry runs (plugin API v3 17.6).
+        if name == crate::reports::TELEMETRY {
+            let on = crate::reports::on_in(&loaded.values);
+            s.shared.books.reports().set_on(on);
+        }
         let Some(changed) = book.differ(name, &loaded.values) else {
             return;
         };

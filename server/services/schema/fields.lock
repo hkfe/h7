@@ -3708,6 +3708,30 @@ status = "string"
 trust = "Trust?"
 version = "string"
 
+[messages."h7.svc.plugins.PluginReport".live]
+author = 3
+frames = 5
+h7 = 4
+health_errors = 8
+health_runs = 7
+hooks = 9
+name = 1
+refusals = 6
+version = 2
+
+[messages."h7.svc.plugins.PluginReport".retired]
+
+[messages."h7.svc.plugins.PluginReport".types]
+author = "list<ReportCount>"
+frames = "list<ReportFrame>"
+h7 = "list<ReportCount>"
+health_errors = "u64"
+health_runs = "u64"
+hooks = "list<ReportHook>"
+name = "string"
+refusals = "list<ReportCount>"
+version = "string"
+
 [messages."h7.svc.plugins.PluginRolledBackDetails".live]
 from = 2
 name = 1
@@ -3845,6 +3869,64 @@ answer = "string?"
 by = "address?"
 prompt = "address"
 timed_out = "bool"
+
+[messages."h7.svc.plugins.ReportBatch".live]
+h7 = 1
+os = 2
+plugins = 3
+
+[messages."h7.svc.plugins.ReportBatch".retired]
+
+[messages."h7.svc.plugins.ReportBatch".types]
+h7 = "string"
+os = "string"
+plugins = "list<PluginReport>"
+
+[messages."h7.svc.plugins.ReportCount".live]
+count = 2
+key = 1
+
+[messages."h7.svc.plugins.ReportCount".retired]
+
+[messages."h7.svc.plugins.ReportCount".types]
+count = "u64"
+key = "string"
+
+[messages."h7.svc.plugins.ReportFrame".live]
+at = 1
+count = 3
+name = 2
+
+[messages."h7.svc.plugins.ReportFrame".retired]
+
+[messages."h7.svc.plugins.ReportFrame".types]
+at = "string"
+count = "u64"
+name = "string"
+
+[messages."h7.svc.plugins.ReportHook".live]
+faults = 2
+point = 1
+timeouts = 3
+
+[messages."h7.svc.plugins.ReportHook".retired]
+
+[messages."h7.svc.plugins.ReportHook".types]
+faults = "u64"
+point = "string"
+timeouts = "u64"
+
+[messages."h7.svc.plugins.ReportsReply".live]
+batch = 1
+
+[messages."h7.svc.plugins.ReportsReply".retired]
+
+[messages."h7.svc.plugins.ReportsReply".types]
+batch = "ReportBatch"
+
+[messages."h7.svc.plugins.ReportsRequest".live]
+
+[messages."h7.svc.plugins.ReportsRequest".retired]
 
 [messages."h7.svc.plugins.RollbackReply".live]
 version = 1

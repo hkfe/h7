@@ -368,6 +368,12 @@ fn tools_allow() {
             true,
         ),
         (
+            "every tool leaves out plugins:reports",
+            Tools::All,
+            "plugins:reports",
+            false,
+        ),
+        (
             "every tool leaves out accounts:use",
             Tools::All,
             "accounts:use",

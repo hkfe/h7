@@ -29,6 +29,7 @@ pub mod packages;
 pub mod packs;
 pub mod pump;
 pub mod redact;
+pub mod reports;
 pub mod schedule;
 pub mod secrets;
 pub mod service;
