@@ -198,8 +198,10 @@ export function portsOver(t: Transport): Ports {
         if (req.chatId.startsWith("h7://") && Address.tryParse(req.chatId)) return openThread(req.chatId)
         throw new ServerError("not_found", `no thread ${req.chatId} (0.5 chats arrive by the 0.5 import)`)
       }
-      // threads.create has no env: a thread's environment is its workspace's.
-      if (req.env && Object.keys(req.env).length > 0) throw unsupported("a new thread's own environment variables")
+      // threads.create has no env, and none is faked: a 0.6 thread runs with
+      // the server's environment, which it inherits from the shell that
+      // started it, so those are the variables that apply. The window's own
+      // (`req.env`) are not sent.
       const r = await threads.create({ cwd: req.cwd, backend: req.backend ?? (await backendId()), ...(req.title ? { title: req.title } : {}) })
       return { thread: r.thread }
     },

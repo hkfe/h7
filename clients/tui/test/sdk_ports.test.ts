@@ -218,6 +218,19 @@ describe("thread calls go to the thread's own address", () => {
     expect(lists).toBe(1)
   })
 
+  test("a new thread opens with the window's variables: the 0.6 thread runs with the server's", async () => {
+    const { gw, ports } = await world()
+    let made: { cwd: string; backend: string } | undefined
+    gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [CLAUDE] }))
+    gw.handle("threads", "create", (a) => {
+      const r = fromBinary(ths.CreateRequestSchema, a)
+      made = { cwd: r.cwd, backend: r.backend }
+      return bin(ths.CreateReplySchema, { thread: T1 })
+    })
+    expect(await ports.open({ cwd: "/w", env: { PATH: "/usr/bin", AWS_PROFILE: "dev" } })).toEqual({ thread: T1 })
+    expect(made).toEqual({ cwd: "/w", backend: "claude" })
+  })
+
   test("the backends say which are on, and a new thread starts on the first that is", async () => {
     const { gw, ports } = await world()
     const off = { id: "codex", name: "Codex", enabled: false, experimental: true, why: "experimental: set enabled = true under [backends.codex] in config.toml" }
@@ -420,8 +433,6 @@ describe("ports with no 0.6 service", () => {
         () => "ok",
         (e: ServerError) => (e.details as { code: string }).code,
       )
-    // threads.create has no env.
-    expect(await code(ports.open({ cwd: "/w", backend: "claude", env: { A: "1" } }))).toBe(Codes.UNSUPPORTED)
     // thread.send reads the type from the bytes: one it does not read is not sent as another.
     expect(await code(ports.send({ thread: T1, text: "x", attachments: [{ kind: "image", media_type: "image/heic", data: "AQID" }] }))).toBe(Codes.UNSUPPORTED)
     expect(calls).toEqual([])
