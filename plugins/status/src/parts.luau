@@ -50,8 +50,13 @@ export type Body = {
 --- The log kinds the segment is drawn from.
 M.KINDS = { "thread.turn_ended", "thread.limits", "thread.route_changed" }
 
---- The meter's cells.
-M.METER = 6
+--- A usage window shows from this share used: below it, it says nothing
+--- worth a glance.
+M.SHOW_FROM = 0.75
+--- It warns from this share.
+M.WARN_FROM = 0.9
+--- The context warns from this percent full.
+M.CONTEXT_WARN = 80
 
 function M.new(): State
 	return { Context = 0, Window = 0, CostMicro = 0, Limits = nil, Counted = {}, ContextSeq = 0, LimitsSeq = 0 }
@@ -159,16 +164,6 @@ function M.apply(s: State, kind: string, seq: number, body: Body)
 	end
 end
 
---- Cells of a `cells`-wide meter that are on at `percent`: at least one
---- above 0, all of them at 100.
-function M.meterOn(percent: number, cells: number): number
-	local on = math.floor(percent / 100 * cells + 0.5)
-	if percent > 0 then
-		on = math.max(on, 1)
-	end
-	return math.min(on, cells)
-end
-
 --- How full the context is, 0 to 100, or nil when the window is unknown.
 function M.percent(used: number?, window: number?): number?
 	if not window or window <= 0 then
@@ -183,17 +178,14 @@ function M.tokens(n: number): string
 	return if n >= 1000 then string.format("%dk", math.floor(n / 1000 + 0.5)) else tostring(math.floor(n))
 end
 
--- A window's share used: dim below 80%, plain to 95%, then warn.
-local function share(label: string, used: number): Piece
+-- A usage window's share used, once it is worth a glance: `week limit
+-- 83%`, in warn from 90%; nil below 75%.
+local function share(label: string, used: number): Piece?
+	if used < M.SHOW_FROM then
+		return nil
+	end
 	local pct = math.floor(math.clamp(used, 0, 1) * 100 + 0.5)
-	local tone: "dim" | "normal" | "warn" = if used >= 0.95 then "warn" elseif used >= 0.8 then "normal" else "dim"
-	return { Text = label .. " " .. pct .. "%", Tone = tone }
-end
-
---- The meter: `━━────`, its cells on heavy, the rest light.
-function M.meter(percent: number): string
-	local on = M.meterOn(percent, M.METER)
-	return string.rep("━", on) .. string.rep("─", M.METER - on)
+	return { Text = label .. " limit " .. pct .. "%", Tone = if used >= M.WARN_FROM then "warn" else "normal" }
 end
 
 --- When the limit that refuses turns resets, if the backend said.
@@ -203,22 +195,23 @@ function M.resetsAt(s: State): number?
 end
 
 --- The segment's parts, one Text each (a client draws a Row's children
---- apart): how full the context is (`━───── 21%`, or `12k context` while
---- the window is not known), what the thread has cost (`$1.84`), and the
---- account's usage windows (`5h 42%`, `week 18%`), or `limited · resets
---- 14:05` while the backend refuses turns, or `paid extra usage` once the
---- plan's limit is used up and turns go on with it. `clock` writes a time of
---- day. A limit whose reset is not after `now` is not shown: the report is
---- from before it.
---- Parts with nothing to say are left out.
+--- apart), each with its label so it reads at a glance: how full the
+--- context is (`context 21%`, in warn from 80%, or `context 12k` while the
+--- window is not known), what the thread has cost (`$1.84`), and the
+--- account's usage windows only once one is 75% used (`5h limit 80%`,
+--- `week limit 83%`, in warn from 90%), or `limit reached, resets 14:05`
+--- while the backend refuses turns, or `on extra usage` once the plan's
+--- limit is used up and turns go on with it. `clock` writes a time of day.
+--- A limit whose reset is not after `now` is not shown: the report is from
+--- before it. Parts with nothing to say are left out.
 function M.parts(s: State, clock: (ms: number) -> string, now: number?): { Piece }
 	local out: { Piece } = {}
 	local percent = M.percent(s.Context, s.Window)
 	if percent then
-		table.insert(out, { Text = M.meter(percent) .. " " .. percent .. "%", Tone = "normal" })
+		table.insert(out, { Text = "context " .. percent .. "%", Tone = if percent >= M.CONTEXT_WARN then "warn" else "normal" })
 	elseif s.Context > 0 then
 		-- A turn that reported no window: how much, not of how much.
-		table.insert(out, { Text = M.tokens(s.Context) .. " context", Tone = "normal" })
+		table.insert(out, { Text = "context " .. M.tokens(s.Context), Tone = "normal" })
 	end
 	if s.CostMicro > 0 then
 		table.insert(out, { Text = string.format("$%.2f", s.CostMicro / 1000000), Tone = "normal" })
@@ -229,16 +222,18 @@ function M.parts(s: State, clock: (ms: number) -> string, now: number?): { Piece
 		l = nil
 	end
 	if l and l.Limited then
-		local text = if l.ResetsAtMs then "limited · resets " .. clock(l.ResetsAtMs) else "limited"
+		local text = if l.ResetsAtMs then "limit reached, resets " .. clock(l.ResetsAtMs) else "limit reached"
 		table.insert(out, { Text = text, Tone = "error" })
 	elseif l and l.PaidExtra then
-		table.insert(out, { Text = "paid extra usage", Tone = "normal" })
+		table.insert(out, { Text = "on extra usage", Tone = "warn" })
 	elseif l then
-		if l.Session then
-			table.insert(out, share("5h", l.Session))
+		local session = if l.Session then share("5h", l.Session) else nil
+		local weekly = if l.Weekly then share("week", l.Weekly) else nil
+		if session then
+			table.insert(out, session)
 		end
-		if l.Weekly then
-			table.insert(out, share("week", l.Weekly))
+		if weekly then
+			table.insert(out, weekly)
 		end
 	end
 	return out

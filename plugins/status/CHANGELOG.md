@@ -1,5 +1,10 @@
 # status
 
+## 0.7.0
+
+- Reads at a glance: `context 21%  $1.84`, each number with its label, and no meter. The context warns from 80% full.
+- The 5-hour and weekly usage windows show only once one is 75% used (`week limit 83%`), in warn from 90%. `limit reached, resets 14:05` while limited, `on extra usage` while turns go on with it.
+
 ## 0.6.1
 
 - Drops the usage limits when the thread moves to another backend or account, and a limit once its reset passed. Says `paid extra usage` while turns go on with it.

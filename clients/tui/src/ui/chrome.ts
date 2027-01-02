@@ -7,7 +7,7 @@
 // ┌──────────────────────────────────────────────────────────────────────────────────┐
 // │ ❯ now run the tests                                                              │
 // └──────────────────────────────────────────────────────────────────────────────────┘
-//   default                 opus 5.5 · ────── 8% · $0.02 · 2/5 tasks  ctrl+t   │   ...
+//   default                          Opus 5.5 high   ·   context 8%  ·  $0.02   ·   ...
 
 
 import { PICK_OPTIONS } from "@h7/client"
@@ -121,7 +121,7 @@ export function topLine(app: App, columns: number, _now?: number, dev = DEV): Li
 
 /** What joins the parts of a segment, and segments. */
 const PART_GAP = " · "
-const SEGMENT_GAP = "   │   "
+const SEGMENT_GAP = "   ·   "
 
 /**
  * The segments joined by a bar, in `room` columns. When they do not fit,
@@ -187,7 +187,7 @@ export function threadSegment(app: App): Line | undefined {
   const model = labels.model ?? app.session?.model
   if (!model) return undefined
   const effort = labels.options[EFFORT_OPTION]
-  return [span(model, T2), ...(effort ? [span(` ${effort}`, T3)] : [])]
+  return [span(model, T1), ...(effort ? [span(` ${effort}`, T3)] : [])]
 }
 
 /**
@@ -196,13 +196,14 @@ export function threadSegment(app: App): Line | undefined {
  * (`threadSegment`), then the plugins' `status` segment views (by order),
  * then their `status` mounts (the status plugin's context, cost and usage
  * limits among them), then the scripts' segments, in order
- * of their keys, joined by `│`, then `update 0.5.1 ready, switches when
+ * of their keys, joined by a dim `·`, then `update 0.5.1 ready, switches when
  * idle` while `h7 update` waits, then `◆ 2 need you ctrl+n` while threads
  * no window shows wait for an answer, then `3 waiting on limits` while
  * calls wait on the server's limits, then the name of the account the
  * thread is on, then H7's own (keys from `~`, such as `~h7.health`). When
  * room is short the views go first, then the scripts', then the count, then
  * H7's own; the account's name stays longest, as it says where the text goes.
+ * The model is drawn first and keeps its room: the rest share what it leaves.
  * Its key is H7's ctrl+n, which opens the one that has waited longest.
  */
 export function statusLine(app: App, columns: number, own?: Line): Line {
@@ -225,17 +226,16 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   const account = accountSpan(app)
   if (account) segments.push([account])
   segments.push(...keyed.filter(([k]) => k.startsWith("~")).map(([, s]) => s.spans))
-  const room = Math.max(0, columns - width(plain(left)) - 4)
+  const full = Math.max(0, columns - width(plain(left)) - 4)
+  // The thread's model first: the rest take what it leaves.
+  const thread = threadSegment(app)
+  const mine = thread ? fitParts([thread], full) : []
+  const room = Math.max(0, full - width(plain(mine)) - (mine.length > 0 ? width(SEGMENT_GAP) : 0))
   const pieces = fitParts(segments, room, account)
   // The plugins' views, before the rest, in what the rest leaves: they go first when room is short.
   const bar = span(SEGMENT_GAP, T4)
   const views = barSegments(app, "status", room - width(plain(pieces)) - (pieces.length > 0 ? width(SEGMENT_GAP) : 0), bar)
   const drawn: Line = views.length > 0 && pieces.length > 0 ? [...views, bar, ...pieces] : [...views, ...pieces]
-  // The thread's model, first, in what the rest leaves: it goes before the
-  // plugins' views.
-  const thread = threadSegment(app)
-  const threadRoom = room - width(plain(drawn)) - (drawn.length > 0 ? width(SEGMENT_GAP) : 0)
-  const mine = thread ? fitParts([thread], threadRoom) : []
   const right: Line = mine.length > 0 && drawn.length > 0 ? [...mine, bar, ...drawn] : [...mine, ...drawn]
   if (right.length === 0) return clip(left, columns)
   const gap = Math.max(1, columns - 2 - width(plain(left)) - width(plain(right)))

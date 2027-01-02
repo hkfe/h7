@@ -94,39 +94,41 @@ test("H7's health is the last to go from a short status line, after the need-you
   w.app.threads.set("other", { session_id: "other", waiting: true, attached_clients: 0, since_ms: 1 } as SessionInfo)
   expect(w.app.needYou()).toBe(1)
   const wide = shown(w, 100, 20)[19]!
-  expect(wide).toEndWith("git main   │   ◆ 1 need you ctrl+n   │   ! disk full")
+  expect(wide).toEndWith("fable 5.2 medium   ·   git main   ·   ◆ 1 need you ctrl+n   ·   ! disk full")
   // Short: the script's segment goes, then the count; the health stays.
-  const short = shown(w, 60, 20)[19]!
-  expect(short).toEndWith("◆ 1 need you ctrl+n   │   ! disk full")
+  const short = shown(w, 75, 20)[19]!
+  expect(short).toEndWith("fable 5.2 medium   ·   ◆ 1 need you ctrl+n   ·   ! disk full")
   expect(short).not.toContain("git")
-  const shorter = shown(w, 30, 20)[19]!
-  expect(shorter).toEndWith("! disk full")
+  const shorter = shown(w, 58, 20)[19]!
+  expect(shorter).toEndWith("fable 5.2 medium   ·   ! disk full")
   expect(shorter).not.toContain("need you")
+  // Narrower still: the model is the last to go.
+  expect(shown(w, 30, 20)[19]!).toEndWith("fable 5.2 medium")
 })
 
-test("script segments go on the right of the status line, in order of their keys, joined by a bar", async () => {
+test("script segments go on the right of the status line, after the model, in order of their keys, joined by a dot", async () => {
   w = await catalogWorld()
   w.app.segments.set("b.luau", { spans: [span("opus 5.5", { fg: "t2" }), span(" · ", { fg: "t4" }), span("$0.04", { fg: "t2" })] })
   w.app.segments.set("c.luau", { spans: [span("3 agents", { fg: "t1" })] })
   w.app.segments.set("a.luau", { spans: [span("git main", { fg: "t2" })] })
-  const line = shown(w, 80, 20)[19]!
+  const line = shown(w, 100, 20)[19]!
   expect(line).toStartWith("  default ")
-  expect(line).toEndWith("git main   │   opus 5.5 · $0.04   │   3 agents")
-  expect(width(line)).toBe(78)
-  // Too narrow for all: the first ones go.
-  const narrow = shown(w, 50, 20)[19]!
-  expect(narrow).toEndWith("opus 5.5 · $0.04   │   3 agents")
+  expect(line).toEndWith("fable 5.2 medium   ·   git main   ·   opus 5.5 · $0.04   ·   3 agents")
+  expect(width(line)).toBe(98)
+  // Too narrow for all: the first ones go; the model stays.
+  const narrow = shown(w, 70, 20)[19]!
+  expect(narrow).toEndWith("fable 5.2 medium   ·   opus 5.5 · $0.04   ·   3 agents")
   expect(narrow).not.toContain("git")
   // Narrower: a segment loses its first parts, not all of it.
-  const narrower = shown(w, 40, 20)[19]!
-  expect(narrower).toMatch(/^  default +\$0\.04   │   3 agents$/)
+  const narrower = shown(w, 60, 20)[19]!
+  expect(narrower).toMatch(/^  default +fable 5\.2 medium   ·   \$0\.04   ·   3 agents$/)
   // The last part left is cut, not lost.
   expect(fitParts([[span("12 running · 3 waiting")]], 8)).toEqual([span("12 runn"), span("…", { fg: "t3" })])
   // The scripts' own styles; the mode bold in the accent.
   const spans = frame(screen(w.app, 80, 20))[19]!
   expect(spans.find((s) => s.text === "default")?.style).toEqual({ fg: "accent", bold: true })
   expect(spans.find((s) => s.text === "3 agents")?.style).toEqual({ fg: "t1" })
-  expect(spans.find((s) => s.text === "   │   ")?.style).toEqual({ fg: "t4" })
+  expect(spans.find((s) => s.text === "   ·   ")?.style).toEqual({ fg: "t4" })
 })
 
 test("the mode the server labels shows on the left of the status line, and follows the thread's selection", async () => {
