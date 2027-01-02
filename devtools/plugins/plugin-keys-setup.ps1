@@ -196,7 +196,9 @@ if ($Countersign) {
     $null = Invoke-Native 'gh' @('run', 'download', $RunId, '-R', $Repo, '-n', 'plugin-index', '-D', (Join-Path $work 'index')) 'downloading the run''s plugin-index artifact'
     $pendingFile = Join-Path $work 'index\pending.json'
     $pending = @()
-    if (Test-Path -LiteralPath $pendingFile) { $pending = @(Get-Content -Raw -LiteralPath $pendingFile | ConvertFrom-Json) }
+    # Windows PowerShell 5.1 emits a JSON array as one object: ForEach-Object
+    # unrolls it, so each pending build is its own item there too.
+    if (Test-Path -LiteralPath $pendingFile) { $pending = @(Get-Content -Raw -LiteralPath $pendingFile | ConvertFrom-Json | ForEach-Object { $_ }) }
     if ($pending.Count -eq 0) { Write-Host 'Nothing waits for counter-signing.'; exit 0 }
 
     Write-Step "Packing $($pending.Count) official build(s) from $sha"
