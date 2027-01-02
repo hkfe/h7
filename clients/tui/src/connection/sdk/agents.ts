@@ -1,10 +1,10 @@
-// The threads list (ctrl+b) and the plan (ctrl+t): 0.5's agents plugin,
-// retired as a plugin and built into the TUI on 0.6. Both are `list`
-// popups the window already draws; they follow the state tree with no
-// timers, drawn again on every change while open. Their keys are the TUI's
-// own actions `actions.threads` and `actions.plan` (input/actions.ts),
-// bound through `keymap`: the App sends the chord, and SdkServer turns it
-// into the action id before it reaches these lists.
+// The threads list (ctrl+b): 0.5's agents plugin, retired as a plugin and
+// built into the TUI on 0.6. It is a `list` the window already draws; it
+// follows the state tree with no timers, drawn again on every change while
+// open. Its key is the TUI's own action `actions.threads`
+// (input/actions.ts), bound through `keymap`: the App sends the chord, and
+// SdkServer turns it into the action id before it reaches the list. (0.5's
+// plan, ctrl+t, is gone: the thread's to-do list is not drawn.)
 //
 // The threads list: every thread, grouped by folder (a heading per folder,
 // each folder where its first thread would be). Within that order: this
@@ -15,38 +15,26 @@
 // unfolds. Enter on a thread goes to it; on a subagent opens its
 // transcript, where Esc comes back here. It opens on the first thread that
 // needs you, so ctrl+b, Enter is the jump.
-//
-// The plan: the thread's todos (Claude's TodoWrite), each subagent under
-// the todo that was in progress when it started, the others under "other
-// agents". Enter opens an agent; Esc there comes back.
 
-import type { Agent, Cell, Column, Row, Span, Style, Todo, UiPiece } from "../../model"
+
+import type { Agent, Cell, Column, Row, Span, Style, UiPiece } from "../../model"
 import { providerOf } from "../../state/accounts"
 import { byFolder, folderLabel } from "../../state/folders"
 import type { BackendState, UiMessage } from "../port"
 
 export const THREADS_VIEW = "h7:threads"
-export const PLAN_VIEW = "h7:plan"
-/** The TUI's own keys for the two lists, bound through `keymap` with the plugins' (SdkServer). */
-// h7-lint: mirrors ACTIONS: the TUI's own keys for the two lists.
-export const LIST_KEYS: Readonly<Record<"actions.threads" | "actions.plan", readonly string[]>> = { "actions.threads": ["ctrl+b"], "actions.plan": ["ctrl+t"] }
+/** The TUI's own key for the list, bound through `keymap` with the plugins' (SdkServer). */
+// h7-lint: mirrors ACTIONS: the TUI's own key for the threads list.
+export const LIST_KEYS: Readonly<Record<"actions.threads", readonly string[]>> = { "actions.threads": ["ctrl+b"] }
 
-/** The action ids that open each list; also what Esc in a subagent opened from it sends back. */
+/** The action ids that open the list; also what Esc in a subagent opened from it sends back. */
 // h7-lint: mirrors ACTIONS: the action that opens the threads list.
 export const THREADS_KEYS: ReadonlySet<string> = new Set(["actions.threads", THREADS_VIEW])
-// h7-lint: mirrors ACTIONS: the action that opens the plan.
-export const PLAN_KEYS: ReadonlySet<string> = new Set(["actions.plan", PLAN_VIEW])
 
 const THREAD_COLUMNS: Column[] = [
   { key: "name", min: 12, max: 34, flex: true },
   { key: "where", min: 10, max: 14, drop: 1 },
   { key: "now", min: 12, flex: true },
-  { key: "time", align: "right", min: 3, kind: "ago" },
-]
-
-const PLAN_COLUMNS: Column[] = [
-  { key: "name", min: 12, flex: true },
-  { key: "state", min: 5, max: 6, align: "right", drop: 1 },
   { key: "time", align: "right", min: 3, kind: "ago" },
 ]
 
@@ -71,8 +59,6 @@ export interface AgentsHost {
   threads(): ThreadInfo[]
   /** A thread's subagents, in the order this window saw them. */
   agents(thread: string): Agent[]
-  /** A thread's todos, as its last TodoWrite left them. */
-  todos(thread: string): Todo[]
   /** The thread this window shows. */
   shown(): string | undefined
   backends(): Promise<BackendState[]>
@@ -122,7 +108,6 @@ export function orderThreads(all: readonly ThreadInfo[], here: string | undefine
 
 export class AgentsLists {
   private threadsOpen = false
-  private planOpen = false
   /** Threads whose finished subagents the list shows. */
   private readonly unfolded = new Set<string>()
   /** Backend names, once read. */
@@ -135,36 +120,26 @@ export class AgentsLists {
   ) {}
 
   /**
-   * A key from the window (`ui.key`): one of the two actions, or a key in
-   * one of these lists with the row selected. False when it is none of theirs.
+   * A key from the window (`ui.key`): the list's action, or a key in the
+   * list with the row selected. False when it is neither.
    */
   key(key: string, view: string | undefined, row: string | undefined): boolean {
-    if (view === THREADS_VIEW || view === PLAN_VIEW) {
+    if (view === THREADS_VIEW) {
       if (key === "enter") {
         if (row !== undefined) this.activate(view, row)
-      } else if (key === "esc" || key === "q" || key === "close" || THREADS_KEYS.has(key) || PLAN_KEYS.has(key)) {
-        this.close(view)
-        // The other list's key over this one opens it.
-        if (view === THREADS_VIEW && PLAN_KEYS.has(key)) this.openPlan()
-        if (view === PLAN_VIEW && THREADS_KEYS.has(key)) this.openThreads()
-      }
+      } else if (key === "esc" || key === "q" || key === "close" || THREADS_KEYS.has(key)) this.close(view)
       return true
     }
     if (THREADS_KEYS.has(key)) {
       this.openThreads()
       return true
     }
-    if (PLAN_KEYS.has(key)) {
-      this.openPlan()
-      return true
-    }
     return false
   }
 
-  /** The tree changed: an open list is drawn again (the window keeps its selection by row id). */
+  /** The tree changed: the open list is drawn again (the window keeps its selection by row id). */
   changed(): void {
     if (this.threadsOpen) this.drawThreads(false)
-    if (this.planOpen) this.drawPlan()
   }
 
   private openThreads(): void {
@@ -182,18 +157,8 @@ export class AgentsLists {
     this.drawThreads(true)
   }
 
-  private openPlan(): void {
-    if (!this.host.shown()) {
-      this.say({ kind: "action", name: "toast", arg: "open a chat first" })
-      return
-    }
-    this.planOpen = true
-    this.drawPlan()
-  }
-
   private close(view: string): void {
     if (view === THREADS_VIEW) this.threadsOpen = false
-    else this.planOpen = false
     this.say({ kind: "close", key: view })
   }
 
@@ -304,66 +269,9 @@ export class AgentsLists {
     })
   }
 
-  // --------------------------------------------------------------- plan
-
-  /** The plan's rows for `thread`, and "done/all" for its todos. */
-  planRows(thread: string): { rows: Row[]; count: string } {
-    const todos = this.host.todos(thread)
-    const agents = this.host.agents(thread)
-    const rows: Row[] = []
-    const placed = new Set<string>()
-    let done = 0
-    todos.forEach((todo, i) => {
-      const look = TODO[todo.status] ?? TODO.pending!
-      if (todo.status === "completed") done++
-      const words = todo.status === "in_progress" && todo.active_form ? todo.active_form : todo.content
-      rows.push({ id: `todo|${i}`, heading: true, glyph: sp(look.glyph, look.color), cells: { name: [sp(words, look.text)] } })
-      for (const a of agents) {
-        if (a.todo === todo.content && !placed.has(a.id)) {
-          placed.add(a.id)
-          rows.push(planAgentRow(thread, a))
-        }
-      }
-    })
-    const others = agents.filter((a) => !placed.has(a.id))
-    if (others.length > 0) {
-      rows.push({ id: "others", heading: true, cells: { name: [sp("other agents", "t3")] } })
-      for (const a of others) rows.push(planAgentRow(thread, a))
-    }
-    return { rows, count: `${done}/${todos.length}` }
-  }
-
-  private drawPlan(): void {
-    const thread = this.host.shown()
-    if (!thread) return
-    const { rows, count } = this.planRows(thread)
-    this.say({
-      kind: "list",
-      key: PLAN_VIEW,
-      title: "plan",
-      placement: "popup",
-      columns: PLAN_COLUMNS,
-      rows,
-      ...(count !== "0/0" ? { right: `${count} done` } : {}),
-      keys: [
-        { key: "↑↓", label: "move" },
-        { key: "enter", label: "open" },
-        { key: "esc", label: "close" },
-      ],
-      empty: "no plan yet",
-      width: 64,
-    })
-  }
-
   private say(piece: UiPiece): void {
     this.host.ui({ type: "ui", ui_id: `h7:agents:${piece.kind}`, piece })
   }
-}
-
-const TODO: Record<string, { glyph: string; color: string; text: string }> = {
-  completed: { glyph: "✓", color: "ok", text: "t3" },
-  in_progress: { glyph: "◆", color: "accent", text: "t0" },
-  pending: { glyph: "○", color: "t3", text: "t2" },
 }
 
 function threadGlyph(t: ThreadInfo): Span {
@@ -412,15 +320,5 @@ function agentRow(thread: string, a: Agent, depth: number): Row {
     depth,
     glyph: agentGlyph(a),
     cells: { name: [sp(a.name, live(a) ? "t1" : "t2")], now, ...(time ? { time } : {}) },
-  }
-}
-
-function planAgentRow(thread: string, a: Agent): Row {
-  const word = a.state === "waiting" ? [sp("asks", "accent")] : a.state === "done" ? [sp("done", "t3")] : a.state === "failed" ? [sp("failed", "err")] : []
-  return {
-    id: `a|${thread}|${a.id}`,
-    depth: 1,
-    glyph: agentGlyph(a),
-    cells: { name: [sp(a.name, live(a) ? "t1" : "t2")], state: word, ...(live(a) && a.started_at > 0 ? { time: { ago_ms: a.started_at } } : {}) },
   }
 }

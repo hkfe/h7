@@ -16,7 +16,7 @@ import { UiComponent as C, UiNodeSchema, UiShow, UiSlot } from "@h7/client/pb/h7
 
 import { TuiIntents, VIEW_WAIT_MS } from "../src/connection/intents"
 import type { UiMessage } from "../src/connection/port"
-import { PLAN_VIEW, THREADS_VIEW } from "../src/connection/sdk/agents"
+import { THREADS_VIEW } from "../src/connection/sdk/agents"
 import { ctrl } from "../src/input/key"
 import { pluginRows, whichKey } from "../src/input/keymap"
 import { GUARD_MS } from "../src/state/app"
@@ -403,16 +403,12 @@ test("an intent seen twice acts once", async () => {
   await changedUntil(w.app, () => w!.app.toastText() === "Next")
 })
 
-test("ctrl+b and ctrl+t still open the threads list and the plan, as the TUI's own actions", async () => {
+test("ctrl+b still opens the threads list, as the TUI's own action; ctrl+t is no key of the TUI", async () => {
   w = await sdkWorld()
   await waitFor(() => w!.app.bindings.some((b) => b.key === "ctrl+b" && b.action === "actions.threads"), "the bindings")
-  expect(w.app.bindings.find((b) => b.key === "ctrl+t")?.action).toBe("actions.plan")
+  expect(w.app.bindings.find((b) => b.key === "ctrl+t")).toBeUndefined()
   w.app.key(ctrl("b"))
   await waitFor(() => w!.app.popups.has(THREADS_VIEW), "the threads list")
-  // The plan's key over the list opens the plan.
-  w.advance(GUARD_MS)
-  w.app.key(ctrl("t"))
-  await waitFor(() => w!.app.popups.has(PLAN_VIEW) && !w!.app.popups.has(THREADS_VIEW), "the plan")
 })
 
 test("a person's [keys] binding on one of the TUI's own keys loses it, with a notice", async () => {

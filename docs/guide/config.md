@@ -154,7 +154,7 @@ leader.
 
 H7 0.6 read neither table before this release. It now checks both and lays
 your `[keys]` over the plugins' default keys; the TUI's own keys, such as
-Ctrl+B and Ctrl+T, and the leader do not move yet, a folder's unbinds are
+Ctrl+B, and the leader do not move yet, a folder's unbinds are
 not applied yet, and `/r` does not run `/review` yet.
 
 Some keys are H7's and no action can take them. A chord in `[keys]` that
