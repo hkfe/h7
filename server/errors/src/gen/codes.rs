@@ -337,6 +337,18 @@ pub const CONFIG_STALE: Code = Code::new("h7/config_stale");
 /// `h7/consent_needed`
 pub const CONSENT_NEEDED: Code = Code::new("h7/consent_needed");
 
+/// `h7/context_failed`
+pub const CONTEXT_FAILED: Code = Code::new("h7/context_failed");
+
+/// `h7/context_timeout`
+pub const CONTEXT_TIMEOUT: Code = Code::new("h7/context_timeout");
+
+/// `h7/context_turn_cap`
+pub const CONTEXT_TURN_CAP: Code = Code::new("h7/context_turn_cap");
+
+/// `h7/context_unknown_source`
+pub const CONTEXT_UNKNOWN_SOURCE: Code = Code::new("h7/context_unknown_source");
+
 /// `h7/denied`
 pub const DENIED: Code = Code::new("h7/denied");
 
