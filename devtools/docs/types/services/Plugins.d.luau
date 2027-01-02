@@ -12,8 +12,8 @@ export type PluginsPanelElementKind = "text" | "list" | "table" | "progress" | "
 --- Where a plugin is: running, waiting to start (lazy), stopped, parked after crashes, or broken.
 export type PluginsPluginState = "running" | "waiting" | "stopped" | "parked" | "broken"
 
---- Where a plugin comes from, read from its registry entry and install source: official, community or dev.
-export type PluginsTrust = "official" | "community" | "dev"
+--- Where a plugin comes from, read from its registry entry and install source: official, community, dev, or agent (written by the agent and installed on probation, plugin API v3 17.5).
+export type PluginsTrust = "official" | "community" | "dev" | "agent"
 
 --- The fixed components of a plugin UI tree (spec 9.6). Adding one is a spec change, a schema change and a renderer in every client.
 export type PluginsUiComponent = "stack" | "row" | "split" | "scroll" | "tabs" | "text" | "markdown" | "code" | "table" | "list" | "tree" | "progress" | "badge" | "chart" | "grid" | "divider" | "button" | "toggle" | "select" | "input" | "form"

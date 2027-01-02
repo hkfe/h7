@@ -20,9 +20,16 @@
 //!   plugin tool's: the endpoint gates it on an `asked` backend, and the
 //!   backend's own request on an `all` backend. None is asked twice.
 //!
-//! They are core, not a plugin: making and later installing plugins is
-//! an authority no plugin holds. Installing is `h7.plugin_request_install`
-//! (plan task V4.11b).
+//! - **Install.** `h7.plugin_request_install` asks the person to install
+//!   one of the agent's plugins. The plugin host draws the request in the
+//!   person's window, never the agent ([`Installs`]). While the plugin is
+//!   on probation the dry run runs first and its trace is in the request;
+//!   once the person kept it, the request offers the dry run instead. An
+//!   install is recorded as a notice in the thread. No core tool answers
+//!   a prompt: only a window does.
+//!
+//! They are core, not a plugin: making and installing plugins is an
+//! authority no plugin holds.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +37,9 @@ use std::sync::Arc;
 use h7_errors::{Code, Coded, H7Error, codes};
 use h7_kernel::Address;
 use h7_kernel::store::BoxFuture;
+use h7_plugins_host::host::HostError;
 use h7_plugins_host::manifest;
+use h7_plugins_host::probation::{self, Answered};
 use h7_services_api::pb::tools as t;
 use serde_json::{Value, json};
 
@@ -45,9 +54,17 @@ pub const PLUGIN_CHECK: &str = "h7.plugin_check";
 pub const PLUGIN_TEST: &str = "h7.plugin_test";
 /// Runs one of the agent's plugins dry.
 pub const PLUGIN_DRY_RUN: &str = "h7.plugin_dry_run";
+/// Asks the person to install one of the agent's plugins.
+pub const PLUGIN_REQUEST_INSTALL: &str = "h7.plugin_request_install";
 
 /// Every core tool, in the order they are listed.
-pub const NAMES: [&str; 4] = [PLUGIN_NEW, PLUGIN_CHECK, PLUGIN_TEST, PLUGIN_DRY_RUN];
+pub const NAMES: [&str; 5] = [
+    PLUGIN_NEW,
+    PLUGIN_CHECK,
+    PLUGIN_TEST,
+    PLUGIN_DRY_RUN,
+    PLUGIN_REQUEST_INSTALL,
+];
 
 /// `<home>/plugins/dev/agent`: where the agent's plugins are made. `dev`
 /// is a name no plugin may take, so no installed plugin is in the way,
@@ -134,16 +151,49 @@ pub fn infos(owner: &str) -> Vec<t::ToolInfo> {
             &name_only,
             "Dry run plugin {name}",
         ),
+        info(
+            PLUGIN_REQUEST_INSTALL,
+            "Ask the person to install one of the agent's plugins.",
+            "Ask the person to install an H7 plugin you made with h7_plugin_new. H7 shows \
+             them its trust card, its source (or the diff from the copy that runs), its dry \
+             run and a switch for each risky scope, all off; they decide in their own window \
+             and you get their answer. After an install, any change you make to its files \
+             waits for a new request: call this again to ask.",
+            &name_only,
+            "Ask to install plugin {name}",
+        ),
     ]
 }
 
+/// What `h7.plugin_request_install` needs of the server: the plugin host,
+/// which draws the request and installs, and the thread, where an install
+/// is recorded.
+pub trait Installs: Send + Sync + 'static {
+    /// Whether the person kept the agent plugin `name`: its requests then
+    /// offer the dry run instead of running it first.
+    fn kept(&self, name: &str) -> bool;
+    /// Asks the person to install `name`, with the dry run's `trace` when
+    /// one ran, and waits for their answer. `None` when no plugin host
+    /// runs.
+    fn request<'a>(
+        &'a self,
+        name: &'a str,
+        trace: Option<String>,
+    ) -> BoxFuture<'a, Option<Result<Answered, HostError>>>;
+    /// Writes `text` as a notice in `thread`'s conversation.
+    fn tell<'a>(&'a self, thread: &'a Address, text: String) -> BoxFuture<'a, ()>;
+}
+
 /// Runs the core tools for one H7 home.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CoreTools {
     /// `<home>/plugins/dev/agent` ([`agent_dir`]).
     pub dir: PathBuf,
     /// Who runs them, as listed: the endpoint's address.
     pub owner: String,
+    /// Where install requests go; `None` answers every request that no
+    /// plugin host runs.
+    pub installs: Option<Arc<dyn Installs>>,
 }
 
 /// Why a core tool did not run.
@@ -155,6 +205,10 @@ enum CoreError {
     Missing { name: String },
     #[error("the tool stopped before it finished: {0}")]
     Stopped(String),
+    #[error(transparent)]
+    Host(#[from] HostError),
+    #[error("no plugin host runs here, so nothing can be installed")]
+    NoHost,
 }
 
 impl Coded for CoreError {
@@ -163,12 +217,15 @@ impl Coded for CoreError {
             CoreError::Cmd(e) => e.code(),
             CoreError::Missing { .. } => codes::PLUGIN_FOLDER,
             CoreError::Stopped(_) => codes::TOOLS_FAILED,
+            CoreError::Host(e) => e.code(),
+            CoreError::NoHost => codes::PLUGIN_INSTALL,
         }
     }
 
     fn next_step(&self) -> Option<String> {
         match self {
             CoreError::Cmd(e) => e.next_step(),
+            CoreError::Host(e) => e.next_step(),
             _ => None,
         }
     }
@@ -179,24 +236,81 @@ impl CoreTools {
         CoreTools {
             dir: agent_dir(home),
             owner: owner.into(),
+            installs: None,
         }
     }
 
-    /// Runs the core tool `name` with `input`: its output and whether that
-    /// output is an error. `None` when `name` is no core tool. The work
-    /// runs off the async threads: the plugin host runs Luau and its own
-    /// runtime.
-    pub async fn run(&self, name: &str, input: &Value) -> Option<(String, bool)> {
+    /// The same, with install requests going to `installs`.
+    pub fn with_installs(mut self, installs: Arc<dyn Installs>) -> CoreTools {
+        self.installs = Some(installs);
+        self
+    }
+
+    /// Runs the core tool `name` with `input` for `thread`: its output and
+    /// whether that output is an error. `None` when `name` is no core
+    /// tool. The work runs off the async threads: the plugin host runs
+    /// Luau and its own runtime.
+    pub async fn run(&self, name: &str, input: &Value, thread: &Address) -> Option<(String, bool)> {
         if !is_core(name) {
             return None;
         }
-        let (me, name, input) = (self.clone(), name.to_owned(), input.clone());
-        let done = tokio::task::spawn_blocking(move || me.run_blocking(&name, &input)).await;
-        let done = done.unwrap_or_else(|e| Err(CoreError::Stopped(e.to_string())));
+        let done = if name == PLUGIN_REQUEST_INSTALL {
+            self.request_install(input, thread).await
+        } else {
+            let (me, name, input) = (self.clone(), name.to_owned(), input.clone());
+            let done = tokio::task::spawn_blocking(move || me.run_blocking(&name, &input)).await;
+            done.unwrap_or_else(|e| Err(CoreError::Stopped(e.to_string())))
+        };
         Some(match done {
             Ok(answer) => answer,
             Err(e) => (h7_svc_tools::model_text(&H7Error::from(e)), true),
         })
+    }
+
+    /// `h7.plugin_request_install`: the dry run first while the plugin is
+    /// on probation, then the request, again with the trace when the
+    /// person asks for it, and the thread's notice of an install.
+    async fn request_install(
+        &self,
+        input: &Value,
+        thread: &Address,
+    ) -> Result<(String, bool), CoreError> {
+        let name = plugin_name(input)?;
+        let installs = self.installs.clone().ok_or(CoreError::NoHost)?;
+        let dir = self.dir.join(&name);
+        if !dir.join("plugin.toml").is_file() {
+            return Err(CoreError::Missing { name });
+        }
+        let mut trace = if installs.kept(&name) {
+            None
+        } else {
+            Some(dry_trace(&dir).await?)
+        };
+        loop {
+            let answered =
+                (installs.request(&name, trace.clone()).await).ok_or(CoreError::NoHost)??;
+            match answered {
+                Answered::DryRun if trace.is_none() => trace = Some(dry_trace(&dir).await?),
+                Answered::Installed { version, on } => {
+                    let text = probation::installed_text(&name, &version, &on);
+                    installs.tell(thread, text).await;
+                    let out =
+                        json!({"installed": true, "name": name, "version": version, "on": on});
+                    return Ok((out.to_string(), false));
+                }
+                Answered::NoWindow => {
+                    let why =
+                        "no window of the person's is open to ask: try again when they are here";
+                    let out = json!({"installed": false, "name": name, "why": why});
+                    return Ok((out.to_string(), true));
+                }
+                Answered::Refused | Answered::DryRun => {
+                    let why = "the person did not install it";
+                    let out = json!({"installed": false, "name": name, "why": why});
+                    return Ok((out.to_string(), false));
+                }
+            }
+        }
     }
 
     fn run_blocking(&self, tool: &str, input: &Value) -> Result<(String, bool), CoreError> {
@@ -236,6 +350,17 @@ impl CoreTools {
             }
         }
     }
+}
+
+/// The dry run of the plugin at `dir`, as the person reads it.
+async fn dry_trace(dir: &Path) -> Result<String, CoreError> {
+    let dir = dir.to_path_buf();
+    let done = tokio::task::spawn_blocking(move || plugin_cmd::dry_run::trace(&dir)).await;
+    let trace = done.map_err(|e| CoreError::Stopped(e.to_string()))??;
+    Ok(plugin_cmd::dry_run::render(
+        &trace,
+        &crate::term::Term::PLAIN,
+    ))
 }
 
 /// The `name` the input gives, when it is a plugin name. Checked before
@@ -279,7 +404,7 @@ impl ToolSource for WithCore {
                 return self.inner.invoke(name, input_json, thread).await;
             }
             let input = serde_json::from_str::<Value>(input_json).unwrap_or(Value::Null);
-            match self.core.run(name, &input).await {
+            match self.core.run(name, &input, thread).await {
                 Some(answer) => Ok(answer),
                 None => self.inner.invoke(name, input_json, thread).await,
             }

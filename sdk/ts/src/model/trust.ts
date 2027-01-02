@@ -9,6 +9,12 @@
 /** The label of a plugin that starts nothing outside the sandbox. */
 export const SANDBOXED = "sandboxed"
 
+/**
+ * The label of a plugin the agent wrote and the person installed (plugin
+ * API v3 spec 17.5). It stays while the plugin is installed, kept or not.
+ */
+export const AGENT_WRITTEN = "agent-written"
+
 /** One entry of a line: a hook point, a tool or a job, with the plugin's own words on it. */
 export interface TrustEntryLike {
   readonly label: string
@@ -38,6 +44,11 @@ export interface TrustCardLike {
   readonly commit: string
   readonly attestation: string
   readonly labels: readonly string[]
+}
+
+/** Whether the agent wrote the plugin: its card has the agent-written label. */
+export function agentWritten(card: TrustCardLike): boolean {
+  return card.labels.includes(AGENT_WRITTEN)
 }
 
 /** One line of the card: its title and its words. */

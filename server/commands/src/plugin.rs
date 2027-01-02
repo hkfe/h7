@@ -3,15 +3,16 @@
 use h7_services_api::errors::CommandsError;
 use h7_services_api::pb::catalog::{Conflict, ConflictKind};
 use h7_services_api::pb::plugins::{
-    HealthItem, HealthReply, HealthRequest, InstallReply, InstallRequest, LogReply, LogRequest,
-    PinReply, PinRequest, PluginInfo, ReloadReply, ReloadRequest, RemoveReply, RemoveRequest,
-    RollbackReply, RollbackRequest, UnpinReply, UnpinRequest, UpdateReply, UpdateRequest,
+    HealthItem, HealthReply, HealthRequest, InstallReply, InstallRequest, KeepReply, KeepRequest,
+    LogReply, LogRequest, PinReply, PinRequest, PluginInfo, ReloadReply, ReloadRequest,
+    RemoveReply, RemoveRequest, RollbackReply, RollbackRequest, UnpinReply, UnpinRequest,
+    UpdateReply, UpdateRequest,
 };
 use prost::Message;
 
 use crate::service::Caller;
 
-pub const USAGE: &str = "/plugin [list | install <name> [version] | update [name] | pin <name> [version] | unpin <name> | rollback <name> | remove <name> | reload <name> | log <name> [lines] | health [name]]";
+pub const USAGE: &str = "/plugin [list | install <name> [version] | update [name] | pin <name> [version] | unpin <name> | rollback <name> | keep <name> | remove <name> | reload <name> | log <name> [lines] | health [name]]";
 pub const LOG_LINES: u32 = 50;
 pub const MAX_LOG_LINES: u32 = 1000;
 
@@ -32,6 +33,8 @@ pub enum PluginVerb {
     Unpin(String),
     /// Moves a plugin back to its previous kept build (plugin API v3 17.1).
     Rollback(String),
+    /// Ends an agent-written plugin's probation (plugin API v3 17.5).
+    Keep(String),
     Remove(String),
     Reload(String),
     Log {
@@ -67,6 +70,7 @@ pub fn parse_words(words: &[&str]) -> Result<PluginVerb, &'static str> {
         }),
         (Some("unpin"), [name]) => Ok(PluginVerb::Unpin(name.to_string())),
         (Some("rollback"), [name]) => Ok(PluginVerb::Rollback(name.to_string())),
+        (Some("keep"), [name]) => Ok(PluginVerb::Keep(name.to_string())),
         (Some("remove"), [name]) => Ok(PluginVerb::Remove(name.to_string())),
         (Some("reload"), [name]) => Ok(PluginVerb::Reload(name.to_string())),
         (Some("log"), [name]) => Ok(PluginVerb::Log {
@@ -119,6 +123,14 @@ fn row(p: &PluginInfo, name_w: usize, status_w: usize) -> String {
     } else {
         format!("{base}  {}", p.code)
     };
+    // The agent wrote it (plugin API v3 17.5): said on its row.
+    let agent = "agent-written";
+    if p.card
+        .as_ref()
+        .is_some_and(|c| c.labels.iter().any(|l| l == agent))
+    {
+        out.push_str(&format!("  {agent}"));
+    }
     // What the Warden refused it, under its row (contract spec 8.1).
     for r in &p.refusals {
         out.push_str(&format!(
@@ -292,6 +304,12 @@ pub async fn run<C: Caller + ?Sized>(
             let r: RollbackReply =
                 call(caller, "rollback", RollbackRequest { name: name.clone() }).await?;
             Ok(format!("{name} rolled back to {}", r.version))
+        }
+        PluginVerb::Keep(name) => {
+            let _: KeepReply = call(caller, "keep", KeepRequest { name: name.clone() }).await?;
+            Ok(format!(
+                "{name} kept: its next requests offer the dry run, and each change still asks you"
+            ))
         }
         PluginVerb::Remove(name) => {
             let _: RemoveReply =

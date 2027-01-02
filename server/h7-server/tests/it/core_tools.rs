@@ -1,17 +1,21 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 //! H7's agent tools on the MCP endpoint (plugin API v3 17.5): a fake MCP
-//! client, standing for an agent, makes a plugin, checks it, tests it and
-//! runs it dry, each call through the gate once. Fake tools stand for
-//! `svc/tools` and a counting gate for the thread's.
+//! client, standing for an agent, makes a plugin, checks it, tests it,
+//! runs it dry and asks to install it, each call through the gate once.
+//! Fake tools stand for `svc/tools`, a counting gate for the thread's,
+//! and a fake plugin host, which answers as the person's window would.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use h7_backend_contract::Reach;
 use h7_kernel::Address;
 use h7_kernel::store::BoxFuture;
-use h7_server::mcp::core_tools::{CoreTools, NAMES, WithCore, agent_dir};
+use h7_plugins_host::host::HostError;
+use h7_plugins_host::probation::Answered;
+use h7_server::mcp::core_tools::{CoreTools, Installs, NAMES, WithCore, agent_dir};
 use h7_server::mcp::{Endpoint, Gated, McpError, Session, ToolGate, ToolSource};
 use h7_services_api::pb::tools as t;
 use serde_json::{Value, json};
@@ -81,11 +85,20 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(None).await
+}
+
+/// A rig whose install requests go to `installs`.
+async fn rig_with(installs: Option<Arc<dyn Installs>>) -> Rig {
     let home = tempfile::tempdir().unwrap();
     let tools = Arc::new(Tools::default());
     let gate = Arc::new(Gate::default());
+    let mut core = CoreTools::new(home.path(), "h7://you/laptop/system/mcp");
+    if let Some(installs) = installs {
+        core = core.with_installs(installs);
+    }
     let source = Arc::new(WithCore {
-        core: CoreTools::new(home.path(), "h7://you/laptop/system/mcp"),
+        core,
         inner: tools.clone(),
     });
     let endpoint = Endpoint::start(source, gate.clone()).await.unwrap();
@@ -291,4 +304,192 @@ async fn a_core_tool_stays_in_the_agent_folder() {
     call(&rig, &s, "h7_plugin_new", json!({"name": "hello"})).await;
     let (text, is_error) = call(&rig, &s, "h7_plugin_new", json!({"name": "hello"})).await;
     assert!(is_error, "{text}");
+}
+
+/// A plugin host that answers each request with the next of `answers`,
+/// as the person's window would, and records the requests and notices.
+#[derive(Default)]
+struct FakeInstalls {
+    kept: bool,
+    answers: Mutex<VecDeque<Answered>>,
+    /// Each request: the plugin and whether a trace came with it.
+    requests: Mutex<Vec<(String, Option<String>)>>,
+    told: Mutex<Vec<(Address, String)>>,
+}
+
+impl FakeInstalls {
+    fn answering(kept: bool, answers: Vec<Answered>) -> Arc<FakeInstalls> {
+        Arc::new(FakeInstalls {
+            kept,
+            answers: Mutex::new(answers.into()),
+            ..FakeInstalls::default()
+        })
+    }
+}
+
+impl Installs for FakeInstalls {
+    fn kept(&self, _name: &str) -> bool {
+        self.kept
+    }
+
+    fn request<'a>(
+        &'a self,
+        name: &'a str,
+        trace: Option<String>,
+    ) -> BoxFuture<'a, Option<Result<Answered, HostError>>> {
+        self.requests.lock().unwrap().push((name.to_owned(), trace));
+        let next = self.answers.lock().unwrap().pop_front();
+        Box::pin(async move { Some(Ok(next.unwrap_or(Answered::Refused))) })
+    }
+
+    fn tell<'a>(&'a self, thread: &'a Address, text: String) -> BoxFuture<'a, ()> {
+        self.told.lock().unwrap().push((thread.clone(), text));
+        Box::pin(async {})
+    }
+}
+
+/// The harness's `dry` fixture, with its provider, as the agent's plugin.
+fn agent_plugin(rig: &Rig) {
+    let agent = agent_dir(rig.home.path());
+    copy_dir(&fixture("dry"), &agent.join("dry"));
+    copy_dir(&fixture("provider"), &agent.join("provider"));
+}
+
+#[tokio::test]
+async fn an_install_request_runs_the_dry_run_first_and_notes_the_install() {
+    let installed = Answered::Installed {
+        version: "1.0.0".into(),
+        on: vec!["files:write".into()],
+    };
+    let installs = FakeInstalls::answering(false, vec![installed]);
+    let rig = rig_with(Some(installs.clone())).await;
+    agent_plugin(&rig);
+    let s = rig.endpoint.open(&thread(), Reach::Asked).unwrap();
+    let (text, is_error) = call(
+        &rig,
+        &s,
+        "h7_plugin_request_install",
+        json!({"name": "dry"}),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let out: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(out["installed"], true, "{text}");
+    assert_eq!(out["on"], json!(["files:write"]), "{text}");
+
+    // On probation: one request, with the trace in it.
+    let requests = installs.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].0, "dry");
+    let trace = requests[0].1.clone().expect("the dry run ran first");
+    assert!(trace.contains("files.write"), "{trace}");
+    // The install is a notice in the thread.
+    let told = installs.told.lock().unwrap().clone();
+    assert_eq!(
+        told,
+        [(
+            thread(),
+            "you installed agent-written plugin dry 1.0.0 with scopes files:write".to_string()
+        )]
+    );
+    assert_eq!(
+        *rig.gate.asked.lock().unwrap(),
+        ["h7.plugin_request_install"]
+    );
+}
+
+#[tokio::test]
+async fn a_kept_plugin_asks_without_the_dry_run_until_the_person_wants_it() {
+    let installed = Answered::Installed {
+        version: "1.0.0".into(),
+        on: Vec::new(),
+    };
+    let installs = FakeInstalls::answering(true, vec![Answered::DryRun, installed]);
+    let rig = rig_with(Some(installs.clone())).await;
+    agent_plugin(&rig);
+    let s = rig.endpoint.open(&thread(), Reach::Asked).unwrap();
+    let (text, is_error) = call(
+        &rig,
+        &s,
+        "h7_plugin_request_install",
+        json!({"name": "dry"}),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    let requests = installs.requests.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        2,
+        "the person asked for the dry run, then said yes"
+    );
+    assert_eq!(requests[0].1, None, "a kept plugin asks first");
+    assert!(
+        requests[1]
+            .1
+            .as_deref()
+            .is_some_and(|t| t.contains("files.write"))
+    );
+    let told = installs.told.lock().unwrap().clone();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].1.ends_with("with no switch turned on"), "{told:?}");
+}
+
+#[tokio::test]
+async fn a_refused_request_installs_nothing_and_notes_nothing() {
+    let installs = FakeInstalls::answering(false, vec![Answered::Refused]);
+    let rig = rig_with(Some(installs.clone())).await;
+    agent_plugin(&rig);
+    let s = rig.endpoint.open(&thread(), Reach::All).unwrap();
+    let (text, is_error) = call(
+        &rig,
+        &s,
+        "h7_plugin_request_install",
+        json!({"name": "dry"}),
+    )
+    .await;
+    assert!(!is_error, "a no is an answer, not a failure: {text}");
+    let out: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(out["installed"], false, "{text}");
+    assert!(installs.told.lock().unwrap().is_empty());
+
+    // A plugin the agent did not make is no request.
+    let (text, is_error) = call(
+        &rig,
+        &s,
+        "h7_plugin_request_install",
+        json!({"name": "ghost"}),
+    )
+    .await;
+    assert!(is_error, "{text}");
+    assert_eq!(installs.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn without_a_plugin_host_nothing_is_installed() {
+    let rig = rig().await;
+    agent_plugin(&rig);
+    let s = rig.endpoint.open(&thread(), Reach::All).unwrap();
+    let (text, is_error) = call(
+        &rig,
+        &s,
+        "h7_plugin_request_install",
+        json!({"name": "dry"}),
+    )
+    .await;
+    assert!(is_error, "{text}");
+    assert!(text.contains("h7/plugin_install"), "{text}");
+}
+
+#[test]
+fn no_core_tool_answers_a_prompt() {
+    // The request is answered in the person's window, through the prompt
+    // desk; no tool the agent is given can answer it.
+    for name in NAMES {
+        assert!(
+            !["reply", "answer", "approve", "confirm"]
+                .iter()
+                .any(|w| name.contains(w)),
+            "{name}"
+        );
+    }
 }

@@ -26,6 +26,9 @@ pub const SANDBOXED: &str = "sandboxed";
 pub const DEV: &str = "dev";
 /// The label of a plugin whose version the revocation feed lists.
 pub const REVOKED: &str = "revoked";
+/// The label of a plugin the agent wrote and the person installed (plugin
+/// API v3 17.5). It stays for as long as the plugin is installed, kept or not.
+pub const AGENT: &str = "agent-written";
 
 /// What the registry checked of a build (plugin API v3 17.8), as its
 /// index entry says. The installer keeps it in the lock entry, under

@@ -38,6 +38,7 @@ mod manifest_services;
 mod manifest_types_gen;
 mod no_hand_tables;
 mod packages_verify;
+mod probation;
 mod reload;
 mod revoked;
 mod rollback;

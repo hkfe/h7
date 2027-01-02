@@ -472,7 +472,7 @@ fn state_follows_start_and_stop_beside_status() {
 
 #[test]
 fn trust_comes_from_the_started_entry_and_stays_after_a_stop() {
-    for trust in [Trust::Official, Trust::Community, Trust::Dev] {
+    for trust in [Trust::Official, Trust::Community, Trust::Dev, Trust::Agent] {
         let mut tree = Tree::default();
         derive_into(&mut tree, &started("1.2.0", Some(trust)));
         assert_eq!(prop(&tree, "trust"), Some(enum_value(trust as i32)));

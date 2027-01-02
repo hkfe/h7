@@ -32,9 +32,9 @@ export function decodePluginState(raw: number | string | undefined, warnings: En
 }
 
 /** Trust: the names of its values. */
-export type TrustName = "official" | "community" | "dev";
-const TRUST_NAMES: Readonly<Record<number, TrustName>> = { 1: "official", 2: "community", 3: "dev" };
-/** Where a plugin comes from, read from its registry entry and install source: official, community or dev. A number or name this client does not know is "unknown" and warns. */
+export type TrustName = "official" | "community" | "dev" | "agent";
+const TRUST_NAMES: Readonly<Record<number, TrustName>> = { 1: "official", 2: "community", 3: "dev", 4: "agent" };
+/** Where a plugin comes from, read from its registry entry and install source: official, community, dev, or agent (written by the agent and installed on probation, plugin API v3 17.5). A number or name this client does not know is "unknown" and warns. */
 export function decodeTrust(raw: number | string | undefined, warnings: EnumWarnings, address?: string): TrustName | "unknown" {
   return decodeEnum("Trust", TRUST_NAMES, raw, warnings, address);
 }

@@ -23,7 +23,8 @@ use h7_identity::{KeyKind, KeyStore, Keyring, TrustedIssuers};
 use h7_kernel::notice::NoticeSink;
 use h7_kernel::store::{ActorStore, BoxFuture};
 use h7_kernel::{Address, Body, ChainHead, Kernel, Letter};
-use h7_plugins_host::host::PluginHost;
+use h7_plugins_host::host::{HostError, PluginHost};
+use h7_plugins_host::probation::Answered;
 use h7_services_api::pb::approvals::Rule;
 use h7_services_api::pb::catalog::FollowRouteRequest;
 use h7_services_api::pb::plugins::RunHookReply;
@@ -50,6 +51,7 @@ use h7_threads::msg::ThreadKind;
 use h7_threads::pool::{PoolConfig, ProcessPool};
 use h7_threads::route::{Route, RouteFollower};
 use h7_threads::seed;
+use h7_threads::session::{ToolCheck, ToolRefusal};
 use h7_threads::signals::{AppendHook, NotifyingStore};
 use h7_threads::system::{
     Caller, KeeperSlot, ReplicatorHook, SystemConfig, SystemGrant, ThreadSystem,
@@ -61,7 +63,7 @@ use super::{System, SystemCtx, Tee, unknown};
 use crate::backend_switch::Switches;
 use crate::boot::Booted;
 use crate::error::ServerError;
-use crate::mcp::core_tools::{CoreTools, WithCore};
+use crate::mcp::core_tools::{CoreTools, Installs, WithCore};
 use crate::mcp::{Endpoint, McpError, NodeGate, NodeTools};
 use crate::node::{Core, Parts, PartsCtx};
 
@@ -92,9 +94,11 @@ impl Classify<Body> for ThreadClassify {
         if env.payload.get::<h7_placement::PlacementMsg>().is_some() {
             return Action::Call;
         }
-        if env.payload.get::<h7_threads::msg::GateTool>().is_some() {
+        let gate = env.payload.get::<h7_threads::msg::GateTool>().is_some();
+        if gate || env.payload.get::<h7_threads::msg::TellThread>().is_some() {
             // Only this node's MCP endpoint asks a thread's gate about a
-            // plugin tool call: anyone else could open cards in a thread.
+            // plugin tool call, or writes a core tool's notice: anyone else
+            // could open cards or write notices in a thread.
             let mcp = crate::mcp::caller_address(&env.to.node_address());
             let ok = ThreadKind::of(&env.to).is_some() && mcp.as_ref() == Some(&env.from);
             return if ok { Action::Call } else { unknown() };
@@ -577,7 +581,12 @@ impl McpSessions for McpSlot {
 /// `system/mcp` with a grant of `tools:read` and `tools:invoke`, and
 /// serving H7's core tools for `core.home`. `wait` bounds a gate's
 /// decision.
-async fn start_mcp(core: &Core, kernel: &Kernel, wait: Duration) -> Result<Endpoint, McpError> {
+async fn start_mcp(
+    core: &Core,
+    kernel: &Kernel,
+    wait: Duration,
+    chains: Arc<PluginChains>,
+) -> Result<Endpoint, McpError> {
     let me = crate::mcp::caller_address(&core.node).ok_or(McpError::NoAddress)?;
     let at = service_address(&core.node, "tools").map_err(|_| McpError::NoAddress)?;
     let grant = super::services::service_grant(core, &["tools:read", "tools:invoke"])?;
@@ -589,8 +598,13 @@ async fn start_mcp(core: &Core, kernel: &Kernel, wait: Duration) -> Result<Endpo
         grant: grant.clone(),
     });
     // H7's agent tools, served beside the plugin tools (plugin API v3 17.5).
+    let installs = Arc::new(ServerInstalls {
+        chains,
+        caller: caller.clone(),
+        grant: grant.clone(),
+    });
     let tools = Arc::new(WithCore {
-        core: CoreTools::new(&core.home, owner),
+        core: CoreTools::new(&core.home, owner).with_installs(installs),
         inner: node_tools,
     });
     let gate = Arc::new(NodeGate {
@@ -708,7 +722,10 @@ impl System for ThreadsSystem {
             .with_budgets(self.budgets.clone())
             .with_helpers(helper_clis)
             .with_isolation(self.isolation)
-            .with_tools(Arc::new(WardenTools::new(core.warden.clone())))
+            .with_tools(Arc::new(AgentEdits {
+                inner: WardenTools::new(core.warden.clone()),
+                chains: self.chains.clone(),
+            }))
             .with_shield(super::logins::shield(&core.home));
             let deps = match &self.services {
                 Some(s) => deps.with_follower(Arc::new(CatalogFollower::start(Arc::downgrade(s)))),
@@ -778,7 +795,7 @@ impl System for ThreadsSystem {
             *self.system() = Some(system);
             *self.pool.lock().unwrap_or_else(PoisonError::into_inner) = pool;
             // Without it agent CLIs get no plugin tools; the rest runs.
-            let mcp = match start_mcp(core, ctx.kernel, gate_wait).await {
+            let mcp = match start_mcp(core, ctx.kernel, gate_wait, self.chains.clone()).await {
                 Ok(mcp) => Some(Arc::new(mcp)),
                 Err(e) => {
                     tracing::warn!(
@@ -850,7 +867,7 @@ impl PluginChains {
             .send_replace(host.map_or(Chains::Off, Chains::Running));
     }
 
-    fn host(&self) -> Option<PluginHost> {
+    pub(crate) fn host(&self) -> Option<PluginHost> {
         match &*self.0.borrow() {
             Chains::Running(host) => Some(host.clone()),
             _ => None,
@@ -895,6 +912,75 @@ impl HookChains for PluginChains {
                     "the plugin host is not running",
                     "check server.log for why the plugins did not start",
                 )),
+            }
+        })
+    }
+}
+
+/// The Warden's check of each agent tool call. Before the backend decides
+/// on a call, the plugin host is told what it may change: an
+/// agent-written plugin it may edit waits for a new install request
+/// (plugin API v3 17.5). The host sees the calls the thread sees: every
+/// call on a backend that asks first (Claude's `PreToolUse`) or asks
+/// about all of them, only the asked ones on an `asked` backend.
+struct AgentEdits {
+    inner: WardenTools,
+    chains: Arc<PluginChains>,
+}
+
+impl ToolCheck for AgentEdits {
+    fn check_tool(
+        &self,
+        thread: &Address,
+        grant: Option<&h7_threads::grants::IssuedGrant>,
+        tool: &str,
+        input: &serde_json::Value,
+        now_ms: u64,
+    ) -> Result<(), ToolRefusal> {
+        self.inner.check_tool(thread, grant, tool, input, now_ms)
+    }
+
+    fn will_run(&self, _thread: &Address, tool: &str, input: &serde_json::Value) {
+        if let Some(host) = self.chains.host() {
+            host.agent_wrote(tool, input);
+        }
+    }
+}
+
+/// `h7.plugin_request_install` through the running plugin host, and its
+/// notice through the thread, from `system/mcp`.
+struct ServerInstalls {
+    chains: Arc<PluginChains>,
+    caller: Arc<Caller>,
+    grant: h7_kernel::Grant,
+}
+
+impl Installs for ServerInstalls {
+    fn kept(&self, name: &str) -> bool {
+        self.chains.host().is_some_and(|h| h.agent_kept(name))
+    }
+
+    fn request<'a>(
+        &'a self,
+        name: &'a str,
+        trace: Option<String>,
+    ) -> BoxFuture<'a, Option<Result<Answered, HostError>>> {
+        Box::pin(async move {
+            let host = self.chains.host()?;
+            Some(host.request_install(name, trace).await)
+        })
+    }
+
+    fn tell<'a>(&'a self, thread: &'a Address, text: String) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let body = Body::local(h7_threads::msg::TellThread { text });
+            let wait = Duration::from_secs(30);
+            if let Err(e) = self
+                .caller
+                .call(thread, body, self.grant.clone(), wait)
+                .await
+            {
+                tracing::warn!(thread = %thread, error = %e, "an install's notice was not written");
             }
         })
     }

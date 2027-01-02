@@ -34,7 +34,7 @@ fn the_plugins_service_reads_and_manages() {
         "plugins:read"
     );
     for m in [
-        "reload", "install", "update", "remove", "pin", "unpin", "rollback",
+        "reload", "install", "update", "remove", "pin", "unpin", "rollback", "keep",
     ] {
         let info = registry::method("plugins", m).unwrap();
         assert_eq!(info.requires.tool, "plugins:manage");

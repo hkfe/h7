@@ -93,7 +93,7 @@ pub const COMMANDS: &[Builtin] = &[
     },
     Builtin {
         name: "plugin",
-        summary: "List, install, update, pin, roll back, reload plugins and read their logs and health",
+        summary: "List, install, update, pin, roll back, keep, reload plugins and read their logs and health",
         usage: crate::plugin::USAGE,
         needs_thread: false,
         arg_option: None,

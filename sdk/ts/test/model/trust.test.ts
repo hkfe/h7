@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { SANDBOXED, type TrustCardLike, trustChecks, trustLines } from "@h7/client"
+import { AGENT_WRITTEN, agentWritten, SANDBOXED, type TrustCardLike, trustChecks, trustLines } from "@h7/client"
 
 const EMPTY: TrustCardLike = {
   name: "p",
@@ -67,4 +67,12 @@ test("a sandboxed plugin nobody checked says only its label", () => {
 
 test("an update that changes nothing says so", () => {
   expect(trustLines({ ...EMPTY, since: "1.0.0" })).toEqual([{ title: "Since your version", text: "1.0.0: no change" }])
+})
+
+test("a plugin the agent wrote is known by its label", () => {
+  expect(AGENT_WRITTEN).toBe("agent-written")
+  expect(agentWritten(EMPTY)).toBe(false)
+  const card = { ...EMPTY, labels: [SANDBOXED, AGENT_WRITTEN] }
+  expect(agentWritten(card)).toBe(true)
+  expect(trustLines(card).at(-1)).toEqual({ title: "Labels", text: "sandboxed, agent-written" })
 })

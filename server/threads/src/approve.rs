@@ -475,6 +475,7 @@ impl ThreadActor {
             } => {
                 self.note_ask(&request_id, &tool, &input);
                 self.store_flush_before_tool().await;
+                self.deps.tools.will_run(&self.me, &tool, &input);
                 if let Err(refusal) = self.deps.tools.check_tool(
                     &self.me,
                     self.grant.as_ref(),
@@ -586,6 +587,7 @@ impl ThreadActor {
                 // The backend asks before it decides (Claude's
                 // `PreToolUse`): the chain runs once for the call, and an
                 // ask comes back as an approval request that reuses it.
+                self.deps.tools.will_run(&self.me, &tool, &input);
                 let cwd = self.cwd();
                 let touch = self.touch(&tool, &input, &cwd);
                 if touch == Touch::Login {

@@ -155,13 +155,19 @@ pub enum HostError {
     DevFolder { dir: PathBuf, why: &'static str },
     #[error("{name} already runs from the dev folder {}", dir.display())]
     DevTaken { name: String, dir: PathBuf },
+    #[error("{0} is not a plugin the agent wrote")]
+    // h7-lint: allow(plain-error) the plugin's name, not a message
+    NotAgent(String),
+    #[error("the agent's plugin {name} cannot be installed: {why}")]
+    AgentPlugin { name: String, why: &'static str },
 }
 
 impl Coded for HostError {
     fn code(&self) -> Code {
         match self {
-            HostError::Unknown(_) => PLUGIN_UNKNOWN,
+            HostError::Unknown(_) | HostError::NotAgent(_) => PLUGIN_UNKNOWN,
             HostError::DevFolder { .. } | HostError::DevTaken { .. } => codes::BAD_ARGUMENT,
+            HostError::AgentPlugin { .. } => codes::PLUGIN_FOLDER,
             HostError::Kernel(KernelError::Cold { .. }) => codes::BUSY,
             HostError::Kernel(_)
             | HostError::Io(_)
@@ -173,6 +179,10 @@ impl Coded for HostError {
     fn next_step(&self) -> Option<String> {
         Some(match self {
             HostError::Unknown(_) => "/plugin list shows the plugins".into(),
+            HostError::NotAgent(_) => {
+                "keep is for plugins the agent wrote; /plugin list shows their agent-written label"
+                    .into()
+            }
             HostError::Kernel(KernelError::Cold { addr, .. }) => format!(
                 "it is held; /plugin reload {} clears the hold",
                 addr.id().unwrap_or_default()
@@ -182,6 +192,9 @@ impl Coded for HostError {
             HostError::Address(_) | HostError::Pattern(_) => "h7 bug --with-log reports it".into(),
             HostError::DevFolder { .. } => {
                 "give the folder that holds plugin.toml, as an absolute path".into()
+            }
+            HostError::AgentPlugin { name, .. } => {
+                format!("fix it in plugins/dev/agent/{name}, then ask again")
             }
             HostError::DevTaken { name, .. } => format!(
                 "stop the other h7 plugin dev, or take {name} out of [plugins] dev in config.toml"
@@ -291,6 +304,9 @@ pub(crate) struct HostState {
     /// The revocations already shown, as `<action> <name> <version>`, so
     /// each is raised or logged once.
     pub revoke_seen: Mutex<BTreeSet<String>>,
+    /// The agent-written plugins: their book and the requests waiting on
+    /// the person (plugin API v3 17.5).
+    pub agents: crate::probation::AgentState,
 }
 
 /// A claim on waking one plugin from `PluginHost::opened` or
@@ -322,11 +338,11 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn read<T>(l: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+pub(crate) fn read<T>(l: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     l.read().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn write<T>(l: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+pub(crate) fn write<T>(l: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     l.write().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -354,7 +370,7 @@ impl HostState {
     }
 
     /// Where `name`'s files are, from its spec or its broken entry.
-    fn source_of(&self, name: &str) -> Option<(PathBuf, Origin, &'static str)> {
+    pub(crate) fn source_of(&self, name: &str) -> Option<(PathBuf, Origin, &'static str)> {
         if let Some(s) = read(&self.shared.specs).get(name) {
             return Some((s.dir.clone(), s.origin, s.tier));
         }
@@ -445,7 +461,7 @@ impl HostState {
     /// Writes why `name` loads at start to its log, so `/plugin log` and
     /// `h7 plugin dev` show it (plugin API v3 12). A plugin made eager
     /// late already has the fallback's line.
-    fn note_start(&self, name: &str) {
+    pub(crate) fn note_start(&self, name: &str) {
         let Some(spec) = self.spec(name) else { return };
         let Some(why) = start_reason(&spec) else {
             return;
@@ -503,7 +519,7 @@ impl HostState {
 
     /// Puts a freshly read plugin in place: a spec, or a broken entry. A
     /// registry build the revocation feed disables is put in as broken.
-    fn place(&self, name: &str, fresh: Result<PluginSpec, Box<Broken>>) {
+    pub(crate) fn place(&self, name: &str, fresh: Result<PluginSpec, Box<Broken>>) {
         let fresh = fresh.and_then(|spec| match self.disabled(&spec) {
             Some(entry) => Err(Box::new(revoked_broken(&spec, &entry))),
             None => Ok(spec),
@@ -607,6 +623,11 @@ impl HostState {
         let tier = (!dev).then_some(spec.tier);
         let uses = catalog::uses_for(&spec.manifest, h7_services_api::registry::GRANTS, tier)
             .unwrap_or_default();
+        // An agent-written plugin holds only the switches turned on.
+        let uses = match &spec.agent {
+            Some(agent) => crate::probation::allowed(uses, &agent.on),
+            None => uses,
+        };
         let shipped = Shipped::read(&spec.dir).unwrap_or_default();
         let held = Held::of(&spec.manifest, &uses).with_presets(&shipped);
         let entry = (installed.and_then(|l| l.plugins.get(&spec.name))).filter(|_| !dev);
@@ -614,7 +635,7 @@ impl HostState {
         let revoked = lock(&self.revoked)
             .find(&spec.name, &spec.manifest.version)
             .is_some();
-        TrustCard::build(&Facts {
+        let mut card = TrustCard::build(&Facts {
             manifest: &spec.manifest,
             held: &held,
             shipped: &shipped,
@@ -623,7 +644,11 @@ impl HostState {
             checks: &checks,
             dev,
             revoked,
-        })
+        });
+        if spec.agent.is_some() {
+            card.labels.push(crate::trust_card::AGENT.to_string());
+        }
+        card
     }
 
     /// What the feed says about `spec`, as health items for `/plugin`
@@ -741,6 +766,7 @@ impl PluginHost {
             tokio::task::spawn_blocking(move || Revocations::load(Some(home.as_path()), &k))
                 .await
                 .map_err(std::io::Error::other)?;
+        let agents = crate::probation::AgentState::new(crate::probation::Book::load(&cfg.home));
         let state = Arc::new(HostState {
             kernel: Arc::downgrade(kernel),
             node: cfg.node.clone(),
@@ -772,6 +798,7 @@ impl PluginHost {
             feed_source,
             feed_keys,
             revoke_seen: Mutex::default(),
+            agents,
         });
         first_use.attach(&state);
         // A failed load or red health of a fresh update rolls it back.
@@ -823,6 +850,7 @@ impl PluginHost {
         tokio::spawn(restarter(Arc::downgrade(&host.0)));
         tokio::spawn(revocation_watch(Arc::downgrade(&host.0)));
         folders::spawn_watch(Arc::downgrade(&host.0));
+        crate::probation::spawn_watch(Arc::downgrade(&host.0));
         Ok(host)
     }
 
@@ -1086,6 +1114,11 @@ impl PluginHost {
         let home = s.home.clone();
         let (folder, name_of) = (dir, name.to_string());
         let fresh = tokio::task::spawn_blocking(move || {
+            // An agent-written plugin is read again from the copy its book
+            // names, with the switches the person turned on.
+            if let Some(fresh) = crate::probation::reread(&home, &name_of, &folder) {
+                return fresh;
+            }
             let consents = match origin {
                 Origin::Registry => tiers_of(&home)
                     .remove(&name_of)
@@ -2334,7 +2367,7 @@ struct Found {
     order: Vec<String>,
 }
 
-const UNVERIFIED: &str = "unverified";
+pub(crate) const UNVERIFIED: &str = "unverified";
 
 /// The file `h7 plugin fork` writes at the root of a fork's folder, with
 /// the fork's upstream (plugin API v3 16.1). The check and the pack skip it.
@@ -2492,6 +2525,11 @@ fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found
     for dir in dev {
         put(read_one(dir, Origin::Dev, UNVERIFIED, dev_consents(dir)));
     }
+    // The agent's plugins the person installed, each from its running
+    // copy, with only the switches they turned on (plugin API v3 17.5).
+    for (name, record) in &crate::probation::Book::load(home).plugins {
+        put(crate::probation::read_agent(home, name, record));
+    }
     // The set: API, H7 version, dependencies, conflicts, cycles.
     let origins: Vec<manifest::Origin> = specs
         .values()
@@ -2551,7 +2589,7 @@ fn folder_name(dir: &Path) -> String {
 
 /// One plugin folder: its spec, or why it is broken (boxed: a `Broken`
 /// is far larger than the usual error).
-fn read_one(
+pub(crate) fn read_one(
     dir: &Path,
     origin: Origin,
     tier: &'static str,
@@ -2612,6 +2650,7 @@ fn read_one(
         origin,
         tier,
         consents,
+        agent: None,
     };
     if let Err(e) = load_of(&spec) {
         return Err(broken(
