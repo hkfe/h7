@@ -308,6 +308,9 @@ export class Transcript {
         break
       }
       case "tool_call":
+        // The agent's to-do list (Claude's TodoWrite) is not drawn: the
+        // work itself shows in the chat.
+        if (event.name === "TodoWrite") return
         this.settle(now)
         this.items.push({ kind: "tool", tool: { id: event.id, name: event.name, input: event.input, view: event.view, ended: false, started: now } })
         break

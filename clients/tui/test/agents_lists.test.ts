@@ -1,13 +1,13 @@
-// The threads list (ctrl+b) and the plan (ctrl+t): 0.5's agents plugin,
-// built into the TUI on 0.6 over the state tree.
+// The threads list (ctrl+b): 0.5's agents plugin, built into the TUI on
+// 0.6 over the state tree.
 
 import { afterEach, expect, test } from "bun:test"
 import { FakeGateway } from "@h7/client/testing"
 
 import type { UiMessage } from "../src/connection/port"
-import { orderThreads, PLAN_VIEW, THREADS_VIEW, type ThreadInfo } from "../src/connection/sdk/agents"
+import { orderThreads, THREADS_VIEW, type ThreadInfo } from "../src/connection/sdk/agents"
 import { byFolder, folderLabel } from "../src/state/folders"
-import { SdkServer, todosOf } from "../src/connection/sdk/server"
+import { SdkServer } from "../src/connection/sdk/server"
 import type { Row } from "../src/model"
 import { ctrl } from "../src/input/key"
 import { waitFor } from "./helpers"
@@ -51,18 +51,6 @@ test("a folder heading is ~ under the home folder, in any case and separator", (
   expect(folderLabel("", "/home/me")).toBe("no folder")
 })
 
-test("a TodoWrite call gives the todos; another tool gives none", () => {
-  const todos = [
-    { content: "Read", status: "completed" },
-    { content: "Fix", status: "in_progress", activeForm: "Fixing" },
-  ]
-  expect(todosOf({ kind: "tool_call", id: "1", name: "TodoWrite", input: { todos } })).toEqual([
-    { content: "Read", status: "completed" },
-    { content: "Fix", status: "in_progress", active_form: "Fixing" },
-  ])
-  expect(todosOf({ kind: "tool_call", id: "2", name: "Bash", input: { todos } })).toBeUndefined()
-})
-
 /** An SdkServer with T1 open (in /w), T2 waiting in /w, T3 in /v, and one running and one finished agent on T1. */
 async function setup() {
   const gw = await FakeGateway.create(NODE)
@@ -98,10 +86,10 @@ async function setup() {
   return { gw, server, ui, key, last, names }
 }
 
-test("the window binds ctrl+b and ctrl+t when a thread opens", async () => {
+test("the window binds ctrl+b when a thread opens", async () => {
   const w = await setup()
   const keys = w.ui.find((m) => m.piece.kind === "keys")
-  expect(keys?.piece.kind === "keys" && keys.piece.bindings.map((b) => b.key)).toEqual(["ctrl+b", "ctrl+t"])
+  expect(keys?.piece.kind === "keys" && keys.piece.bindings.map((b) => b.key)).toEqual(["ctrl+b"])
 })
 
 test("ctrl+b lists every thread under its folder, live subagents under their thread, finished ones folded", async () => {
@@ -152,23 +140,10 @@ test("the list follows the tree while open, and esc closes it", async () => {
   expect(w.last(THREADS_VIEW)).toBeUndefined()
 })
 
-test("ctrl+t shows the thread's todos, each agent under the todo in progress when it started", async () => {
+test("ctrl+t opens nothing: the to-do list is not drawn", async () => {
   const w = await setup()
-  const todos = [
-    { content: "Read the parser", status: "completed" },
-    { content: "Fix the lexer", status: "in_progress", activeForm: "Fixing the lexer" },
-    { content: "Write the changelog", status: "pending" },
-  ]
   await w.key("ctrl+t")
-  say(w.gw, { kind: "tool_call", id: "t1", name: "TodoWrite", input: { todos } }, T1)
-  await waitFor(() => w.names(w.last(PLAN_VIEW)?.rows ?? []).includes("# Fixing the lexer"), "the todos")
-  // An agent that starts now took "Fix the lexer".
-  w.gw.set(`${T1}/agent/a3`, "Agent", "name", "fix test", T1)
-  w.gw.set(`${T1}/agent/a3`, "Agent", "status", "running", T1)
-  await waitFor(() => w.names(w.last(PLAN_VIEW)?.rows ?? []).includes("  fix test"), "the agent under its todo")
-  const plan = w.last(PLAN_VIEW)!
-  expect(w.names(plan.rows)).toEqual(["# Read the parser", "# Fixing the lexer", "  fix test", "# Write the changelog", "# other agents", "  audit", "  lint"])
-  expect(plan.right).toBe("1/3 done")
+  expect(w.ui.some((m) => m.piece.kind === "list")).toBe(false)
 })
 
 test("opening a subagent reads its own log", async () => {

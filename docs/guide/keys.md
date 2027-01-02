@@ -33,12 +33,11 @@ Pasting or dropping an image file adds it as a chip; any other file goes in as `
 | Alt+O, a click | unfold tools |
 | drag | select and copy chat text (Shift+drag: the terminal's own selection) |
 | Ctrl+B | the threads list (the action `actions.threads`) |
-| Ctrl+T | the plan (the action `actions.plan`) |
 | Ctrl+N | the thread that has waited longest for you |
 
 On the home screen, Up, Down and Enter open a recent chat.
 
-A plugin's keys (its `[keys.<name>]`) work in the chat and the input. A plugin key that one of H7's keys already has, Ctrl+B and Ctrl+T included, does nothing: H7's key wins. `/help` lists the plugins' keys under H7's.
+A plugin's keys (its `[keys.<name>]`) work in the chat and the input. A plugin key that one of H7's keys already has, Ctrl+B included, does nothing: H7's key wins. `/help` lists the plugins' keys under H7's.
 
 `[keys]` in your `config.toml` moves or removes a plugin's keys, and a key you bind there wins over a plugin's default. A chord that starts with a key H7 keeps is left out: [Configuration](config.md#keys) lists those keys.
 

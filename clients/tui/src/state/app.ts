@@ -1312,7 +1312,7 @@ export class App {
     const list = this.agentList()
     const at = list.findIndex((a) => a.id === this.viewing)
     const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
-    // A key a script bound, which the view does not use (ctrl+b, ctrl+t), or a chord's last key.
+    // A key a script bound, which the view does not use (ctrl+b), or a chord's last key.
     const chord = ctrlC ? undefined : this.chordStep(key, pending, now)
     if (chord === null) return
     if (chord !== undefined) {
