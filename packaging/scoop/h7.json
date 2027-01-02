@@ -1,19 +1,19 @@
 {
-    "version": "0.6.0",
+    "version": "0.6.1",
     "description": "Terminal UI and server for the coding agents you already use",
     "homepage": "https://github.com/hkfe/h7",
     "license": "MIT",
     "notes": "h7 runs the agent CLI you already use: Claude Code (claude) by default, or Codex, Gemini CLI or OpenCode once turned on in config.toml. It needs at least one installed and signed in, and Python 3.9 or newer to install plugins. To update: close H7, run h7 stop, then scoop update h7",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/hkfe/h7/releases/download/v0.6.0/h7-0.6.0-x86_64-pc-windows-msvc.zip",
-            "hash": "df5217337f747be9c81ee2abaad71d873483120efb33b3d6a12655d11cba8f68",
-            "extract_dir": "h7-0.6.0-x86_64-pc-windows-msvc"
+            "url": "https://github.com/hkfe/h7/releases/download/v0.6.1/h7-0.6.1-x86_64-pc-windows-msvc.zip",
+            "hash": "0ac6c3055e342198c8d8fa15da85d26966db614d0ad147d08fffb01bb8da1a08",
+            "extract_dir": "h7-0.6.1-x86_64-pc-windows-msvc"
         },
         "arm64": {
-            "url": "https://github.com/hkfe/h7/releases/download/v0.6.0/h7-0.6.0-aarch64-pc-windows-msvc.zip",
-            "hash": "0636bfade663b092e54e00a6eed32537b531aa58d48f83ade4a8bdaab912c870",
-            "extract_dir": "h7-0.6.0-aarch64-pc-windows-msvc"
+            "url": "https://github.com/hkfe/h7/releases/download/v0.6.1/h7-0.6.1-aarch64-pc-windows-msvc.zip",
+            "hash": "9306941b677ad298f4369f1ccf294374092b99aa0c47dbfb529c2ae9c8358a0e",
+            "extract_dir": "h7-0.6.1-aarch64-pc-windows-msvc"
         }
     },
     "bin": [

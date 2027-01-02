@@ -2,28 +2,28 @@
 class H7 < Formula
   desc "Terminal UI and server for the coding agents you already use"
   homepage "https://github.com/hkfe/h7"
-  version "0.6.0"
+  version "0.6.1"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/hkfe/h7/releases/download/v0.6.0/h7-0.6.0-aarch64-apple-darwin.tar.gz"
-      sha256 "82f1d2df6d420c8d9e6dd2a7fdffec375242f4435b73d033c5675cf1c7ca030f"
+      url "https://github.com/hkfe/h7/releases/download/v0.6.1/h7-0.6.1-aarch64-apple-darwin.tar.gz"
+      sha256 "c3a796ae37e4d7ee6c89dfd2a2584007119b1feead240fb831957b0e0e65d0ca"
     end
     on_intel do
-      url "https://github.com/hkfe/h7/releases/download/v0.6.0/h7-0.6.0-x86_64-apple-darwin.tar.gz"
-      sha256 "3e5296947d70f30f6b2919b5689856df96ad26911268aeb1b11acaecb397fe3f"
+      url "https://github.com/hkfe/h7/releases/download/v0.6.1/h7-0.6.1-x86_64-apple-darwin.tar.gz"
+      sha256 "4c448e1adcd93029fb345c6f639582b35381af9002a3c168e1ee25f7d471e110"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/hkfe/h7/releases/download/v0.6.0/h7-0.6.0-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "f6b7d6d3c8f5ee904a2fb98739d44746919b3ef9a65f1fbc4cd0b891d9c55c3b"
+      url "https://github.com/hkfe/h7/releases/download/v0.6.1/h7-0.6.1-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "94b911f94be3c3a2d1aeda6ab927a05cff79e481b3f256ee0c4f75511ddf8c8f"
     end
     on_intel do
-      url "https://github.com/hkfe/h7/releases/download/v0.6.0/h7-0.6.0-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "87570f7c86ae627540bea0973ae6a3ceef4d2bfeafe3f9232b2d0394d370729d"
+      url "https://github.com/hkfe/h7/releases/download/v0.6.1/h7-0.6.1-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "8482502e351c0c2dbbdba740f372e6b0d0548a125d657e693f1b230c62c01fff"
     end
   end
 
