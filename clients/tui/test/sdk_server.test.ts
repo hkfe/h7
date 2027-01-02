@@ -14,7 +14,7 @@ import { ServerError } from "../src/connection/port"
 import { KIND_OF_CLASS, toServerError } from "../src/connection/sdk/errors"
 import { threadOf } from "../src/connection/sdk/server"
 import type { SdkServerOptions } from "../src/connection/sdk/server"
-import { SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
+import { SdkServer, TREE_PATTERNS } from "../src/connection/sdk/server"
 import type { Ports } from "../src/connection/sdk/types"
 import { waitFor } from "./helpers"
 import { decoders, fakeClient, fakePorts, handled, NODE, T1 } from "./sdk_fakes"
@@ -211,20 +211,17 @@ test("a coded Notice node is drawn through present(): its class from the code gi
   expect(piece.problem?.hints.map((h) => [h.key, h.label])).toEqual([["s", "settings"]])
 })
 
-test("rate-limited calls show as N waiting (spec 10.1): shown on a rise, closed at 0", async () => {
-  const { client, ui } = await setup()
-  const waiting = () => ui.filter((m) => m.ui_id === WAITING_UI)
+test("rate-limited calls count in the status line's N waiting (spec 10.1), never as a line in the chat", async () => {
+  const { client, server, ui } = await setup()
+  const sent: number[] = []
+  server.onLimits((n) => sent.push(n))
   client.transport.waiting.fire(3)
-  await waitFor(() => waiting().some((m) => m.piece.kind === "notice" && m.piece.text.startsWith("3 waiting")), "3 waiting")
-  // A fall is not a new line in the transcript; a rise past the shown count is.
+  await waitFor(() => sent.at(-1) === 3, "3 waiting")
   client.transport.waiting.fire(2)
-  client.transport.waiting.fire(5)
-  expect(waiting().map((m) => (m.piece.kind === "notice" ? m.piece.text.split(" ")[0] : m.piece.kind))).toEqual(["3", "5"])
   client.transport.waiting.fire(0)
-  await waitFor(() => waiting().some((m) => m.piece.kind === "answered"), "the waiting notice closed")
-  // Back from 0, the count shows again.
-  client.transport.waiting.fire(1)
-  expect(waiting().at(-1)!.piece).toMatchObject({ kind: "notice" })
+  await waitFor(() => sent.at(-1) === 0, "none waiting")
+  expect(sent).toEqual([3, 2, 0])
+  expect(ui.some((m) => m.piece.kind === "notice" && m.piece.text.includes("waiting"))).toBe(false)
 })
 
 test("what waits on the server's limits is the sum over its Limits nodes, sent when it changes", async () => {

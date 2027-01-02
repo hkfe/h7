@@ -103,7 +103,6 @@ export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plug
  */
 export const CATALOG_PATTERN = "**"
 export const OPEN_TIMEOUT_MS = 10_000
-export const WAITING_UI = "h7:waiting"
 /** The ui id of the window's key bindings (`keys`): the threads list, the plan and the plugins' actions. */
 export const PLUGIN_KEYS_UI = "h7:plugin-keys"
 /** The ui id of the notes (`notes`), the SDK's ToastQueue whole. */
@@ -214,8 +213,8 @@ export class SdkServer implements LinkedServer {
   private wasDown = false
   /** This window asked `server.stop`: the next loss is a stop. */
   private stopping = false
-  /** The waiting count last shown; 0 when none is. */
-  private waitingShown = 0
+  /** Calls this window's link holds back for a rate limit or a busy server. */
+  private linkWaits = 0
   /** What waits on the server's limits, as last sent to the App. */
   private serverWaits = 0
   /** The ready update, as last sent to the App. */
@@ -1348,23 +1347,18 @@ export class SdkServer implements LinkedServer {
   }
 
   /**
-   * Spec 10.1 "3 waiting". The App adds each notice to the transcript, so
-   * a notice goes only when the count rises past the one shown (never on a
-   * fall), and an `answered` piece closes it at 0.
+   * Spec 10.1 "3 waiting": calls the link holds back count in the status
+   * line's `N waiting on limits`, with the Limits nodes' waits. Never a
+   * line in the chat: it comes and goes with the server's load.
    */
   private waitingChanged(n: number): void {
-    if (n > this.waitingShown) {
-      this.waitingShown = n
-      this.ui({ type: "ui", ui_id: WAITING_UI, piece: { kind: "notice", text: `${n} waiting (a rate limit or a busy server; nothing was refused)`, level: "info" } })
-    } else if (n === 0 && this.waitingShown > 0) {
-      this.waitingShown = 0
-      this.ui({ type: "ui", ui_id: WAITING_UI, piece: { kind: "answered", ui_id: WAITING_UI } })
-    }
+    this.linkWaits = n
+    this.limitsChanged()
   }
 
-  /** The Limits nodes' waits, summed over every node this window follows: sent when the sum changes. */
+  /** The Limits nodes' waits, summed over every node this window follows, and the link's own: sent when the sum changes. */
   private limitsChanged(): void {
-    const count = this.ofType("Limits").reduce((n, node) => n + limitsWaiting(node), 0)
+    const count = this.ofType("Limits").reduce((n, node) => n + limitsWaiting(node), this.linkWaits)
     if (count === this.serverWaits) return
     this.serverWaits = count
     for (const fn of this.limitsFns) fn(count)

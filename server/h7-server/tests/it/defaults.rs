@@ -79,6 +79,22 @@ fn a_default_this_h7_can_start_is_installed_and_recorded_as_a_default() {
 }
 
 #[test]
+fn a_default_no_longer_shipped_stays_as_the_person_has_it() {
+    // A plugin that stops being a default (registry.toml drops `default`)
+    // is not embedded in the next H7: its installed copy and lock entry
+    // stay, and no start removes or replaces them.
+    let home = tempfile::tempdir().unwrap();
+    install(home.path(), &[fits(FITS_1)], &this_h7()).unwrap();
+    let done = install(home.path(), &[], &this_h7()).unwrap();
+    assert!(done.is_empty());
+    let dir = home.path().join("plugins").join("fits");
+    assert!(dir.join("plugin.toml").exists());
+    let entry = &lock(home.path()).plugins["fits"];
+    assert_eq!(entry.source, lockfile::FROM_DEFAULTS);
+    assert_eq!(entry.version, "1.0.0");
+}
+
+#[test]
 fn a_default_this_h7_cannot_start_is_held_and_nothing_is_written() {
     let home = tempfile::tempdir().unwrap();
     let old = Embedded {

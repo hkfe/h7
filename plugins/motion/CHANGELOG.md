@@ -1,5 +1,9 @@
 # motion
 
+## 0.7.1
+
+- No longer a default plugin: a new H7 does not install it. Its Motion screen is a demo for plugin authors; your client runs motion presets without it. `h7 plugin install motion` adds it; a copy you already have stays installed.
+
 ## 0.7.0
 
 - Plugin API 3 (`schema = 4`): needs H7 0.6.0 or newer (`[h7] min`).

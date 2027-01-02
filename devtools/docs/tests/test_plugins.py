@@ -116,7 +116,7 @@ class PluginsTest(unittest.TestCase):
         text = (out / "plugins" / "directory.html").read_text(encoding="utf-8")
         for name in plugins.plugin_names(ROOT):
             self.assertIn(f'href="https://h7.adam.lol/plugins/{name}"', text)
-        self.assertIn("motion", plugins.defaults(ROOT / "plugins" / "registry.toml"))
+        self.assertIn("themes", plugins.defaults(ROOT / "plugins" / "registry.toml"))
         # Plugins 0.5 removed (spec 16.3) are not listed, nor given pages.
         for gone in ["search", "timeline", "celebrate"]:
             self.assertNotIn(f"/plugins/{gone}\"", text)
