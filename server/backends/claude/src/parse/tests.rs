@@ -435,6 +435,20 @@ fn a_local_commands_output_is_a_notice() {
     );
 }
 
+// The CLI's echo of a model change is left out: H7's route row says it.
+#[test]
+fn the_clis_echo_of_a_model_change_is_no_notice() {
+    let mut parser = Parser::new();
+    for text in [
+        "<local-command-stdout>Set model to haiku (claude-haiku-5-5)</local-command-stdout>",
+        "<local-command-stdout>Set model to \u{1b}[1mopus\u{1b}[22m</local-command-stdout>",
+    ] {
+        let line = json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+            "content": [{"type": "text", "text": text}]}});
+        assert!(parser.bodies(&line.to_string()).is_empty(), "{text}");
+    }
+}
+
 // `/compact`'s turn has no assistant message: its context is what the
 // compaction left, not the count from before it.
 #[test]

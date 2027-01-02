@@ -534,20 +534,19 @@ impl ThreadActor {
                 ))));
             }
         }
-        // A manifest that lists models names every one the backend runs.
-        // An empty list: the live catalog has them (Codex), so the session
-        // checks. The model the thread runs now always goes: the backend
-        // may have named it in its own words.
+        // A model the picker offers always goes: the catalog lists what the
+        // backend itself offered (Claude Code's own list names models its
+        // manifest does not). The model the thread runs now always goes:
+        // the backend may have named it in its own words.
         let running = applied.backend == route.backend && applied.model == route.model;
-        if let (Some(model), Some(m)) = (&route.model, self.deps.host.manifest(&route.backend))
+        if let Some(model) = &route.model
             && !running
-            && !m.models.is_empty()
-            && !m.models.iter().any(|x| x.id == *model)
         {
-            return Ok(Err(unknown(format!(
-                "{} has no model {model}",
-                m.backend.name
-            ))));
+            let known = self.deps.follower.catalog().await;
+            let manifest = self.deps.host.manifest(&route.backend);
+            if let Some(why) = model_unknown(&known, manifest.as_ref(), &route.backend, model) {
+                return Ok(Err(unknown(why)));
+            }
         }
         // An account is the user's choice, and gets text of the
         // conversation only once they agreed to that (`account.rs`).
@@ -927,5 +926,118 @@ impl ThreadActor {
     /// Tells the catalog, without waiting for it.
     pub(crate) fn follow(&self, route: &Route, mode: Option<String>, effort: Option<String>) {
         self.deps.follower.follow(&self.me, route, mode, effort);
+    }
+}
+
+/// Why `backend` cannot run `model`, or `None` when it can. A model goes
+/// when the catalog lists it for the backend (what the picker shows: the
+/// backend's own offer) or the manifest does. With neither list, the live
+/// session checks (Codex lists its models only once it runs).
+pub(crate) fn model_unknown(
+    catalog: &crate::seed::Catalog,
+    manifest: Option<&h7_backend_contract::BackendManifest>,
+    backend: &str,
+    model: &str,
+) -> Option<String> {
+    let offered = catalog
+        .providers
+        .iter()
+        .find(|p| p.id == backend)
+        .map(|p| p.models.as_slice())
+        .unwrap_or_default();
+    let listed = manifest.map(|m| m.models.as_slice()).unwrap_or_default();
+    if offered.is_empty() && listed.is_empty() {
+        return None;
+    }
+    if offered.iter().any(|m| m.id == model) || listed.iter().any(|m| m.id == model) {
+        return None;
+    }
+    let name = manifest.map_or(backend, |m| m.backend.name.as_str());
+    Some(format!("{name} has no model {model}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use h7_backend_contract::BackendManifest;
+    use h7_services_api::pb::catalog as c;
+
+    use super::model_unknown;
+    use crate::seed::Catalog;
+
+    /// Claude's manifest lists opus, sonnet and haiku.
+    fn claude() -> BackendManifest {
+        let mut toml = String::from(
+            "[backend]\nid = \"claude\"\nname = \"Claude Code\"\nkind = \"cli\"\n\
+             protocol = \"p\"\n",
+        );
+        for id in ["opus", "sonnet", "haiku"] {
+            toml.push_str(&format!(
+                "\n[[models]]\nid = \"{id}\"\nname = \"{id}\"\ncontext = 1000\nmax_output = 100\n"
+            ));
+        }
+        BackendManifest::parse(&toml).unwrap()
+    }
+
+    /// The catalog as Claude Code's own answer fills it.
+    fn offered(ids: &[&str]) -> Catalog {
+        Catalog {
+            providers: vec![c::ProviderSetEvent {
+                id: "claude".into(),
+                models: ids
+                    .iter()
+                    .map(|id| c::ModelEntry {
+                        id: (*id).into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }],
+            fill: None,
+        }
+    }
+
+    #[test]
+    fn every_model_the_picker_offers_can_be_picked() {
+        let catalog = offered(&["default", "opus", "fable", "sonnet", "haiku"]);
+        let m = claude();
+        for id in ["default", "opus", "fable", "sonnet", "haiku"] {
+            assert_eq!(
+                model_unknown(&catalog, Some(&m), "claude", id),
+                None,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_manifest_list_still_counts_before_the_backend_answers() {
+        let m = claude();
+        assert_eq!(
+            model_unknown(&Catalog::default(), Some(&m), "claude", "opus"),
+            None
+        );
+        assert_eq!(
+            model_unknown(&Catalog::default(), Some(&m), "claude", "fable").as_deref(),
+            Some("Claude Code has no model fable")
+        );
+    }
+
+    #[test]
+    fn a_model_neither_list_names_is_refused() {
+        let catalog = offered(&["opus", "fable"]);
+        assert_eq!(
+            model_unknown(&catalog, Some(&claude()), "claude", "nope").as_deref(),
+            Some("Claude Code has no model nope")
+        );
+    }
+
+    #[test]
+    fn with_no_list_the_session_checks() {
+        assert_eq!(
+            model_unknown(&Catalog::default(), None, "codex", "gpt-x"),
+            None
+        );
     }
 }

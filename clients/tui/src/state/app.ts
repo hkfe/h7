@@ -74,6 +74,7 @@ import { keyName } from "./keys"
 import { type ListView, move as moveList } from "./list"
 import { exactAt, exactOnly, parseCommand, query } from "./menu"
 import { type OptionStep, OptionPicker, type RouteMarks, type SaveCatalog, SettingsForm } from "./options"
+import { agentTrouble } from "./providers"
 import { type BrowserStep, UiBrowser } from "./browser"
 import { type AccentPicks, type AccentStore, accentKey } from "./accent_store"
 import { IDLE_SCREEN_MS, MountFocus, SLOT_NAMES, stopsOf, TOAST_SHOW_MS, type UiStep } from "./plugin_ui"
@@ -2890,6 +2891,19 @@ export class App {
   }
 
   /**
+   * Why the shown thread's coding agent cannot start, in the server's
+   * words (`state/providers`): nothing when it can, or before the server
+   * has listed its providers.
+   */
+  agentTrouble(): string | undefined {
+    const catalog = this.server.catalog
+    if (!catalog) return undefined
+    const thread = this.thread()
+    const selected = thread === undefined ? undefined : catalog.selection(thread)?.provider
+    return agentTrouble(catalog.providers(thread), selected || undefined)
+  }
+
+  /**
    * Runs one of the shared actions that open a picker or a form (from a key
    * or the server's `action` piece). An action the server did not list runs
    * nothing, as its key does nothing.
@@ -2918,7 +2932,14 @@ export class App {
     const target = thread === undefined ? undefined : pickTargetFor(action, thread)
     if (!catalog || !target) return
     const picker = OptionPicker.open(catalog, target)
-    if (!picker) return
+    if (!picker) {
+      // No models: say why, not nothing. Usually the agent cannot start.
+      if (target.kind === "model") {
+        const why = this.agentTrouble()
+        this.notice(why ?? "No models to choose from yet: the coding agent has not listed any. Try again in a moment.", why ? "warn" : "info")
+      }
+      return
+    }
     const state: OptionPick = { kind: "option", option: picker, ...(target.kind === "model" ? { routes: () => this.routeMarks(target.thread) } : {}) }
     this.showPicker(state)
     // Under the models, the backends that are off, dimmed, with how to turn each on (0.5 showed them so).

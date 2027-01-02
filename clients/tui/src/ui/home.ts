@@ -165,18 +165,24 @@ const NOTICE_ROWS = 4
  * into a few centred rows so its last sentence, what to do, still shows.
  */
 function noticeRows(app: App, columns: number): Line[] {
+  const told = app.transcript.items.flatMap((item) => (item.kind === "notice" ? [noticeRow(item.text, item.level, columns)] : []))
+  // The agent that cannot start: said before the first message fails.
+  const trouble = app.agentTrouble()
+  const again = app.transcript.items.some((item) => item.kind === "notice" && item.text === trouble)
+  return [...(trouble && !again ? [noticeRow(trouble, "warn", columns)] : []), ...told].flat()
+}
+
+/** One notice, wrapped into at most NOTICE_ROWS centred rows. */
+function noticeRow(text: string, level: "info" | "warn" | "error", columns: number): Line[] {
   const w = Math.max(8, Math.min(100, columns - 6))
-  return app.transcript.items.flatMap((item) => {
-    if (item.kind !== "notice") return []
-    const mark = item.level === "error" ? [span("× ", { fg: "err" })] : item.level === "warn" ? [span("! ", ACC)] : []
-    const style = item.level === "info" ? T3 : T1
-    const rows = wrap([...mark, span(oneRow(item.text), style)], w)
-    if (rows.length > NOTICE_ROWS) {
-      const rest = rows.slice(NOTICE_ROWS - 1).map((row) => plain(row)).join(" ")
-      rows.splice(NOTICE_ROWS - 1, rows.length, [span(cutTo(rest, w), style)])
-    }
-    return rows.map((row) => centred(row, columns))
-  })
+  const mark = level === "error" ? [span("× ", { fg: "err" })] : level === "warn" ? [span("! ", ACC)] : []
+  const style = level === "info" ? T3 : T1
+  const rows = wrap([...mark, span(oneRow(text), style)], w)
+  if (rows.length > NOTICE_ROWS) {
+    const rest = rows.slice(NOTICE_ROWS - 1).map((row) => plain(row)).join(" ")
+    rows.splice(NOTICE_ROWS - 1, rows.length, [span(cutTo(rest, w), style)])
+  }
+  return rows.map((row) => centred(row, columns))
 }
 
 /**

@@ -6,17 +6,12 @@
 -- `/dispatch status` and `/dispatch clean`.
 
 local Git = h7:GetService("Git")
-local Threads = h7:GetService("Threads")
 local Tasks = h7:GetService("Tasks")
 local Agent = require("./agent")
-local Log = require("./log")
 local Prompt = require("./prompt")
 local Shared = require("./shared")
 
 local M = {}
-
--- At most this many threads are read to find the clones.
-local MAX_THREADS = 200
 
 export type Kept = { n: number, why: string }
 export type Result = { removed: { number }, kept: { Kept } }
@@ -28,9 +23,11 @@ local function same_path(path: string): string
 end
 
 --- The clones dispatch worktrees come from, one per main worktree: the
---- clone setting, and every folder your threads run in that is in a clone
---- of the repo. A dispatch worktree is used only when no other folder is:
---- cleanup may remove it.
+--- clone setting, the clone each kept dispatch was filed from, and the one
+--- found this run. Only those: a folder H7 may not run git in (one outside
+--- your workspaces) is never tried, so cleanup makes no refusals. A
+--- dispatch worktree is used only when no other folder is: cleanup may
+--- remove it.
 function M.clones(repo: string): { Agent.Clone }
 	local out: { Agent.Clone } = {}
 	local seen: { [string]: Agent.Clone } = {}
@@ -53,16 +50,21 @@ function M.clones(repo: string): { Agent.Clone }
 		add(configured)
 	end
 	local folders: { [string]: boolean } = {}
-	local list = Threads:List(nil, MAX_THREADS):Await()
-	for _, info in list or {} do
-		if not string.find(info.Address, "/agent/", 1, true) then
-			local cwd = Log.created(info.Address).cwd
-			if cwd ~= "" and not folders[same_path(cwd)] then
-				folders[same_path(cwd)] = true
-				local clone = Agent.clone(info.Address, repo)
-				if clone then
-					add(clone)
-				end
+	local candidates: { string } = {}
+	if Shared.folder then
+		table.insert(candidates, Shared.folder :: string)
+	end
+	for _, record in Shared.records() do
+		if record.folder and record.repo == repo then
+			table.insert(candidates, record.folder :: string)
+		end
+	end
+	for _, folder in candidates do
+		if not folders[same_path(folder)] then
+			folders[same_path(folder)] = true
+			local clone = Agent.at(folder, repo)
+			if clone then
+				add(clone)
 			end
 		end
 	end
@@ -81,7 +83,7 @@ local function clean_one(repo: string, folder: string, tree: any, n: number, res
 		return keep("agent still running")
 	end
 	-- This dispatch's only: `--head` matches the branch name in any fork.
-	local found = Shared.dispatch_prs(repo, branch, "state,headRefOid", "")
+	local found = Shared.dispatch_prs(repo, branch, "state,headRefOid", "", folder)
 	if not Shared.ok(found) then
 		return keep("could not read its pull request: " .. Shared.why(found))
 	end

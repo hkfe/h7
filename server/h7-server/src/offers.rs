@@ -1,7 +1,8 @@
 //! Fills the catalog's providers from the real providers (client parity
 //! design, section 2): each backend starts once with no prompt, reports what
 //! it offers (`ModelsOffered`, `CommandsOffered`) and is stopped. A backend
-//! that cannot start is offered disabled, with its error as the reason.
+//! that cannot start is offered disabled, with its error as the reason
+//! (a CLI that is missing or too old: what to install).
 //! Nothing here guesses a model or an effort.
 
 use std::error::Error as _;
@@ -12,12 +13,13 @@ use std::time::Duration;
 use h7_backend_contract::{
     BackendManifest, EventBody, ProviderCommand, ProviderModel, mode_option, with_option,
 };
+use h7_backend_runtime::launch::{DetectError, SpawnError};
 use h7_backend_runtime::{SessionEvent, SessionStart};
 use h7_backend_services::offers::{hook_coverage, plugin_tools, provider_down, provider_set};
 use h7_services_api::pb::catalog as c;
 use h7_svc_catalog::Catalog;
 use h7_threads::ThreadError;
-use h7_threads::host::EngineFactory;
+use h7_threads::host::{CliNotReady, EngineFactory};
 use tokio::task::JoinHandle;
 
 use crate::backend_switch::{ALWAYS_ON, Switches};
@@ -44,8 +46,38 @@ pub enum Probed {
     Down(String),
 }
 
-fn start_failure(e: &ThreadError) -> String {
-    e.source().map_or_else(|| e.to_string(), |s| s.to_string())
+fn start_failure(e: &ThreadError, label: &str) -> String {
+    let Some(source) = e.source() else {
+        return e.to_string();
+    };
+    match source.downcast_ref::<CliNotReady>() {
+        Some(not_ready) => not_ready_reason(label, not_ready),
+        None => source.to_string(),
+    }
+}
+
+/// What the picker says of a backend whose CLI cannot run, in a line: not
+/// installed, or too old, with the install hint as the next step.
+pub fn not_ready_reason(label: &str, e: &CliNotReady) -> String {
+    let hint = e.hint.trim();
+    match &e.cause {
+        DetectError::Spawn(SpawnError::NotFound { .. }) if hint.is_empty() => {
+            format!("{label} is not installed")
+        }
+        DetectError::Spawn(SpawnError::NotFound { .. }) => {
+            format!("{label} is not installed. {hint}")
+        }
+        DetectError::TooOld { found, min, .. } => {
+            // "Install the Codex CLI: npm install -g @openai/codex": the command.
+            let command = hint.split_once(": ").map_or(hint, |(_, c)| c.trim());
+            if command.is_empty() {
+                format!("{label} {found} is too old: H7 needs {min} or newer")
+            } else {
+                format!("{label} {found} is too old: H7 needs {min} or newer. Update it: {command}")
+            }
+        }
+        _ => e.to_string(),
+    }
 }
 
 /// Starts `factory`'s backend in `cwd` with no prompt and reads its offers
@@ -57,7 +89,7 @@ pub async fn probe(factory: &dyn EngineFactory, cwd: &Path) -> Probed {
     let deadline = Instant::now() + PROBE_WAIT;
     let pre = match tokio::time::timeout_at(deadline, factory.start(&start)).await {
         Ok(Ok(pre)) => pre,
-        Ok(Err(e)) => return Probed::Down(start_failure(&e)),
+        Ok(Err(e)) => return Probed::Down(start_failure(&e, &factory.manifest().backend.name)),
         Err(_) => {
             return Probed::Down(format!(
                 "{id} did not start within {} s",
@@ -148,15 +180,12 @@ pub async fn offer(catalog: &Catalog, factory: &dyn EngineFactory, order: u32, c
     }
 }
 
-/// Offers a backend `config.toml` leaves off: disabled, with how to turn
-/// it on, and never started (0.5 listed it the same way).
-pub async fn offer_off(catalog: &Catalog, factory: &dyn EngineFactory, order: u32) {
+/// Offers a backend `config.toml` turns off: disabled, with `why`, and
+/// never started.
+pub async fn offer_off(catalog: &Catalog, factory: &dyn EngineFactory, order: u32, why: String) {
     let manifest = factory.manifest();
     let (id, label) = (&manifest.backend.id, &manifest.backend.name);
-    let report = with_facts(
-        provider_down(id, label, order, Switches::off_reason(id)),
-        manifest,
-    );
+    let report = with_facts(provider_down(id, label, order, why), manifest);
     if let Err(e) = catalog.offer_provider(report).await {
         tracing::warn!(backend = %id, "the catalog did not take the provider: {e}");
     }
@@ -172,7 +201,7 @@ pub fn offer_all(
     offer_switched(catalog, engines, cwd, None)
 }
 
-/// [`offer_all`], but a backend `switches` leaves off is offered disabled
+/// [`offer_all`], but a backend `switches` turns off is offered disabled
 /// ([`offer_off`]) instead of probed. `None` probes every one.
 pub fn offer_switched(
     catalog: Arc<Catalog>,
@@ -184,14 +213,13 @@ pub fn offer_switched(
         .zip(engines)
         .map(|(order, factory)| {
             let (catalog, cwd) = (catalog.clone(), cwd.clone());
-            let on = switches
+            let off = switches
                 .as_ref()
-                .is_none_or(|s| s.enabled(&factory.manifest().backend.id));
+                .and_then(|s| s.why_off(&factory.manifest().backend.id));
             tokio::spawn(async move {
-                if on {
-                    offer(&catalog, factory.as_ref(), order, &cwd).await;
-                } else {
-                    offer_off(&catalog, factory.as_ref(), order).await;
+                match off {
+                    None => offer(&catalog, factory.as_ref(), order, &cwd).await,
+                    Some(why) => offer_off(&catalog, factory.as_ref(), order, why).await,
                 }
             })
         })

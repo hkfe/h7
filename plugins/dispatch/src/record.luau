@@ -18,6 +18,8 @@ export type Record = {
 	error: string?,
 	session: string?,
 	origin: string?,
+	-- The clone it was filed from: gh runs there for it later.
+	folder: string?,
 	at: number,
 }
 
@@ -34,7 +36,7 @@ local function unescape(text: string): string
 	end))
 end
 
-local TEXT = { "title", "repo", "url", "state", "pr", "error", "session", "origin" }
+local TEXT = { "title", "repo", "url", "state", "pr", "error", "session", "origin", "folder" }
 
 function M.encode(r: Record): string
 	local lines = { "number\t" .. r.number, "at\t" .. r.at }
@@ -71,6 +73,7 @@ function M.decode(text: string): Record?
 		error = fields.error,
 		session = fields.session,
 		origin = fields.origin,
+		folder = fields.folder,
 		at = at,
 	}
 end

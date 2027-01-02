@@ -780,19 +780,22 @@ export class Transcript {
   }
 
   /**
-   * The route an agent answer names above it: once the thread has run on
-   * more than one route, the first answer of each turn, and any answer
-   * whose route is not the one before it. `routes` is `routeCount()`.
+   * The route an agent answer names above it: only an answer whose route
+   * is not the one of the answer before it, when no route row between
+   * them already says the thread moved (an old thread's swap has none).
+   * The first answer names none: the status line shows the model.
+   * `routes` is `routeCount()`.
    */
   private originOf(i: number, routes: number): string | undefined {
     const item = this.items[i]!
     if (item.kind !== "assistant" || item.origin === undefined || routes < 2) return undefined
+    let said = false
     for (let j = i - 1; j >= 0; j--) {
       const before = this.items[j]!
-      if (before.kind === "user" || before.kind === "route") return item.origin
-      if (before.kind === "assistant" && before.origin !== undefined) return before.origin === item.origin ? undefined : item.origin
+      if (before.kind === "route" && before.tone === "route") said = true
+      if (before.kind === "assistant" && before.origin !== undefined) return before.origin === item.origin || said ? undefined : item.origin
     }
-    return item.origin
+    return undefined
   }
 
   /** How many routes wrote the agent's answers. */
