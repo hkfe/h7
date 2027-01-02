@@ -1,7 +1,7 @@
 schema = 4
 name = "git"
-version = "0.10.1"
-description = "The thread's git branch in the status line, with a dirty marker and ahead/behind counts"
+version = "0.11.0"
+description = "The thread's git branch in the status line, with a dirty marker and ahead/behind counts, and @diff and @branch as context"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
@@ -14,8 +14,10 @@ min = "0.6.0"
 [services]
 git = { version = "^1.0", why = "shows the branch of each thread's folder and whether it has changes" }
 threads = { version = "^1.1", why = "finds each thread's folder, and hears threads start and close" }
+# git for the context sources; gh for the PR follower (off until you turn
+# it on with follow_pr).
+exec = { version = "^1.0", scopes = ["run"], programs = ["git", "gh"], why = "git reads the diff and latest commits for @diff and @branch; gh lets the PR follower (off until you turn it on) read the branch's PR, its checks, logs and comments" }
 # The PR follower (off until you turn it on with follow_pr).
-exec = { version = "^1.0", scopes = ["run"], programs = ["gh"], why = "PR follower (off until you turn it on): reads the branch's pull request, its checks, logs and comments with gh" }
 thread = { version = "^1.0", scopes = ["edit", "send"], why = "PR follower (off until you turn it on): attaches what it found to your next message as a chip, and with auto_send sends it" }
 notify = { version = "^1.0", scopes = ["send"], why = "PR follower (off until you turn it on): tells you when a check fails, a conflict starts or someone comments" }
 storage = { version = "^1.0", scopes = ["write"], why = "PR follower (off until you turn it on): remembers what each thread has seen of its PR" }
@@ -23,6 +25,18 @@ storage = { version = "^1.0", scopes = ["write"], why = "PR follower (off until 
 # The segments are there from the start.
 [load]
 eager = true
+
+# Context sources (plugin API v3 23.3): @diff and @branch in the composer,
+# and for the agent through h7.context_search and h7.context_fetch.
+[context.diff]
+doc = "The diff of this thread's folder: staged and unstaged"
+model_doc = "The uncommitted changes in the thread's git repository. Search with an empty query for what there is; fetch all for the staged and unstaged diff against HEAD, or staged or unstaged for one side. Untracked files are not in it."
+kinds = ["diff"]
+
+[context.branch]
+doc = "Where this thread's branch stands: upstream, changes and latest commits"
+model_doc = "The branch of the thread's git repository. Fetch current for its name, its upstream with commits to push and to pull, the count of changed files, and the latest 20 commits."
+kinds = ["text"]
 
 [settings.show_counts]
 type = "bool"

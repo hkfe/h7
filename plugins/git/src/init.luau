@@ -10,6 +10,9 @@
 --
 -- The PR follower (follower.luau, off by default) is a second task: every
 -- 2 minutes it looks at the PR of each idle thread with gh.
+--
+-- It also provides two context sources (context.luau): @diff, the diff
+-- of a thread's folder, and @branch, where its branch stands.
 
 local UI = h7:GetService("UI")
 local Tasks = h7:GetService("Tasks")
@@ -20,7 +23,9 @@ local Thread = h7:GetService("Thread")
 local Exec = h7:GetService("Exec")
 local Notify = h7:GetService("Notify")
 local Storage = h7:GetService("Storage")
+local Context = h7:GetService("Context")
 
+local Sources = require("./context")
 local Follower = require("./follower")
 local Json = require("./json")
 local Segment = require("./segment")
@@ -28,6 +33,8 @@ local Segment = require("./segment")
 local EVERY_MS = 2000
 -- A plugin holds at most 64 mounts: the newest threads get a segment.
 local MAX_SEGMENTS = 48
+-- A fetch answers within 5 s: git gets 4 of them.
+local GIT_MS = 4000
 
 local counts = Settings:Bool("show_counts")
 local aheadBehind = Settings:Bool("show_ahead_behind")
@@ -231,6 +238,41 @@ local function readFolder(folder: string)
 		end
 	end
 end
+
+-- The context sources read the folder of the thread that asks, learnt
+-- here first when the status loop has not read it yet.
+local deps: Sources.Deps = {
+	folder = function(thread: string): string
+		if folderOf[thread] == nil then
+			learn(thread)
+		end
+		return folderOf[thread] or ""
+	end,
+	status = function(folder: string): (Segment.Status?, string?)
+		local status, err = Git:Status(folder):Await()
+		if err then
+			return nil, err.message
+		end
+		return if status then status :: any else nil, nil
+	end,
+	git = function(folder: string, args: { string }): (string?, string?)
+		local run, err = Exec:Run("git", args, folder, nil, GIT_MS, {}):Await()
+		if err then
+			return nil, err.message
+		end
+		if not run then
+			return nil, "git gave no answer"
+		end
+		if run.Code ~= 0 then
+			local said = string.gsub(buffer.tostring(run.Stderr), "%s+$", "")
+			return nil, if said ~= "" then said else "git exited with " .. tostring(run.Code)
+		end
+		return buffer.tostring(run.Stdout), nil
+	end,
+}
+
+Context:Provide("diff", Sources.diff(deps))
+Context:Provide("branch", Sources.branch(deps))
 
 Tasks:Spawn(function()
 	local list, err = Threads:List(nil, 0):Await()
